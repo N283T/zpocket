@@ -1,0 +1,333 @@
+const std = @import("std");
+
+/// Fixed-size string for atom/chain names (max 4 characters).
+/// Eliminates per-atom string allocations.
+pub const FixedString4 = struct {
+    data: [4]u8 = .{ 0, 0, 0, 0 },
+    len: u8 = 0,
+
+    /// Create from a slice (truncates if > 4 chars).
+    pub fn fromSlice(s: []const u8) FixedString4 {
+        var result = FixedString4{};
+        const copy_len: u8 = @intCast(@min(s.len, 4));
+        @memcpy(result.data[0..copy_len], s[0..copy_len]);
+        result.len = copy_len;
+        return result;
+    }
+
+    /// Get as slice.
+    pub fn slice(self: *const FixedString4) []const u8 {
+        return self.data[0..self.len];
+    }
+
+    /// Check equality with another FixedString4.
+    pub fn eql(self: *const FixedString4, other: *const FixedString4) bool {
+        return self.len == other.len and std.mem.eql(u8, self.slice(), other.slice());
+    }
+
+    /// Check equality with a slice.
+    pub fn eqlSlice(self: *const FixedString4, s: []const u8) bool {
+        return self.len == s.len and std.mem.eql(u8, self.slice(), s);
+    }
+};
+
+/// Fixed-size string for residue names (max 5 characters).
+/// Supports mmCIF 5-character comp_id (extended CCD IDs).
+pub const FixedString5 = struct {
+    data: [5]u8 = .{ 0, 0, 0, 0, 0 },
+    len: u8 = 0,
+
+    /// Create from a slice (truncates if > 5 chars).
+    pub fn fromSlice(s: []const u8) FixedString5 {
+        var result = FixedString5{};
+        const copy_len: u8 = @intCast(@min(s.len, 5));
+        @memcpy(result.data[0..copy_len], s[0..copy_len]);
+        result.len = copy_len;
+        return result;
+    }
+
+    /// Get as slice.
+    pub fn slice(self: *const FixedString5) []const u8 {
+        return self.data[0..self.len];
+    }
+
+    /// Check equality with another FixedString5.
+    pub fn eql(self: *const FixedString5, other: *const FixedString5) bool {
+        return self.len == other.len and std.mem.eql(u8, self.slice(), other.slice());
+    }
+
+    /// Check equality with a slice.
+    pub fn eqlSlice(self: *const FixedString5, s: []const u8) bool {
+        return self.len == s.len and std.mem.eql(u8, self.slice(), s);
+    }
+};
+
+/// Atom data in Structure-of-Arrays layout for cache-friendly access.
+/// Each field is a contiguous slice of length atomCount().
+pub const AtomData = struct {
+    /// X coordinates in Angstroms.
+    x: []f64,
+    /// Y coordinates in Angstroms.
+    y: []f64,
+    /// Z coordinates in Angstroms.
+    z: []f64,
+    /// Van der Waals radii in Angstroms.
+    vdw_radius: []f64,
+    /// B-factors (temperature factors) for flexibility estimation.
+    bfactor: []f64,
+    /// Atom names (e.g., "CA", "CB", "N", "O").
+    atom_name: []FixedString4,
+    /// Residue names (e.g., "ALA", "GLY").
+    residue_name: []FixedString5,
+    /// Chain identifiers (e.g., "A", "B").
+    chain_id: []FixedString4,
+    /// Residue sequence numbers.
+    residue_num: []i32,
+    /// Atomic numbers (e.g., 6=C, 7=N, 8=O, 16=S).
+    element: []u8,
+    /// Whether each atom is polar (N, O, S, etc.).
+    is_polar: []bool,
+    /// Allocator used for all slices.
+    allocator: std.mem.Allocator,
+
+    /// Return the number of atoms.
+    pub fn atomCount(self: AtomData) usize {
+        return self.x.len;
+    }
+
+    /// Free all allocated slices.
+    pub fn deinit(self: *AtomData) void {
+        self.allocator.free(self.x);
+        self.allocator.free(self.y);
+        self.allocator.free(self.z);
+        self.allocator.free(self.vdw_radius);
+        self.allocator.free(self.bfactor);
+        self.allocator.free(self.atom_name);
+        self.allocator.free(self.residue_name);
+        self.allocator.free(self.chain_id);
+        self.allocator.free(self.residue_num);
+        self.allocator.free(self.element);
+        self.allocator.free(self.is_polar);
+    }
+};
+
+/// A Voronoi alpha sphere used in pocket detection.
+/// Each sphere is defined by four neighboring atoms and its inscribed radius.
+pub const AlphaSphere = struct {
+    /// Center of the sphere in Angstroms.
+    center: [3]f64,
+    /// Radius of the sphere in Angstroms.
+    radius: f64,
+    /// Indices of the four neighboring atoms that define this sphere.
+    neighbor_atoms: [4]u32,
+    /// True if the sphere is surrounded primarily by apolar atoms.
+    is_apolar: bool,
+};
+
+/// Descriptors characterizing a detected pocket.
+/// Mirrors the descriptor set computed by fpocket.
+pub const Descriptors = struct {
+    /// Pocket volume in cubic Angstroms (estimated from alpha spheres).
+    volume: f64,
+    /// Mean radius of alpha spheres in the pocket.
+    mean_alpha_radius: f64,
+    /// Alpha sphere density: mean pairwise distance between sphere centers.
+    alpha_density: f64,
+    /// Maximum distance between any two alpha sphere centers.
+    max_alpha_distance: f64,
+    /// Mean local hydrophobic density around pocket spheres.
+    mean_local_hyd_density: f64,
+    /// Hydrophobicity score based on surrounding residue composition.
+    hydrophobicity_score: f64,
+    /// Volume-based druggability score component.
+    volume_score: f64,
+    /// Count of polar atoms contributing to the pocket surface.
+    polarity_score: i32,
+    /// Net charge contribution from surrounding residues.
+    charge_score: i32,
+    /// Proportion of polar atoms lining the pocket (0.0–1.0).
+    prop_polar_atoms: f64,
+    /// Proportion of apolar alpha spheres in the pocket (0.0–1.0).
+    prop_apolar_alpha: f64,
+    /// Mean B-factor of pocket-lining atoms (flexibility proxy).
+    flexibility: f64,
+    /// Polar van der Waals surface area using 2.2 Å probe.
+    surf_pol_vdw22: f64,
+    /// Amino acid composition: counts for the 20 standard residues.
+    aa_composition: [20]u32,
+};
+
+/// A detected protein pocket, referencing alpha spheres by index.
+pub const Pocket = struct {
+    /// Indices into the global AlphaSphere slice.
+    sphere_indices: []u32,
+    /// Overall druggability score (higher is more druggable).
+    score: f64,
+    /// Drug-score combining volume, polarity, and hydrophobicity.
+    drug_score: f64,
+    /// Geometric center of the pocket in Angstroms.
+    center: [3]f64,
+    /// Number of apolar alpha spheres in this pocket.
+    n_alpha_apol: u32,
+    /// Number of polar alpha spheres in this pocket.
+    n_alpha_pol: u32,
+    /// Detailed descriptors; null if not yet computed.
+    descriptors: ?Descriptors,
+};
+
+/// Parameters controlling the fpocket pipeline.
+/// Default values match the fpocket publication.
+pub const PipelineParams = struct {
+    /// Minimum allowed alpha sphere radius in Angstroms.
+    min_alpha_radius: f64 = 3.4,
+    /// Maximum allowed alpha sphere radius in Angstroms.
+    max_alpha_radius: f64 = 6.2,
+    /// Distance cutoff for single-linkage clustering of alpha spheres (Angstroms).
+    clustering_distance: f64 = 2.4,
+    /// Distance cutoff for pocket refinement pass (Angstroms).
+    refine_distance: f64 = 4.5,
+    /// Minimum number of alpha spheres required to form a pocket.
+    min_spheres_per_pocket: u32 = 15,
+    /// Minimum number of apolar neighbors for an apolar alpha sphere.
+    min_apolar_neighbors: u32 = 3,
+    /// Number of Monte Carlo iterations for volume estimation.
+    mc_iterations: u32 = 300,
+    /// Minimum alpha sphere density threshold for pocket acceptance.
+    min_alpha_density: f64 = 0.7,
+    /// Electronegativity threshold for classifying atoms as apolar.
+    apolar_electroneg_threshold: f64 = 2.8,
+};
+
+// ===== Tests =====
+
+test "PipelineParams default values" {
+    const params = PipelineParams{};
+
+    try std.testing.expectEqual(@as(f64, 3.4), params.min_alpha_radius);
+    try std.testing.expectEqual(@as(f64, 6.2), params.max_alpha_radius);
+    try std.testing.expectEqual(@as(f64, 2.4), params.clustering_distance);
+    try std.testing.expectEqual(@as(f64, 4.5), params.refine_distance);
+    try std.testing.expectEqual(@as(u32, 15), params.min_spheres_per_pocket);
+    try std.testing.expectEqual(@as(u32, 3), params.min_apolar_neighbors);
+    try std.testing.expectEqual(@as(u32, 300), params.mc_iterations);
+    try std.testing.expectEqual(@as(f64, 0.7), params.min_alpha_density);
+    try std.testing.expectEqual(@as(f64, 2.8), params.apolar_electroneg_threshold);
+}
+
+test "FixedString4 fromSlice and slice" {
+    const s1 = FixedString4.fromSlice("CA");
+    try std.testing.expectEqualStrings("CA", s1.slice());
+    try std.testing.expectEqual(@as(u8, 2), s1.len);
+
+    const s2 = FixedString4.fromSlice("ALA");
+    try std.testing.expectEqualStrings("ALA", s2.slice());
+    try std.testing.expectEqual(@as(u8, 3), s2.len);
+
+    // Truncation for > 4 chars
+    const s3 = FixedString4.fromSlice("WATER");
+    try std.testing.expectEqualStrings("WATE", s3.slice());
+    try std.testing.expectEqual(@as(u8, 4), s3.len);
+
+    // Empty string
+    const s4 = FixedString4.fromSlice("");
+    try std.testing.expectEqualStrings("", s4.slice());
+    try std.testing.expectEqual(@as(u8, 0), s4.len);
+}
+
+test "FixedString4 equality" {
+    const s1 = FixedString4.fromSlice("CA");
+    const s2 = FixedString4.fromSlice("CA");
+    const s3 = FixedString4.fromSlice("CB");
+
+    try std.testing.expect(s1.eql(&s2));
+    try std.testing.expect(!s1.eql(&s3));
+    try std.testing.expect(s1.eqlSlice("CA"));
+    try std.testing.expect(!s1.eqlSlice("CB"));
+}
+
+test "FixedString5 fromSlice and slice" {
+    const s1 = FixedString5.fromSlice("ALA");
+    try std.testing.expectEqualStrings("ALA", s1.slice());
+    try std.testing.expectEqual(@as(u8, 3), s1.len);
+
+    // 5-character comp_id (mmCIF extended CCD)
+    const s2 = FixedString5.fromSlice("A1234");
+    try std.testing.expectEqualStrings("A1234", s2.slice());
+    try std.testing.expectEqual(@as(u8, 5), s2.len);
+
+    // Truncation for > 5 chars
+    const s3 = FixedString5.fromSlice("ABCDEF");
+    try std.testing.expectEqualStrings("ABCDE", s3.slice());
+    try std.testing.expectEqual(@as(u8, 5), s3.len);
+
+    // Empty string
+    const s4 = FixedString5.fromSlice("");
+    try std.testing.expectEqualStrings("", s4.slice());
+    try std.testing.expectEqual(@as(u8, 0), s4.len);
+}
+
+test "FixedString5 equality" {
+    const s1 = FixedString5.fromSlice("ALA");
+    const s2 = FixedString5.fromSlice("ALA");
+    const s3 = FixedString5.fromSlice("GLY");
+
+    try std.testing.expect(s1.eql(&s2));
+    try std.testing.expect(!s1.eql(&s3));
+    try std.testing.expect(s1.eqlSlice("ALA"));
+    try std.testing.expect(!s1.eqlSlice("GLY"));
+}
+
+test "AtomData atomCount" {
+    const allocator = std.testing.allocator;
+
+    const n = 3;
+    var data = AtomData{
+        .x = try allocator.alloc(f64, n),
+        .y = try allocator.alloc(f64, n),
+        .z = try allocator.alloc(f64, n),
+        .vdw_radius = try allocator.alloc(f64, n),
+        .bfactor = try allocator.alloc(f64, n),
+        .atom_name = try allocator.alloc(FixedString4, n),
+        .residue_name = try allocator.alloc(FixedString5, n),
+        .chain_id = try allocator.alloc(FixedString4, n),
+        .residue_num = try allocator.alloc(i32, n),
+        .element = try allocator.alloc(u8, n),
+        .is_polar = try allocator.alloc(bool, n),
+        .allocator = allocator,
+    };
+    defer data.deinit();
+
+    try std.testing.expectEqual(@as(usize, 3), data.atomCount());
+}
+
+test "AtomData deinit no leaks" {
+    const allocator = std.testing.allocator;
+
+    const n = 5;
+    var data = AtomData{
+        .x = try allocator.alloc(f64, n),
+        .y = try allocator.alloc(f64, n),
+        .z = try allocator.alloc(f64, n),
+        .vdw_radius = try allocator.alloc(f64, n),
+        .bfactor = try allocator.alloc(f64, n),
+        .atom_name = try allocator.alloc(FixedString4, n),
+        .residue_name = try allocator.alloc(FixedString5, n),
+        .chain_id = try allocator.alloc(FixedString4, n),
+        .residue_num = try allocator.alloc(i32, n),
+        .element = try allocator.alloc(u8, n),
+        .is_polar = try allocator.alloc(bool, n),
+        .allocator = allocator,
+    };
+    // Populate a few fields to ensure no double-free or use-after-free
+    data.x[0] = 1.0;
+    data.y[0] = 2.0;
+    data.z[0] = 3.0;
+    data.element[0] = 6; // Carbon
+    data.is_polar[0] = false;
+    data.atom_name[0] = FixedString4.fromSlice("CA");
+    data.residue_name[0] = FixedString5.fromSlice("ALA");
+    data.chain_id[0] = FixedString4.fromSlice("A");
+
+    // deinit frees all slices; std.testing.allocator detects leaks
+    data.deinit();
+}

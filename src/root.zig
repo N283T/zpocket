@@ -7,6 +7,7 @@ pub const predicates = @import("predicates.zig");
 pub const delaunay = @import("delaunay.zig");
 pub const periodic_table = @import("periodic_table.zig");
 pub const voronoi = @import("voronoi.zig");
+pub const clustering = @import("clustering.zig");
 
 pub fn bufferedPrint() !void {
     var stdout_buffer: [1024]u8 = undefined;
@@ -25,4 +26,5 @@ test {
     _ = delaunay;
     _ = periodic_table;
     _ = voronoi;
+    _ = clustering;
 }

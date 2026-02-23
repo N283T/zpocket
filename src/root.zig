@@ -9,6 +9,7 @@ pub const periodic_table = @import("periodic_table.zig");
 pub const voronoi = @import("voronoi.zig");
 pub const clustering = @import("clustering.zig");
 pub const pocket = @import("pocket.zig");
+pub const amino_acid = @import("amino_acid.zig");
 
 pub fn bufferedPrint() !void {
     var stdout_buffer: [1024]u8 = undefined;
@@ -29,4 +30,5 @@ test {
     _ = voronoi;
     _ = clustering;
     _ = pocket;
+    _ = amino_acid;
 }

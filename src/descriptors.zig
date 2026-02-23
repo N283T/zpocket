@@ -95,7 +95,9 @@ fn calcVolumeMC(
 }
 
 /// A unique residue key: (chain_id char, residue_num).
-/// We use chain_id[0] for compactness; an empty chain_id uses 0.
+/// Uses chain_id[0] for compactness — sufficient for single-character PDB chains.
+/// NOTE: multi-character mmCIF auth_asym_id values (e.g. "AA", "AB") will
+/// collide to the same byte; this is acceptable for the current PDB-centric scope.
 const ResidueKey = struct {
     chain_id_byte: u8,
     residue_num: i32,
@@ -111,8 +113,8 @@ fn collectUniqueResidues(
     spheres: []const types.AlphaSphere,
     indices: []const u32,
     atoms: types.AtomData,
-) !std.ArrayList(ResidueEntry) {
-    var result = std.ArrayList(ResidueEntry){};
+) !std.ArrayListUnmanaged(ResidueEntry) {
+    var result = std.ArrayListUnmanaged(ResidueEntry){};
     errdefer result.deinit(allocator);
 
     // Track seen (chain_id_byte, residue_num) pairs to avoid duplicates.

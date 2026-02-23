@@ -126,15 +126,15 @@ fn buildSuperTetrahedron(points: []const Vec3) [4]Vec3 {
     const cy = (min_y + max_y) * 0.5;
     const cz = (min_z + max_z) * 0.5;
 
-    // Half-diagonal of the AABB, at least 1.0 to handle degenerate cases.
+    // Max axis extent of the AABB, at least 1.0 to handle degenerate cases.
     const dx = max_x - min_x;
     const dy = max_y - min_y;
     const dz = max_z - min_z;
-    const half_diag = @max(1.0, @max(dx, @max(dy, dz)));
+    const max_extent = @max(1.0, @max(dx, @max(dy, dz)));
 
     // Scale factor: the super-tet must be large enough that all input points
     // lie well inside its circumsphere.  A factor of 20 gives ample margin.
-    const M = half_diag * 20.0;
+    const M = max_extent * 20.0;
 
     // Four vertices of a regular tetrahedron scaled by M, centred at (cx,cy,cz).
     // Using the standard embedding:
@@ -227,6 +227,9 @@ pub fn triangulate(
     var boundary_faces = std.ArrayList(Face){};
     defer boundary_faces.deinit(allocator);
 
+    var all_faces = std.ArrayList(Face){};
+    defer all_faces.deinit(allocator);
+
     // --- Insert each input point ---
     for (0..n) |idx| {
         const pi = all_pts[idx];
@@ -247,7 +250,13 @@ pub fn triangulate(
         // 2. Find the boundary faces of the bad cavity.
         //    A face is a boundary face iff it is shared by exactly one bad tet
         //    (a face shared by two bad tets is internal to the cavity).
+        //
+        //    Count-based approach: collect ALL faces from every bad tet into a
+        //    temporary list (duplicates included), then keep only those that
+        //    appear exactly once.  This is correct even when 3+ bad tets share
+        //    the same face, whereas a simple toggle would produce wrong results.
         boundary_faces.clearRetainingCapacity();
+        all_faces.clearRetainingCapacity();
 
         for (bad_indices.items) |ti| {
             const tet = tets.items[ti];
@@ -262,24 +271,18 @@ pub fn triangulate(
             };
 
             for (faces_of_tet) |f| {
-                // Check if this face is already in boundary_faces (it would be
-                // a duplicate, meaning two bad tets share it → internal).
-                var found_duplicate = false;
-                var dup_index: usize = 0;
-                for (boundary_faces.items, 0..) |bf, bfi| {
-                    if (bf.eql(f)) {
-                        found_duplicate = true;
-                        dup_index = bfi;
-                        break;
-                    }
-                }
+                try all_faces.append(allocator, f);
+            }
+        }
 
-                if (found_duplicate) {
-                    // Remove the duplicate: it's an internal face, not a boundary.
-                    _ = boundary_faces.swapRemove(dup_index);
-                } else {
-                    try boundary_faces.append(allocator, f);
-                }
+        // Keep only faces that appear exactly once (boundary faces).
+        for (all_faces.items, 0..) |f, i| {
+            var count: usize = 0;
+            for (all_faces.items) |g| {
+                if (f.eql(g)) count += 1;
+            }
+            if (count == 1) {
+                try boundary_faces.append(allocator, all_faces.items[i]);
             }
         }
 
@@ -312,7 +315,12 @@ pub fn triangulate(
             }
             // ori == 0.0 means the new point is coplanar with this face — skip
             // degenerate tets (they would have zero volume).
-            if (ori == 0.0) continue;
+            if (ori == 0.0) {
+                std.log.warn("Skipping degenerate tet: face ({},{},{}) coplanar with point {}", .{
+                    va, vb, vc, pi_idx,
+                });
+                continue;
+            }
 
             try tets.append(allocator, Tetrahedron{ .vertices = [4]u32{ va, vb, vc, pi_idx } });
         }
@@ -340,6 +348,14 @@ pub fn triangulate(
 }
 
 // ===== Tests =====
+
+test "trivial: zero points returns empty result" {
+    const allocator = std.testing.allocator;
+    const pts = [_]Vec3{};
+    var result = try triangulate(allocator, &pts);
+    defer result.deinit();
+    try std.testing.expectEqual(@as(usize, 0), result.tetrahedra.len);
+}
 
 test "trivial: fewer than 4 points returns empty result" {
     const allocator = std.testing.allocator;

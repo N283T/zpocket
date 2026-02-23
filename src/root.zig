@@ -3,6 +3,7 @@ const std = @import("std");
 
 pub const types = @import("types.zig");
 pub const geometry = @import("geometry.zig");
+pub const predicates = @import("predicates.zig");
 
 pub fn bufferedPrint() !void {
     var stdout_buffer: [1024]u8 = undefined;

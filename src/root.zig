@@ -4,6 +4,7 @@ const std = @import("std");
 pub const types = @import("types.zig");
 pub const geometry = @import("geometry.zig");
 pub const predicates = @import("predicates.zig");
+pub const delaunay = @import("delaunay.zig");
 
 pub fn bufferedPrint() !void {
     var stdout_buffer: [1024]u8 = undefined;
@@ -13,4 +14,11 @@ pub fn bufferedPrint() !void {
     try stdout.print("zpocket: protein pocket detection\n", .{});
 
     try stdout.flush();
+}
+
+test {
+    _ = types;
+    _ = geometry;
+    _ = predicates;
+    _ = delaunay;
 }

@@ -20,11 +20,8 @@ from pathlib import Path
 
 import gemmi
 
-
-# Mapping from gemmi Element to atomic number is built-in: el.atomic_number
-# vdW radii are looked up from gemmi's element data.
-
-# fpocket-compatible vdW radii (Å) — same values used in zpocket's periodic_table.zig
+# fpocket-compatible vdW radii (Å) — same values used in zpocket's periodic_table.zig.
+# Hard-coded here (not using gemmi's built-in radii) for exact consistency with Zig side.
 VDW_RADII: dict[int, float] = {
     1: 1.20,   # H
     6: 1.70,   # C
@@ -49,7 +46,12 @@ def get_vdw_radius(atomic_number: int) -> float:
 
 def convert_structure(path: Path) -> dict:
     """Read a PDB/mmCIF file and return zpocket SoA JSON dict."""
-    st = gemmi.read_structure(str(path))
+    try:
+        st = gemmi.read_structure(str(path))
+    except (RuntimeError, ValueError) as e:
+        print(f"Error: cannot parse '{path.name}': {e}", file=sys.stderr)
+        sys.exit(1)
+
     st.remove_hydrogens()
     st.remove_waters()
 
@@ -119,12 +121,24 @@ def main() -> None:
     data = convert_structure(args.input)
 
     atom_count = len(data["atoms"]["x"])
+    if atom_count == 0:
+        print(
+            f"Error: no atoms extracted from '{args.input.name}' "
+            "(after removing hydrogens and waters)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     print(f"Converted {atom_count} atoms from {args.input.name}", file=sys.stderr)
 
     json_str = json.dumps(data, separators=(",", ":"))
 
     if args.output:
-        args.output.write_text(json_str)
+        try:
+            args.output.write_text(json_str)
+        except OSError as e:
+            print(f"Error: cannot write to '{args.output}': {e}", file=sys.stderr)
+            sys.exit(1)
         print(f"Written to {args.output}", file=sys.stderr)
     else:
         print(json_str)

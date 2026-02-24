@@ -142,8 +142,16 @@ test "electronegativity: unknown element returns 0.0" {
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), electronegativity(255), 1e-10);
 }
 
+test "vdwRadius: chlorine" {
+    try std.testing.expectApproxEqAbs(@as(f64, 1.75), vdwRadius(17), 1e-10);
+}
+
+test "electronegativity: chlorine" {
+    try std.testing.expectApproxEqAbs(@as(f64, 3.16), electronegativity(17), 1e-10);
+}
+
 test "vdwRadius: all covered elements are positive" {
-    const covered = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 26, 34, 35, 53 };
+    const covered = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 26, 34, 35, 53 };
     for (covered) |z| {
         try std.testing.expect(vdwRadius(z) > 0.0);
     }
@@ -155,6 +163,7 @@ test "electronegativity: polar atoms above apolar threshold" {
     try std.testing.expect(electronegativity(7) >= apolar_threshold); // N: 3.04
     try std.testing.expect(electronegativity(8) >= apolar_threshold); // O: 3.44
     try std.testing.expect(electronegativity(9) >= apolar_threshold); // F: 3.98
+    try std.testing.expect(electronegativity(17) >= apolar_threshold); // Cl: 3.16
     try std.testing.expect(electronegativity(35) >= apolar_threshold); // Br: 2.96
 }
 

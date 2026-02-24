@@ -1,6 +1,6 @@
 //! zpocket benchmark harness.
 //!
-//! Measures wall-clock time for the full pipeline and its major stages.
+//! Measures wall-clock time for the full pocket-detection pipeline.
 //! Build with: zig build bench
 //! Usage: zig build bench -- <input.json> [iterations]
 
@@ -9,13 +9,16 @@ const zpocket = @import("zpocket");
 
 const default_iterations: u32 = 3;
 
-fn print(comptime fmt: []const u8, args: anytype) void {
+fn print(comptime fmt: []const u8, args: anytype) !void {
     var buf: [4096]u8 = undefined;
     var w = std.fs.File.Writer.initStreaming(std.fs.File.stdout(), &buf);
-    w.interface.print(fmt, args) catch {};
-    w.interface.flush() catch {};
+    try w.interface.print(fmt, args);
+    try w.interface.flush();
 }
 
+/// Print a formatted message to stderr. Ignores write errors.
+/// The `catch {}` on write/flush is intentional: if stderr itself is broken,
+/// there is nothing useful to do — the caller will still exit non-zero.
 fn eprint(comptime fmt: []const u8, args: anytype) void {
     var buf: [4096]u8 = undefined;
     var w = std.fs.File.Writer.initStreaming(std.fs.File.stderr(), &buf);
@@ -39,10 +42,12 @@ pub fn main() !void {
     }
 
     const input_path = args[1];
-    const iterations: u32 = if (args.len >= 3)
-        std.fmt.parseInt(u32, args[2], 10) catch default_iterations
-    else
-        default_iterations;
+    const iterations: u32 = if (args.len >= 3) blk: {
+        break :blk std.fmt.parseInt(u32, args[2], 10) catch {
+            eprint("error: invalid iteration count '{s}'\n", .{args[2]});
+            std.process.exit(1);
+        };
+    } else default_iterations;
 
     // Read input JSON.
     const json_bytes = try std.fs.cwd().readFileAlloc(gpa, input_path, 100 * 1024 * 1024);
@@ -53,11 +58,11 @@ pub fn main() !void {
 
     const params = zpocket.types.PipelineParams{};
 
-    print("zpocket benchmark\n", .{});
-    print("  Input: {s}\n", .{input_path});
-    print("  Atoms: {d}\n", .{atoms.atomCount()});
-    print("  Iterations: {d}\n", .{iterations});
-    print("---\n", .{});
+    try print("zpocket benchmark\n", .{});
+    try print("  Input: {s}\n", .{input_path});
+    try print("  Atoms: {d}\n", .{atoms.atomCount()});
+    try print("  Iterations: {d}\n", .{iterations});
+    try print("---\n", .{});
 
     // Warm-up run (not timed).
     {
@@ -75,11 +80,18 @@ pub fn main() !void {
     for (0..iterations) |_| {
         const start = std.time.nanoTimestamp();
         var result = try zpocket.pipeline.detectPockets(gpa, atoms, params);
-        const elapsed: u64 = @intCast(std.time.nanoTimestamp() - start);
+        const end = std.time.nanoTimestamp();
 
         pocket_count = result.pockets.len;
         sphere_count = result.spheres.len;
         result.deinit();
+
+        const raw_elapsed = end - start;
+        if (raw_elapsed < 0) {
+            eprint("warning: clock went backwards, skipping iteration\n", .{});
+            continue;
+        }
+        const elapsed: u64 = @intCast(raw_elapsed);
 
         total_ns += elapsed;
         if (elapsed < min_ns) min_ns = elapsed;
@@ -88,11 +100,11 @@ pub fn main() !void {
 
     const avg_ns = total_ns / iterations;
 
-    print("Results:\n", .{});
-    print("  Pockets found: {d}\n", .{pocket_count});
-    print("  Alpha spheres: {d}\n", .{sphere_count});
-    print("Timing (full pipeline):\n", .{});
-    print("  Min:  {d:.1} ms\n", .{@as(f64, @floatFromInt(min_ns)) / 1e6});
-    print("  Max:  {d:.1} ms\n", .{@as(f64, @floatFromInt(max_ns)) / 1e6});
-    print("  Avg:  {d:.1} ms\n", .{@as(f64, @floatFromInt(avg_ns)) / 1e6});
+    try print("Results:\n", .{});
+    try print("  Pockets found: {d}\n", .{pocket_count});
+    try print("  Alpha spheres: {d}\n", .{sphere_count});
+    try print("Timing (full pipeline):\n", .{});
+    try print("  Min:  {d:.1} ms\n", .{@as(f64, @floatFromInt(min_ns)) / 1e6});
+    try print("  Max:  {d:.1} ms\n", .{@as(f64, @floatFromInt(max_ns)) / 1e6});
+    try print("  Avg:  {d:.1} ms\n", .{@as(f64, @floatFromInt(avg_ns)) / 1e6});
 }

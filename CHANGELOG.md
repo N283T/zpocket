@@ -9,7 +9,7 @@
 - SIMD-optimized distance calculations
 - Spatial hash grid for O(1) neighbor queries
 - Single-linkage hierarchical clustering
-- Pocket descriptor calculation (dpocket equivalent)
+- Pocket descriptor calculation (partial dpocket subset; see descriptors.zig for pending fields)
 - Drug score and pocket ranking
 - JSON input/output (SoA format)
 - Python PDB/mmCIF preprocessing script (gemmi)

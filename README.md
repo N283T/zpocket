@@ -53,6 +53,8 @@ zig build run -- atoms.json -o pockets.json  # Output to file
 -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
 -d, --distance <f64>    Clustering distance (default: 2.4)
 -n, --min-spheres <u32> Min spheres per pocket (default: 15)
+-h, --help              Show help message
+-v, --version           Show version
 ```
 
 ### 3. Benchmarks
@@ -68,7 +70,7 @@ zig build bench -- test_data/fixtures/1ATP.json 5
 3. **Radius filtering** — keep spheres within [3.4, 6.2] Angstrom
 4. **Single-linkage clustering** — group nearby alpha spheres
 5. **Pocket assignment** — filter small clusters, refine boundaries
-6. **Descriptor calculation** — volume, hydrophobicity, polarity, amino acid composition
+6. **Descriptor calculation** — hydrophobicity, polarity, amino acid composition (some fields pending)
 7. **Drug scoring** — rank pockets by druggability
 
 ## Project Structure

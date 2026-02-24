@@ -8,7 +8,7 @@
 const std = @import("std");
 const zpocket = @import("zpocket");
 
-const version = "0.1.0";
+const version = "0.0.1";
 
 const usage_text =
     \\Usage: zpocket [options] <input.json>

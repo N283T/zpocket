@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.0] - 2026-02-24
+## [0.0.1] - 2026-02-24
 
 ### Added
 - Core pocket detection pipeline (Voronoi -> clustering -> pockets)

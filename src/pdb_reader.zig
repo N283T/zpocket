@@ -68,7 +68,7 @@ pub fn parsePdbAtomData(
     var lines = std.mem.splitScalar(u8, pdb_bytes, '\n');
     while (lines.next()) |line| {
         // Handle MODEL/ENDMDL: take first model only
-        if (std.mem.startsWith(u8, line, "MODEL")) {
+        if (std.mem.startsWith(u8, line, "MODEL ")) {
             continue;
         }
         if (std.mem.startsWith(u8, line, "ENDMDL")) {
@@ -117,7 +117,8 @@ pub fn parsePdbAtomData(
 
         const atomic_num = periodic_table.atomicNumberFromSymbol(element_str);
 
-        // Skip hydrogens (H=1) and deuterium (D in element column)
+        // Skip unknown elements, hydrogens (H=1), and deuterium (D in element column)
+        if (atomic_num == 0) continue;
         if (atomic_num == 1) continue;
         if (element_symbol.len > 0 and std.mem.eql(u8, element_symbol, "D")) continue;
 
@@ -152,18 +153,40 @@ pub fn parsePdbAtomData(
         return ParseError.NoAtomsFound;
     }
 
+    const x = try x_list.toOwnedSlice(allocator);
+    errdefer allocator.free(x);
+    const y = try y_list.toOwnedSlice(allocator);
+    errdefer allocator.free(y);
+    const z = try z_list.toOwnedSlice(allocator);
+    errdefer allocator.free(z);
+    const vdw = try vdw_list.toOwnedSlice(allocator);
+    errdefer allocator.free(vdw);
+    const bfac = try bfac_list.toOwnedSlice(allocator);
+    errdefer allocator.free(bfac);
+    const aname = try aname_list.toOwnedSlice(allocator);
+    errdefer allocator.free(aname);
+    const rname = try rname_list.toOwnedSlice(allocator);
+    errdefer allocator.free(rname);
+    const chain = try chain_list.toOwnedSlice(allocator);
+    errdefer allocator.free(chain);
+    const rnum = try rnum_list.toOwnedSlice(allocator);
+    errdefer allocator.free(rnum);
+    const elem = try elem_list.toOwnedSlice(allocator);
+    errdefer allocator.free(elem);
+    const polar = try polar_list.toOwnedSlice(allocator);
+
     return types.AtomData{
-        .x = try x_list.toOwnedSlice(allocator),
-        .y = try y_list.toOwnedSlice(allocator),
-        .z = try z_list.toOwnedSlice(allocator),
-        .vdw_radius = try vdw_list.toOwnedSlice(allocator),
-        .bfactor = try bfac_list.toOwnedSlice(allocator),
-        .atom_name = try aname_list.toOwnedSlice(allocator),
-        .residue_name = try rname_list.toOwnedSlice(allocator),
-        .chain_id = try chain_list.toOwnedSlice(allocator),
-        .residue_num = try rnum_list.toOwnedSlice(allocator),
-        .element = try elem_list.toOwnedSlice(allocator),
-        .is_polar = try polar_list.toOwnedSlice(allocator),
+        .x = x,
+        .y = y,
+        .z = z,
+        .vdw_radius = vdw,
+        .bfactor = bfac,
+        .atom_name = aname,
+        .residue_name = rname,
+        .chain_id = chain,
+        .residue_num = rnum,
+        .element = elem,
+        .is_polar = polar,
         .allocator = allocator,
     };
 }
@@ -171,7 +194,7 @@ pub fn parsePdbAtomData(
 // ===== Private helpers =====
 
 /// Fast fixed-width float parser for PDB coordinate fields.
-/// Ported from zsasa's pdb_parser.zig.
+/// Originally based on zsasa's pdb_parser.zig; adapted for zpocket.
 fn parseCoordinate(field: []const u8) ?f64 {
     const len = field.len;
     if (len == 0) return null;

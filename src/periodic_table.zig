@@ -1,7 +1,8 @@
 //! Periodic table data for zpocket: Van der Waals radii and Pauling
 //! electronegativities, indexed by atomic number.
 //!
-//! Coverage: elements 1–17, 26 (Fe), 34 (Se), 35 (Br), 53 (I).
+//! VdW radii and electronegativities cover elements 1–17, 26 (Fe), 34 (Se),
+//! 35 (Br), 53 (I). Symbol-to-atomic-number lookup covers ~50 elements.
 //! Unknown elements return default values: vdw = 1.70 Å, en = 0.0.
 
 const std = @import("std");
@@ -161,14 +162,6 @@ pub fn atomicNumberFromSymbol(raw: []const u8) u8 {
             'T' => switch (second) {
                 'e' => 52, // Te
                 'i' => 22, // Ti
-                else => 0,
-            },
-            'V' => switch (second) {
-                'a' => 23, // V (Va is not standard but handle gracefully)
-                else => 0,
-            },
-            'W' => switch (second) {
-                ' ' => 74, // W (already trimmed, shouldn't reach here)
                 else => 0,
             },
             'X' => switch (second) {

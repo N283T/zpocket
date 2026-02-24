@@ -14,6 +14,7 @@ pub const amino_acid = @import("amino_acid.zig");
 pub const descriptors = @import("descriptors.zig");
 pub const scoring = @import("scoring.zig");
 pub const json_reader = @import("json_reader.zig");
+pub const pdb_reader = @import("pdb_reader.zig");
 pub const json_writer = @import("json_writer.zig");
 pub const pipeline = @import("pipeline.zig");
 pub const allocators = @import("allocators.zig");
@@ -42,6 +43,7 @@ test {
     _ = descriptors;
     _ = scoring;
     _ = json_reader;
+    _ = pdb_reader;
     _ = json_writer;
     _ = pipeline;
     _ = allocators;

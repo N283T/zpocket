@@ -72,6 +72,150 @@ pub inline fn electronegativity(atomic_number: u8) f64 {
     };
 }
 
+// ===== Element Symbol Lookup =====
+
+/// Map a 1-2 character element symbol to its atomic number.
+/// Case-insensitive. Returns 0 for unknown or empty symbols.
+pub fn atomicNumberFromSymbol(raw: []const u8) u8 {
+    const trimmed = std.mem.trim(u8, raw, " ");
+    if (trimmed.len == 0) return 0;
+    if (trimmed.len == 1) return singleLetterElement(toUpper(trimmed[0]));
+    if (trimmed.len == 2) {
+        const first = toUpper(trimmed[0]);
+        const second = toLower(trimmed[1]);
+        return switch (first) {
+            'A' => switch (second) {
+                'l' => 13, // Al
+                'r' => 18, // Ar
+                's' => 33, // As
+                'g' => 47, // Ag
+                'u' => 79, // Au
+                else => 0,
+            },
+            'B' => switch (second) {
+                'e' => 4, // Be
+                'r' => 35, // Br
+                else => 0,
+            },
+            'C' => switch (second) {
+                'a' => 20, // Ca
+                'l' => 17, // Cl
+                'o' => 27, // Co
+                'r' => 24, // Cr
+                'u' => 29, // Cu
+                else => 0,
+            },
+            'F' => switch (second) {
+                'e' => 26, // Fe
+                else => 0,
+            },
+            'G' => switch (second) {
+                'a' => 31, // Ga
+                'e' => 32, // Ge
+                else => 0,
+            },
+            'H' => switch (second) {
+                'e' => 2, // He
+                'g' => 80, // Hg
+                else => 0,
+            },
+            'K' => switch (second) {
+                'r' => 36, // Kr
+                else => 0,
+            },
+            'L' => switch (second) {
+                'i' => 3, // Li
+                else => 0,
+            },
+            'M' => switch (second) {
+                'g' => 12, // Mg
+                'n' => 25, // Mn
+                'o' => 42, // Mo
+                else => 0,
+            },
+            'N' => switch (second) {
+                'a' => 11, // Na
+                'e' => 10, // Ne
+                'i' => 28, // Ni
+                else => 0,
+            },
+            'P' => switch (second) {
+                'b' => 82, // Pb
+                'd' => 46, // Pd
+                't' => 78, // Pt
+                else => 0,
+            },
+            'R' => switch (second) {
+                'b' => 37, // Rb
+                'u' => 44, // Ru
+                else => 0,
+            },
+            'S' => switch (second) {
+                'b' => 51, // Sb
+                'e' => 34, // Se
+                'i' => 14, // Si
+                'n' => 50, // Sn
+                'r' => 38, // Sr
+                else => 0,
+            },
+            'T' => switch (second) {
+                'e' => 52, // Te
+                'i' => 22, // Ti
+                else => 0,
+            },
+            'V' => switch (second) {
+                'a' => 23, // V (Va is not standard but handle gracefully)
+                else => 0,
+            },
+            'W' => switch (second) {
+                ' ' => 74, // W (already trimmed, shouldn't reach here)
+                else => 0,
+            },
+            'X' => switch (second) {
+                'e' => 54, // Xe
+                else => 0,
+            },
+            'Z' => switch (second) {
+                'n' => 30, // Zn
+                'r' => 40, // Zr
+                else => 0,
+            },
+            else => 0,
+        };
+    }
+    return 0;
+}
+
+/// Map a single uppercase letter to its atomic number.
+fn singleLetterElement(c: u8) u8 {
+    return switch (c) {
+        'B' => 5,
+        'C' => 6,
+        'D' => 1, // Deuterium -> hydrogen
+        'F' => 9,
+        'H' => 1,
+        'I' => 53,
+        'K' => 19,
+        'N' => 7,
+        'O' => 8,
+        'P' => 15,
+        'S' => 16,
+        'U' => 92,
+        'V' => 23,
+        'W' => 74,
+        'Y' => 39,
+        else => 0,
+    };
+}
+
+fn toUpper(c: u8) u8 {
+    return if (c >= 'a' and c <= 'z') c - 32 else c;
+}
+
+fn toLower(c: u8) u8 {
+    return if (c >= 'A' and c <= 'Z') c + 32 else c;
+}
+
 // ===== Tests =====
 
 test "vdwRadius: hydrogen" {
@@ -175,4 +319,55 @@ test "electronegativity: apolar atoms below threshold" {
     try std.testing.expect(electronegativity(15) < apolar_threshold); // P: 2.19
     try std.testing.expect(electronegativity(16) < apolar_threshold); // S: 2.58
     try std.testing.expect(electronegativity(34) < apolar_threshold); // Se: 2.55
+}
+
+test "atomicNumberFromSymbol: single-letter elements" {
+    try std.testing.expectEqual(@as(u8, 6), atomicNumberFromSymbol("C"));
+    try std.testing.expectEqual(@as(u8, 7), atomicNumberFromSymbol("N"));
+    try std.testing.expectEqual(@as(u8, 8), atomicNumberFromSymbol("O"));
+    try std.testing.expectEqual(@as(u8, 1), atomicNumberFromSymbol("H"));
+    try std.testing.expectEqual(@as(u8, 16), atomicNumberFromSymbol("S"));
+    try std.testing.expectEqual(@as(u8, 15), atomicNumberFromSymbol("P"));
+    try std.testing.expectEqual(@as(u8, 9), atomicNumberFromSymbol("F"));
+    try std.testing.expectEqual(@as(u8, 53), atomicNumberFromSymbol("I"));
+}
+
+test "atomicNumberFromSymbol: two-letter elements" {
+    try std.testing.expectEqual(@as(u8, 26), atomicNumberFromSymbol("Fe"));
+    try std.testing.expectEqual(@as(u8, 30), atomicNumberFromSymbol("Zn"));
+    try std.testing.expectEqual(@as(u8, 17), atomicNumberFromSymbol("Cl"));
+    try std.testing.expectEqual(@as(u8, 20), atomicNumberFromSymbol("Ca"));
+    try std.testing.expectEqual(@as(u8, 34), atomicNumberFromSymbol("Se"));
+    try std.testing.expectEqual(@as(u8, 35), atomicNumberFromSymbol("Br"));
+    try std.testing.expectEqual(@as(u8, 12), atomicNumberFromSymbol("Mg"));
+    try std.testing.expectEqual(@as(u8, 25), atomicNumberFromSymbol("Mn"));
+    try std.testing.expectEqual(@as(u8, 29), atomicNumberFromSymbol("Cu"));
+    try std.testing.expectEqual(@as(u8, 11), atomicNumberFromSymbol("Na"));
+}
+
+test "atomicNumberFromSymbol: case insensitivity" {
+    try std.testing.expectEqual(@as(u8, 26), atomicNumberFromSymbol("FE"));
+    try std.testing.expectEqual(@as(u8, 26), atomicNumberFromSymbol("fe"));
+    try std.testing.expectEqual(@as(u8, 26), atomicNumberFromSymbol("Fe"));
+    try std.testing.expectEqual(@as(u8, 30), atomicNumberFromSymbol("ZN"));
+    try std.testing.expectEqual(@as(u8, 6), atomicNumberFromSymbol("c"));
+    try std.testing.expectEqual(@as(u8, 7), atomicNumberFromSymbol("n"));
+}
+
+test "atomicNumberFromSymbol: whitespace trimming" {
+    try std.testing.expectEqual(@as(u8, 6), atomicNumberFromSymbol(" C"));
+    try std.testing.expectEqual(@as(u8, 6), atomicNumberFromSymbol("C "));
+    try std.testing.expectEqual(@as(u8, 6), atomicNumberFromSymbol(" C "));
+    try std.testing.expectEqual(@as(u8, 26), atomicNumberFromSymbol("Fe "));
+}
+
+test "atomicNumberFromSymbol: empty and unknown" {
+    try std.testing.expectEqual(@as(u8, 0), atomicNumberFromSymbol(""));
+    try std.testing.expectEqual(@as(u8, 0), atomicNumberFromSymbol("   "));
+    try std.testing.expectEqual(@as(u8, 0), atomicNumberFromSymbol("Xx"));
+    try std.testing.expectEqual(@as(u8, 0), atomicNumberFromSymbol("??"));
+}
+
+test "atomicNumberFromSymbol: deuterium maps to hydrogen" {
+    try std.testing.expectEqual(@as(u8, 1), atomicNumberFromSymbol("D"));
 }

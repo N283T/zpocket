@@ -16,9 +16,12 @@ pub const descriptors = @import("descriptors.zig");
 pub const scoring = @import("scoring.zig");
 pub const json_reader = @import("json_reader.zig");
 pub const pdb_reader = @import("pdb_reader.zig");
+pub const mmcif_reader = @import("mmcif_reader.zig");
 pub const json_writer = @import("json_writer.zig");
 pub const pipeline = @import("pipeline.zig");
 pub const allocators = @import("allocators.zig");
+pub const sasa = @import("sasa.zig");
+pub const cif_tokenizer = @import("cif_tokenizer.zig");
 
 pub fn bufferedPrint() !void {
     var stdout_buffer: [1024]u8 = undefined;
@@ -46,7 +49,10 @@ test {
     _ = scoring;
     _ = json_reader;
     _ = pdb_reader;
+    _ = mmcif_reader;
     _ = json_writer;
     _ = pipeline;
     _ = allocators;
+    _ = sasa;
+    _ = cif_tokenizer;
 }

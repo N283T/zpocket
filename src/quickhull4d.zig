@@ -370,6 +370,11 @@ pub fn buildHull(allocator: Allocator, points: []const Vec4) !HullResult {
     var orphan_pts = ArrayList(u32){};
     defer orphan_pts.deinit(allocator);
 
+    // Visited flag array for BFS -- hoisted out of the loop to reduce allocation pressure.
+    // Reallocated only when facet count exceeds current capacity.
+    var visited = try allocator.alloc(bool, facets.items.len);
+    defer allocator.free(visited);
+
     while (true) {
         // Find the facet with the furthest outside point
         var apex: u32 = NO_INDEX;
@@ -399,12 +404,13 @@ pub fn buildHull(allocator: Allocator, points: []const Vec4) !HullResult {
         visible_set.clearRetainingCapacity();
         visit_stack.clearRetainingCapacity();
 
-        // Use a visited bitset (repurpose deleted flag temporarily? No, use separate.)
-        // Just use a small hash set or scan visible_set for membership.
-        // For simplicity, use a flag array.
-        const visited = try allocator.alloc(bool, facets.items.len);
-        defer allocator.free(visited);
-        @memset(visited, false);
+        // Grow visited array if facet count exceeds current capacity
+        if (facets.items.len > visited.len) {
+            const new_visited = try allocator.alloc(bool, facets.items.len);
+            allocator.free(visited);
+            visited = new_visited;
+        }
+        @memset(visited[0..facets.items.len], false);
 
         visited[start_facet] = true;
         try visit_stack.append(allocator, start_facet);

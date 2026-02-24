@@ -158,7 +158,7 @@ pub const Descriptors = struct {
     mean_local_hyd_density: f64,
     /// Hydrophobicity score based on surrounding residue composition.
     hydrophobicity_score: f64,
-    /// Volume-based druggability score component.
+    /// Mean amino acid side-chain volume score for unique surrounding residues.
     volume_score: f64,
     /// Count of unique polar residues (polarity == 1) contributing to the pocket.
     polarity_score: i32,
@@ -172,6 +172,10 @@ pub const Descriptors = struct {
     flexibility: f64,
     /// Polar van der Waals surface area using 2.2 Å probe.
     surf_pol_vdw22: f64,
+    /// Apolar van der Waals surface area using 2.2 Å probe.
+    surf_apol_vdw22: f64,
+    /// Total van der Waals surface area using 2.2 Å probe (polar + apolar).
+    surf_vdw22: f64,
     /// Amino acid composition: counts for the 20 standard residues.
     aa_composition: [20]u32,
 };

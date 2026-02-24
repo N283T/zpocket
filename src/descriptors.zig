@@ -2,15 +2,11 @@
 //!
 //! Computes geometric and chemical descriptors for a detected pocket,
 //! following the descriptor set from fpocket's descriptors.c.
-//!
-//! **Partial implementation note:**
-//! The following descriptor fields are NOT YET IMPLEMENTED and default to 0.0:
-//!   - volume_score (requires per-residue volume lookup table)
-//!   - surf_pol_vdw22 (requires full SASA calculation)
 
 const std = @import("std");
 const types = @import("types.zig");
 const amino_acid = @import("amino_acid.zig");
+const sasa = @import("sasa.zig");
 
 // ===== Internal Helpers =====
 
@@ -298,6 +294,21 @@ fn calcCharge(residues: anytype) i32 {
     return total;
 }
 
+/// Compute volume_score: mean of per-residue volume values from the amino acid table.
+fn calcVolumeScore(residues: anytype) f64 {
+    if (residues.items.len == 0) return 0.0;
+    var sum: f64 = 0.0;
+    var count: usize = 0;
+    for (residues.items) |r| {
+        if (amino_acid.getByName(r.name)) |aa| {
+            sum += aa.volume_score;
+            count += 1;
+        }
+    }
+    if (count == 0) return 0.0;
+    return sum / @as(f64, @floatFromInt(count));
+}
+
 /// Compute amino acid composition: count per AA type (0-19 index).
 fn calcAAComposition(residues: anytype) [20]u32 {
     var comp = [_]u32{0} ** 20;
@@ -313,8 +324,8 @@ fn calcAAComposition(residues: anytype) [20]u32 {
 
 /// Calculate all pocket descriptors.
 ///
-/// Returns a Descriptors struct. volume_score and surf_pol_vdw22 are still
-/// stubbed to 0.0 (see module-level doc comment).
+/// Returns a Descriptors struct with all fields computed, including SASA-based
+/// surface area descriptors (surf_pol_vdw22, surf_apol_vdw22, surf_vdw22).
 pub fn calculate(
     allocator: std.mem.Allocator,
     pocket: types.Pocket,
@@ -347,6 +358,91 @@ pub fn calculate(
     const n_total = @as(f64, @floatFromInt(indices.len));
     const prop_apolar = if (n_total > 0.0) n_apol / n_total else 0.0;
 
+    // Collect unique atom indices surrounding this pocket for SASA.
+    var atom_set = std.AutoHashMap(u32, void).init(allocator);
+    defer atom_set.deinit();
+    for (indices) |sphere_idx| {
+        const s = &spheres[sphere_idx];
+        for (s.neighbor_atoms) |atom_idx| {
+            if (atom_idx < atoms.atomCount()) {
+                try atom_set.put(atom_idx, {});
+            }
+        }
+    }
+
+    // Build position array for SASA calculation.
+    const n_atoms = atoms.atomCount();
+    const positions = try allocator.alloc([3]f64, n_atoms);
+    defer allocator.free(positions);
+    for (0..n_atoms) |i| {
+        positions[i] = .{ atoms.x[i], atoms.y[i], atoms.z[i] };
+    }
+
+    // Convert atom set to slice.
+    const sasa_atoms = try allocator.alloc(u32, atom_set.count());
+    defer allocator.free(sasa_atoms);
+    {
+        var iter = atom_set.keyIterator();
+        var idx: usize = 0;
+        while (iter.next()) |key_ptr| {
+            sasa_atoms[idx] = key_ptr.*;
+            idx += 1;
+        }
+    }
+
+    // Build a broader neighbor set for SASA: all atoms within cutoff of any pocket atom.
+    // Each pocket atom's SASA test points can be occluded by any nearby protein atom,
+    // not just other pocket atoms.
+    const cutoff: f64 = 2.0 * (2.0 + 2.2); // 2 * (max_vdw + probe)
+    const cutoff_sq = cutoff * cutoff;
+    var neighbor_set = std.AutoHashMap(u32, void).init(allocator);
+    defer neighbor_set.deinit();
+
+    // First, add all pocket atoms.
+    for (sasa_atoms) |ai| {
+        try neighbor_set.put(ai, {});
+    }
+
+    // Then, add all protein atoms within cutoff of any pocket atom.
+    for (sasa_atoms) |ai| {
+        const px = positions[ai][0];
+        const py = positions[ai][1];
+        const pz = positions[ai][2];
+        for (0..n_atoms) |j| {
+            if (neighbor_set.contains(@intCast(j))) continue;
+            const dx = px - positions[j][0];
+            const dy = py - positions[j][1];
+            const dz = pz - positions[j][2];
+            if (dx * dx + dy * dy + dz * dz < cutoff_sq) {
+                try neighbor_set.put(@intCast(j), {});
+            }
+        }
+    }
+
+    // Convert neighbor set to slice.
+    const neighbor_atoms = try allocator.alloc(u32, neighbor_set.count());
+    defer allocator.free(neighbor_atoms);
+    {
+        var niter = neighbor_set.keyIterator();
+        var nidx: usize = 0;
+        while (niter.next()) |key_ptr| {
+            neighbor_atoms[nidx] = key_ptr.*;
+            nidx += 1;
+        }
+    }
+
+    const sasa_result = try sasa.calcPocketSasa(
+        allocator,
+        positions,
+        atoms.vdw_radius,
+        atoms.element,
+        sasa_atoms,
+        neighbor_atoms, // broader neighborhood for occlusion
+        2.2, // fpocket M_PROBE_SIZE2
+        100, // fpocket M_NSPIRAL
+        params.apolar_electroneg_threshold,
+    );
+
     return types.Descriptors{
         .volume = volume,
         .mean_alpha_radius = mean_r,
@@ -354,13 +450,15 @@ pub fn calculate(
         .max_alpha_distance = pairwise.max_dist,
         .mean_local_hyd_density = mlhd,
         .hydrophobicity_score = hydro,
-        .volume_score = 0.0, // deferred: needs residue volume table
+        .volume_score = calcVolumeScore(residues),
         .polarity_score = polarity,
         .charge_score = charge,
         .prop_polar_atoms = contact.prop_polar_atoms,
         .prop_apolar_alpha = prop_apolar,
         .flexibility = contact.flexibility,
-        .surf_pol_vdw22 = 0.0, // deferred: needs full SASA
+        .surf_pol_vdw22 = sasa_result.surf_pol,
+        .surf_apol_vdw22 = sasa_result.surf_apol,
+        .surf_vdw22 = sasa_result.surf_total,
         .aa_composition = aa_comp,
     };
 }
@@ -808,6 +906,31 @@ test "calcMeanLocalHydDensity: non-overlapping apolar spheres" {
     const result = calcMeanLocalHydDensity(&spheres, &[_]u32{ 0, 1 });
     // No neighbors → mean = 0.0
     try std.testing.expectEqual(@as(f64, 0.0), result);
+}
+
+test "volume_score: ALA (2.0) and ARG (7.0) average to 4.5" {
+    const allocator = std.testing.allocator;
+
+    // 2 atoms, 2 residues: ALA (volume=2.0) and ARG (7.0)
+    var atoms = try makeAtomData(allocator, 2, "ALA", "A", 1);
+    defer atoms.deinit();
+    atoms.residue_name[1] = types.FixedString5.fromSlice("ARG");
+    atoms.residue_num[1] = 2;
+
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = false },
+        .{ .center = .{ 1, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 1, 1, 1, 1 }, .is_apolar = false },
+    };
+    const params = types.PipelineParams{ .min_spheres_per_pocket = 1 };
+    const pocket_val = types.Pocket{
+        .sphere_indices = @constCast(&[_]u32{ 0, 1 }),
+        .score = 0, .drug_score = 0, .center = .{ 0, 0, 0 },
+        .n_alpha_apol = 0, .n_alpha_pol = 2, .descriptors = null,
+    };
+
+    const desc = try calculate(allocator, pocket_val, &spheres, atoms, params);
+    // ALA=2.0, ARG=7.0 → average = 4.5
+    try std.testing.expectApproxEqAbs(@as(f64, 4.5), desc.volume_score, 1e-10);
 }
 
 test "calcAtomContactStats: known atoms with mixed polarity" {

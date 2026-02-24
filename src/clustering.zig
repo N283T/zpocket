@@ -100,15 +100,21 @@ pub fn singleLinkageClustering(
         }
     }
 
-    // Normalize root IDs to contiguous cluster IDs starting from 0.
-    // We reuse `rank` as a temporary map: root_id → cluster_id.
-    // A sentinel value of std.math.maxInt(u32) marks "not yet assigned".
+    // Resolve all roots FIRST before overwriting parent with cluster IDs.
+    // find() does path compression (mutates parent[]), so we must complete
+    // all find() calls before repurposing parent[] for output.
+    for (0..n) |i| {
+        parent[i] = find(parent, @intCast(i));
+    }
+
+    // Now parent[i] = root of node i. Assign contiguous cluster IDs.
+    // Reuse `rank` as a temporary map: root_id → cluster_id.
     const root_to_cluster = rank; // reuse allocation
     @memset(root_to_cluster, std.math.maxInt(u32));
 
     var next_id: u32 = 0;
     for (0..n) |i| {
-        const root = find(parent, @intCast(i));
+        const root = parent[i];
         if (root_to_cluster[root] == std.math.maxInt(u32)) {
             root_to_cluster[root] = next_id;
             next_id += 1;

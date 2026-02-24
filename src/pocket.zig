@@ -1,8 +1,7 @@
-//! Pocket assignment, filtering, and refinement.
+//! Pocket assignment and filtering.
 //!
-//! Groups alpha spheres by cluster ID into candidate pockets, filters out
-//! pockets with too few spheres, and iteratively merges pockets whose
-//! barycenters are within a refinement distance threshold.
+//! Groups alpha spheres by cluster ID into candidate pockets and filters out
+//! pockets with too few spheres. Matches fpocket's apply_clustering() flow.
 
 const std = @import("std");
 const types = @import("types.zig");
@@ -55,14 +54,6 @@ fn countPolarities(
             n_pol.* += 1;
         }
     }
-}
-
-/// Euclidean distance between two 3D points.
-inline fn dist3(a: [3]f64, b: [3]f64) f64 {
-    const dx = a[0] - b[0];
-    const dy = a[1] - b[1];
-    const dz = a[2] - b[2];
-    return @sqrt(dx * dx + dy * dy + dz * dz);
 }
 
 // ===== Grouping =====
@@ -133,77 +124,77 @@ fn filterBySize(
     }
 }
 
-// ===== Merging =====
-
-/// Merge pocket at index `src` into pocket at index `dst`.
-/// After merging: dst's indices contain both sets, center and counts are updated.
-/// src's sphere_indices slice is freed and replaced with an empty sentinel.
-fn mergePocketInto(
-    allocator: std.mem.Allocator,
-    spheres: []const types.AlphaSphere,
-    pockets: []types.Pocket,
-    dst: usize,
-    src: usize,
-) !void {
-    const dst_len = pockets[dst].sphere_indices.len;
-    const src_len = pockets[src].sphere_indices.len;
-
-    // Allocate combined slice.
-    const combined = try allocator.alloc(u32, dst_len + src_len);
-    @memcpy(combined[0..dst_len], pockets[dst].sphere_indices);
-    @memcpy(combined[dst_len..], pockets[src].sphere_indices);
-
-    // Free old allocations.
-    allocator.free(pockets[dst].sphere_indices);
-    allocator.free(pockets[src].sphere_indices);
-
-    pockets[dst].sphere_indices = combined;
-    // Empty sentinel: &.{} is a zero-length slice pointing to comptime storage.
-    // This is safe to skip in deinit (free of a zero-length slice is a no-op)
-    // and signals that this pocket has been merged away. The same pattern is
-    // used in pipeline.zig to transfer ownership from PocketResult to PipelineResult.
-    pockets[src].sphere_indices = &.{};
-
-    // Recompute center and polarity counts.
-    pockets[dst].center = computeCenter(spheres, combined);
-    countPolarities(spheres, combined, &pockets[dst].n_alpha_apol, &pockets[dst].n_alpha_pol);
-}
-
-/// Iteratively merge pockets whose centers are within refine_distance.
-/// Repeats until no merge occurs in a full pass.
-fn refinePockets(
-    allocator: std.mem.Allocator,
-    spheres: []const types.AlphaSphere,
-    pockets: *std.ArrayList(types.Pocket),
-    refine_distance: f64,
-) !void {
-    var merged = true;
-    while (merged) {
-        merged = false;
-        const n = pockets.items.len;
-        outer: for (0..n) |i| {
-            for (i + 1..n) |j| {
-                if (dist3(pockets.items[i].center, pockets.items[j].center) <= refine_distance) {
-                    try mergePocketInto(allocator, spheres, pockets.items, i, j);
-                    // Remove the now-empty pocket j (its slice is &.{}, no free).
-                    _ = pockets.swapRemove(j);
-                    merged = true;
-                    break :outer;
-                }
-            }
-        }
-    }
-}
-
 // ===== Public API =====
 
-/// Assign alpha spheres to pockets, filter, and refine.
+/// Drop pockets that are too small or have low-quality alpha sphere density.
+/// Matches fpocket's dropSmallNpolarPockets() logic.
+///
+/// fpocket's C code (line 129-130 in refine.c):
+///   pasph < (refine_min_apolar_asphere_prop || as_density < min_as_density)
+///
+/// With default refine_min_apolar_asphere_prop = 0.0 (falsy in C), the || evaluates
+/// to (as_density < min_as_density) which is 0 or 1. Then pasph < 1 is always true
+/// for any proportion < 1.0. So effectively: drop if as_density < min_as_density.
+///
+/// A pocket is dropped if:
+///   - sphere count < min_spheres, OR
+///   - alpha_density < min_alpha_density (spheres too tightly clustered = artifact)
+///
+/// Returns the new number of live pockets (swap-removed in-place).
+pub fn dropLowQualityPockets(
+    allocator: std.mem.Allocator,
+    pockets: []types.Pocket,
+    params: types.PipelineParams,
+) usize {
+    var count = pockets.len;
+    var i: usize = 0;
+    while (i < count) {
+        const p = pockets[i];
+        const n = p.sphere_indices.len;
+        const drop = blk: {
+            // Too few spheres.
+            if (n < params.min_spheres_per_pocket) break :blk true;
+
+            // Match fpocket's C operator precedence:
+            // pasph < (refine_min_apolar_prop || (as_density < min_as_density))
+            // The || produces 0 or 1 (int). pasph is a float proportion [0,1).
+            if (p.descriptors) |d| {
+                const apolar_prop = if (n > 0)
+                    @as(f64, @floatFromInt(p.n_alpha_apol)) / @as(f64, @floatFromInt(n))
+                else
+                    0.0;
+
+                // Replicate C's `float || bool` → int(0 or 1) logic.
+                const threshold: f64 = if (params.refine_min_apolar_proportion != 0.0 or
+                    d.alpha_density < params.min_alpha_density)
+                    1.0
+                else
+                    0.0;
+
+                if (apolar_prop < threshold) break :blk true;
+            }
+
+            break :blk false;
+        };
+
+        if (drop) {
+            allocator.free(p.sphere_indices);
+            count -= 1;
+            if (i < count) {
+                pockets[i] = pockets[count];
+            }
+        } else {
+            i += 1;
+        }
+    }
+    return count;
+}
+
+/// Assign alpha spheres to pockets and filter.
 ///
 /// Steps:
 ///   1. Group spheres by cluster ID.
 ///   2. Filter out clusters with fewer than params.min_spheres_per_pocket spheres.
-///   3. Merge pockets whose barycenters are within params.refine_distance (Å).
-///   4. Filter again after merging.
 ///
 /// Returns an owned PocketResult. Caller must call deinit().
 pub fn assignPockets(
@@ -247,12 +238,6 @@ pub fn assignPockets(
             .descriptors = null,
         });
     }
-
-    // Step 3: refine by merging nearby pockets.
-    try refinePockets(allocator, spheres, &pockets, params.refine_distance);
-
-    // Step 4: filter again after merging.
-    filterBySize(allocator, &pockets, params.min_spheres_per_pocket);
 
     // Transfer ownership to result.
     const owned_pockets = try pockets.toOwnedSlice(allocator);
@@ -318,7 +303,7 @@ test "basic pocket creation: 2 clusters, each with >15 spheres" {
 
 test "min spheres filter: small cluster filtered, large cluster kept" {
     const allocator = std.testing.allocator;
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 15, .refine_distance = 4.5 };
+    const params = types.PipelineParams{ .min_spheres_per_pocket = 15 };
 
     // Cluster 0: 5 spheres at origin (below threshold).
     // Cluster 1: 20 spheres far away (above threshold).
@@ -342,7 +327,7 @@ test "min spheres filter: small cluster filtered, large cluster kept" {
 test "center calculation: barycenter is average of sphere centers" {
     const allocator = std.testing.allocator;
     // Use a very low min_spheres so no filtering occurs.
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 1, .refine_distance = 0.0 };
+    const params = types.PipelineParams{ .min_spheres_per_pocket = 1 };
 
     // 3 spheres at known positions.
     const spheres = [_]types.AlphaSphere{
@@ -365,9 +350,9 @@ test "center calculation: barycenter is average of sphere centers" {
 
 test "apolar/polar count: correct counts for mixed spheres" {
     const allocator = std.testing.allocator;
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 1, .refine_distance = 0.0 };
+    const params = types.PipelineParams{ .min_spheres_per_pocket = 1 };
 
-    // 12 apolar, 8 polar in the same cluster (at the same position to avoid merging issues).
+    // 12 apolar, 8 polar in the same cluster.
     var spheres = std.ArrayList(types.AlphaSphere){};
     defer spheres.deinit(allocator);
     for (0..12) |_| try spheres.append(allocator, makeSphere(0, 0, 0, true));
@@ -385,49 +370,6 @@ test "apolar/polar count: correct counts for mixed spheres" {
     try std.testing.expectEqual(@as(u32, 8), result.pockets[0].n_alpha_pol);
 }
 
-test "pocket merging: 2 pockets within refine_distance merge into 1" {
-    const allocator = std.testing.allocator;
-    // refine_distance = 4.5: centers at (0,0,0) and (2,0,0) are 2.0 Å apart → merge.
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 15, .refine_distance = 4.5 };
-
-    var spheres = std.ArrayList(types.AlphaSphere){};
-    defer spheres.deinit(allocator);
-    for (0..20) |_| try spheres.append(allocator, makeSphere(0, 0, 0, true));
-    for (0..20) |_| try spheres.append(allocator, makeSphere(2, 0, 0, false));
-
-    var cluster_ids = std.ArrayList(u32){};
-    defer cluster_ids.deinit(allocator);
-    for (0..20) |_| try cluster_ids.append(allocator, 0);
-    for (0..20) |_| try cluster_ids.append(allocator, 1);
-
-    var result = try assignPockets(allocator, spheres.items, cluster_ids.items, params);
-    defer result.deinit();
-
-    // Both pockets have centers 2.0 Å apart → merged into 1.
-    try std.testing.expectEqual(@as(usize, 1), result.pockets.len);
-    try std.testing.expectEqual(@as(usize, 40), result.pockets[0].sphere_indices.len);
-}
-
-test "no merging: pockets > refine_distance apart remain separate" {
-    const allocator = std.testing.allocator;
-    // refine_distance = 4.5: centers at (0,0,0) and (10,0,0) are 10 Å apart → no merge.
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 15, .refine_distance = 4.5 };
-
-    var spheres = std.ArrayList(types.AlphaSphere){};
-    defer spheres.deinit(allocator);
-    for (0..20) |_| try spheres.append(allocator, makeSphere(0, 0, 0, true));
-    for (0..20) |_| try spheres.append(allocator, makeSphere(10, 0, 0, false));
-
-    var cluster_ids = std.ArrayList(u32){};
-    defer cluster_ids.deinit(allocator);
-    for (0..20) |_| try cluster_ids.append(allocator, 0);
-    for (0..20) |_| try cluster_ids.append(allocator, 1);
-
-    var result = try assignPockets(allocator, spheres.items, cluster_ids.items, params);
-    defer result.deinit();
-
-    try std.testing.expectEqual(@as(usize, 2), result.pockets.len);
-}
 
 test "empty input: 0 spheres → 0 pockets" {
     const allocator = std.testing.allocator;
@@ -441,7 +383,7 @@ test "empty input: 0 spheres → 0 pockets" {
 
 test "all filtered: all clusters below min_spheres → 0 pockets" {
     const allocator = std.testing.allocator;
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 15, .refine_distance = 0.0 };
+    const params = types.PipelineParams{ .min_spheres_per_pocket = 15 };
 
     // 3 clusters of 5 spheres each — all below threshold of 15.
     var spheres = std.ArrayList(types.AlphaSphere){};
@@ -460,4 +402,133 @@ test "all filtered: all clusters below min_spheres → 0 pockets" {
     defer result.deinit();
 
     try std.testing.expectEqual(@as(usize, 0), result.pockets.len);
+}
+
+test "dropLowQualityPockets: low alpha_density pocket is dropped (fpocket C-precedence)" {
+    const allocator = std.testing.allocator;
+    // Default refine_min_apolar_proportion = 0.0 (falsy in C).
+    // min_alpha_density = 0.7.
+    // C logic: threshold = (0.0 || (alpha_density < 0.7)) → 1.0 when density < 0.7.
+    // Pocket 0: alpha_density 0.5 (< 0.7) → threshold 1.0, apolar_prop 0.1 < 1.0 → DROP.
+    // Pocket 1: alpha_density 0.9 (>= 0.7) → threshold 0.0, apolar_prop 0.75 >= 0.0 → KEEP.
+    const params = types.PipelineParams{
+        .min_spheres_per_pocket = 15,
+        .min_alpha_density = 0.7,
+    };
+
+    const indices0 = try allocator.alloc(u32, 20);
+    const indices1 = try allocator.alloc(u32, 20);
+    for (indices0, 0..) |*v, i| v.* = @intCast(i);
+    for (indices1, 0..) |*v, i| v.* = @intCast(i);
+
+    var pockets = [_]types.Pocket{
+        .{
+            .sphere_indices = indices0,
+            .score = 0.0,
+            .drug_score = 0.0,
+            .center = .{ 0, 0, 0 },
+            .n_alpha_apol = 2,
+            .n_alpha_pol = 18,
+            .descriptors = types.Descriptors{
+                .volume = 0,
+                .mean_alpha_radius = 0,
+                .alpha_density = 0.5,
+                .max_alpha_distance = 0,
+                .mean_local_hyd_density = 0,
+                .hydrophobicity_score = 0,
+                .volume_score = 0,
+                .polarity_score = 0,
+                .charge_score = 0,
+                .prop_polar_atoms = 0,
+                .prop_apolar_alpha = 0.1,
+                .flexibility = 0,
+                .surf_pol_vdw22 = 0,
+                .aa_composition = [_]u32{0} ** 20,
+            },
+        },
+        .{
+            .sphere_indices = indices1,
+            .score = 0.0,
+            .drug_score = 0.0,
+            .center = .{ 50, 0, 0 },
+            .n_alpha_apol = 15,
+            .n_alpha_pol = 5,
+            .descriptors = types.Descriptors{
+                .volume = 0,
+                .mean_alpha_radius = 0,
+                .alpha_density = 0.9,
+                .max_alpha_distance = 0,
+                .mean_local_hyd_density = 0,
+                .hydrophobicity_score = 0,
+                .volume_score = 0,
+                .polarity_score = 0,
+                .charge_score = 0,
+                .prop_polar_atoms = 0,
+                .prop_apolar_alpha = 0.75,
+                .flexibility = 0,
+                .surf_pol_vdw22 = 0,
+                .aa_composition = [_]u32{0} ** 20,
+            },
+        },
+    };
+
+    const new_count = dropLowQualityPockets(allocator, &pockets, params);
+    defer allocator.free(pockets[0].sphere_indices);
+
+    try std.testing.expectEqual(@as(usize, 1), new_count);
+    // The surviving pocket should be the one with alpha_density 0.9 (>= 0.7).
+    try std.testing.expectEqual(@as(u32, 15), pockets[0].n_alpha_apol);
+}
+
+test "dropLowQualityPockets: pocket with good alpha_density is kept" {
+    const allocator = std.testing.allocator;
+    // alpha_density 0.8 >= 0.7 → threshold 0.0, apolar_prop 0.5 >= 0.0 → KEEP.
+    const params = types.PipelineParams{
+        .min_spheres_per_pocket = 15,
+        .min_alpha_density = 0.7,
+    };
+
+    const indices = try allocator.alloc(u32, 20);
+    for (indices, 0..) |*v, i| v.* = @intCast(i);
+
+    var pockets = [_]types.Pocket{
+        .{
+            .sphere_indices = indices,
+            .score = 0.0,
+            .drug_score = 0.0,
+            .center = .{ 0, 0, 0 },
+            .n_alpha_apol = 10,
+            .n_alpha_pol = 10,
+            .descriptors = types.Descriptors{
+                .volume = 0,
+                .mean_alpha_radius = 0,
+                .alpha_density = 0.8,
+                .max_alpha_distance = 0,
+                .mean_local_hyd_density = 0,
+                .hydrophobicity_score = 0,
+                .volume_score = 0,
+                .polarity_score = 0,
+                .charge_score = 0,
+                .prop_polar_atoms = 0,
+                .prop_apolar_alpha = 0.5,
+                .flexibility = 0,
+                .surf_pol_vdw22 = 0,
+                .aa_composition = [_]u32{0} ** 20,
+            },
+        },
+    };
+
+    const new_count = dropLowQualityPockets(allocator, &pockets, params);
+    defer allocator.free(pockets[0].sphere_indices);
+
+    try std.testing.expectEqual(@as(usize, 1), new_count);
+}
+
+test "dropLowQualityPockets: empty pocket list" {
+    const allocator = std.testing.allocator;
+    const params = types.PipelineParams{};
+
+    var pockets = [_]types.Pocket{};
+    const new_count = dropLowQualityPockets(allocator, &pockets, params);
+    try std.testing.expectEqual(@as(usize, 0), new_count);
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Native PDB file reader (`pdb_reader.zig`) — read PDB files directly without Python preprocessing
+- Element symbol-to-atomic-number lookup (`atomicNumberFromSymbol`) covering ~50 elements
+- Auto-detect input format from file extension (`.pdb` or `.json`) in CLI
+
 ## [0.0.1] - 2026-02-24
 
 ### Added

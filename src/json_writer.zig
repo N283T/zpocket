@@ -143,6 +143,12 @@ fn writeDescriptors(jw: *std.json.Stringify, desc: types.Descriptors) !void {
     try jw.objectField("surf_pol_vdw22");
     try jw.write(desc.surf_pol_vdw22);
 
+    try jw.objectField("surf_apol_vdw22");
+    try jw.write(desc.surf_apol_vdw22);
+
+    try jw.objectField("surf_vdw22");
+    try jw.write(desc.surf_vdw22);
+
     try jw.objectField("aa_composition");
     try jw.beginArray();
     for (desc.aa_composition) |count| try jw.write(count);
@@ -238,6 +244,8 @@ test "writePockets: pocket with descriptors emits descriptor fields" {
         .prop_apolar_alpha = 0.6,
         .flexibility = 0.0,
         .surf_pol_vdw22 = 0.0,
+        .surf_apol_vdw22 = 0.0,
+        .surf_vdw22 = 0.0,
         .aa_composition = [_]u32{0} ** 20,
     };
     var indices = [_]u32{};

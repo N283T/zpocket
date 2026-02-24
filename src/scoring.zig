@@ -196,6 +196,8 @@ fn makePocketN(
             .prop_apolar_alpha = prop_apolar,
             .flexibility = 0.0,
             .surf_pol_vdw22 = surf_pol,
+            .surf_apol_vdw22 = 0.0,
+            .surf_vdw22 = 0.0,
             .aa_composition = [_]u32{0} ** 20,
         },
     };
@@ -231,6 +233,8 @@ test "drug score is always in [0, 1]" {
             .prop_apolar_alpha = 0.0,
             .flexibility = 0.0,
             .surf_pol_vdw22 = c.surf,
+            .surf_apol_vdw22 = 0.0,
+            .surf_vdw22 = 0.0,
             .aa_composition = [_]u32{0} ** 20,
         };
         const s = drugScore(d, norms);
@@ -266,6 +270,8 @@ test "drug score: known inputs produce known output" {
         .prop_apolar_alpha = 0.0,
         .flexibility = 0.0,
         .surf_pol_vdw22 = 50.0,
+        .surf_apol_vdw22 = 0.0,
+        .surf_vdw22 = 0.0,
         .aa_composition = [_]u32{0} ** 20,
     };
     const z = -9.5698768 + 7.479844 * 0.8 + 0.3696134 * 20.0 - 0.04671833 * 50.0;
@@ -304,6 +310,8 @@ test "pocket score: known inputs produce known output" {
         .prop_apolar_alpha = 0.0,
         .flexibility = 0.0,
         .surf_pol_vdw22 = 0.0,
+        .surf_apol_vdw22 = 0.0,
+        .surf_vdw22 = 0.0,
         .aa_composition = [_]u32{0} ** 20,
     };
 

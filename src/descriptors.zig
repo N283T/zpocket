@@ -2,14 +2,11 @@
 //!
 //! Computes geometric and chemical descriptors for a detected pocket,
 //! following the descriptor set from fpocket's descriptors.c.
-//!
-//! **Partial implementation note:**
-//! The following descriptor field is NOT YET IMPLEMENTED and defaults to 0.0:
-//!   - surf_pol_vdw22 (requires full SASA calculation)
 
 const std = @import("std");
 const types = @import("types.zig");
 const amino_acid = @import("amino_acid.zig");
+const sasa = @import("sasa.zig");
 
 // ===== Internal Helpers =====
 
@@ -327,8 +324,8 @@ fn calcAAComposition(residues: anytype) [20]u32 {
 
 /// Calculate all pocket descriptors.
 ///
-/// Returns a Descriptors struct. surf_pol_vdw22 is still stubbed to 0.0
-/// (see module-level doc comment).
+/// Returns a Descriptors struct with all fields computed, including SASA-based
+/// surface area descriptors (surf_pol_vdw22, surf_apol_vdw22, surf_vdw22).
 pub fn calculate(
     allocator: std.mem.Allocator,
     pocket: types.Pocket,
@@ -361,6 +358,49 @@ pub fn calculate(
     const n_total = @as(f64, @floatFromInt(indices.len));
     const prop_apolar = if (n_total > 0.0) n_apol / n_total else 0.0;
 
+    // Collect unique atom indices surrounding this pocket for SASA.
+    var atom_set = std.AutoHashMap(u32, void).init(allocator);
+    defer atom_set.deinit();
+    for (indices) |sphere_idx| {
+        const s = &spheres[sphere_idx];
+        for (s.neighbor_atoms) |atom_idx| {
+            if (atom_idx < atoms.atomCount()) {
+                try atom_set.put(atom_idx, {});
+            }
+        }
+    }
+
+    // Build position array for SASA calculation.
+    const n_atoms = atoms.atomCount();
+    const positions = try allocator.alloc([3]f64, n_atoms);
+    defer allocator.free(positions);
+    for (0..n_atoms) |i| {
+        positions[i] = .{ atoms.x[i], atoms.y[i], atoms.z[i] };
+    }
+
+    // Convert atom set to slice.
+    const sasa_atoms = try allocator.alloc(u32, atom_set.count());
+    defer allocator.free(sasa_atoms);
+    {
+        var iter = atom_set.keyIterator();
+        var idx: usize = 0;
+        while (iter.next()) |key_ptr| {
+            sasa_atoms[idx] = key_ptr.*;
+            idx += 1;
+        }
+    }
+
+    const sasa_result = try sasa.calcPocketSasa(
+        allocator,
+        positions,
+        atoms.vdw_radius,
+        atoms.element,
+        sasa_atoms,
+        2.2, // fpocket M_PROBE_SIZE2
+        100, // fpocket M_NSPIRAL
+        params.apolar_electroneg_threshold,
+    );
+
     return types.Descriptors{
         .volume = volume,
         .mean_alpha_radius = mean_r,
@@ -374,7 +414,9 @@ pub fn calculate(
         .prop_polar_atoms = contact.prop_polar_atoms,
         .prop_apolar_alpha = prop_apolar,
         .flexibility = contact.flexibility,
-        .surf_pol_vdw22 = 0.0, // deferred: needs full SASA
+        .surf_pol_vdw22 = sasa_result.surf_pol,
+        .surf_apol_vdw22 = sasa_result.surf_apol,
+        .surf_vdw22 = sasa_result.surf_total,
         .aa_composition = aa_comp,
     };
 }

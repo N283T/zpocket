@@ -172,6 +172,10 @@ pub const Descriptors = struct {
     flexibility: f64,
     /// Polar van der Waals surface area using 2.2 Å probe.
     surf_pol_vdw22: f64,
+    /// Apolar van der Waals surface area using 2.2 Å probe.
+    surf_apol_vdw22: f64,
+    /// Total van der Waals surface area using 2.2 Å probe (polar + apolar).
+    surf_vdw22: f64,
     /// Amino acid composition: counts for the 20 standard residues.
     aa_composition: [20]u32,
 };

@@ -4,8 +4,15 @@
 
 ### Added
 - Native PDB file reader (`pdb_reader.zig`) — read PDB files directly without Python preprocessing
+- mmCIF reader (`mmcif_reader.zig`) — parse _atom_site records from .cif/.mmcif files
+- CIF tokenizer (`cif_tokenizer.zig`) — streaming lexer for CIF/mmCIF format
+- SASA module (`sasa.zig`) — Shrake-Rupley solvent-accessible surface area calculation
 - Element symbol-to-atomic-number lookup (`atomicNumberFromSymbol`) covering ~50 elements
-- Auto-detect input format from file extension (`.pdb` or `.json`) in CLI
+- Auto-detect input format from file extension (`.pdb`, `.cif`, `.mmcif`, or `.json`) in CLI
+- Descriptor: `volume_score` — mean amino acid volume score for unique surrounding residues
+- Descriptor: `surf_pol_vdw22` — polar SASA using 2.2 Å probe radius
+- Descriptor: `surf_apol_vdw22` — apolar SASA using 2.2 Å probe radius
+- Descriptor: `surf_vdw22` — total SASA (polar + apolar)
 - Descriptor: `alpha_density` — mean pairwise distance between alpha sphere centers
 - Descriptor: `max_alpha_distance` — maximum pairwise distance between sphere centers
 - Descriptor: `mean_local_hyd_density` — mean apolar overlap count per apolar sphere
@@ -17,9 +24,12 @@
 ### Fixed
 - **Union-find cluster ID normalization bug** — the normalization pass overwrote parent pointers with cluster IDs before all find() calls completed, corrupting the union-find structure and merging unrelated clusters into a single giant cluster. Fixed by resolving all roots first, then assigning contiguous IDs in a second pass.
 - **Float precision mismatch** — atom coordinates and circumsphere centers are now truncated to f32 precision to match fpocket's C `float` storage. This ensures the Delaunay triangulation operates on the same precision inputs as fpocket's qvoronoi, producing correct clustering at the 2.4 Å threshold.
+- **SASA neighbor occlusion** — pocket SASA now uses all nearby protein atoms (within 8.4 Å cutoff) as occlusion neighbors, not just pocket atoms. Fixes drug_score being 1000x too small.
+- **Missing errdefer** — added errdefer on final toOwnedSlice in pdb_reader and mmcif_reader
 
 ### Changed
 - Pocket assignment no longer merges pockets by barycenter distance (aligns with fpocket, which has no such step)
+- Quickhull4d: hoisted visited allocation out of main loop for performance
 
 ### Removed
 - `refinePockets()` and `mergePocketInto()` from pocket.zig (fpocket does not merge by barycenter)

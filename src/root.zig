@@ -19,6 +19,7 @@ pub const pdb_reader = @import("pdb_reader.zig");
 pub const json_writer = @import("json_writer.zig");
 pub const pipeline = @import("pipeline.zig");
 pub const allocators = @import("allocators.zig");
+pub const sasa = @import("sasa.zig");
 
 pub fn bufferedPrint() !void {
     var stdout_buffer: [1024]u8 = undefined;
@@ -49,4 +50,5 @@ test {
     _ = json_writer;
     _ = pipeline;
     _ = allocators;
+    _ = sasa;
 }

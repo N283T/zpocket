@@ -1,9 +1,9 @@
 //! zpocket CLI entry point.
 //!
-//! Usage: zpocket [options] <input.json>
+//! Usage: zpocket [options] <input.pdb|input.json>
 //!
-//! Reads atom data from a JSON file, runs the pocket-detection pipeline,
-//! and writes detected pockets as JSON to stdout (or a file via -o).
+//! Reads atom data from a PDB or JSON file, runs the pocket-detection
+//! pipeline, and writes detected pockets as JSON to stdout (or a file via -o).
 
 const std = @import("std");
 const zpocket = @import("zpocket");
@@ -11,9 +11,10 @@ const zpocket = @import("zpocket");
 const version = "0.0.1";
 
 const usage_text =
-    \\Usage: zpocket [options] <input.json>
+    \\Usage: zpocket [options] <input.pdb|input.json>
     \\
     \\  Detect protein pockets from atom coordinate data.
+    \\  Input format is auto-detected from file extension (.pdb or .json).
     \\
     \\Options:
     \\  -o, --output <path>     Output JSON file (default: stdout)
@@ -93,18 +94,25 @@ pub fn main() !void {
         fatal("invalid parameters (check min-radius <= max-radius, positive counts)");
     };
 
-    // Read the input JSON file.
-    const json_bytes = std.fs.cwd().readFileAlloc(gpa, in_path, 256 * 1024 * 1024) catch |err| {
+    // Read the input file.
+    const file_bytes = std.fs.cwd().readFileAlloc(gpa, in_path, 256 * 1024 * 1024) catch |err| {
         stderrPrint("error: cannot read '{s}': {s}\n", .{ in_path, @errorName(err) });
         std.process.exit(1);
     };
-    defer gpa.free(json_bytes);
+    defer gpa.free(file_bytes);
 
-    // Parse atom data from JSON.
-    var atoms = zpocket.json_reader.parseAtomData(gpa, json_bytes) catch |err| {
-        stderrPrint("error: failed to parse '{s}': {s}\n", .{ in_path, @errorName(err) });
-        std.process.exit(1);
-    };
+    // Parse atom data (auto-detect format from extension).
+    const is_pdb = std.mem.endsWith(u8, in_path, ".pdb") or std.mem.endsWith(u8, in_path, ".PDB");
+    var atoms = if (is_pdb)
+        zpocket.pdb_reader.parsePdbAtomData(gpa, file_bytes) catch |err| {
+            stderrPrint("error: failed to parse PDB '{s}': {s}\n", .{ in_path, @errorName(err) });
+            std.process.exit(1);
+        }
+    else
+        zpocket.json_reader.parseAtomData(gpa, file_bytes) catch |err| {
+            stderrPrint("error: failed to parse JSON '{s}': {s}\n", .{ in_path, @errorName(err) });
+            std.process.exit(1);
+        };
     defer atoms.deinit();
 
     // Run the pocket-detection pipeline.

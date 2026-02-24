@@ -11,13 +11,14 @@ Pure Zig port of [fpocket](https://github.com/Discngine/fpocket) protein pocket 
 - Descriptor calculation (dpocket equivalent)
 - Drug score and pocket ranking
 - SIMD-optimized distance calculations
+- Native PDB file reading (no external dependencies)
 - JSON input/output
-- Python PDB/mmCIF preprocessing script (via gemmi)
+- Python mmCIF preprocessing script (via gemmi)
 
 ## Requirements
 
 - Zig 0.15.2
-- Python 3.12+ with [uv](https://github.com/astral-sh/uv) (for the preprocessing script)
+- Python 3.12+ with [uv](https://github.com/astral-sh/uv) (only for mmCIF preprocessing)
 
 ## Build
 
@@ -29,21 +30,30 @@ zig build bench    # Run benchmarks (requires input file)
 
 ## Usage
 
-### 1. Convert PDB/mmCIF to JSON
+### Run pocket detection
 
 ```bash
-./scripts/pdb_to_json.py input.pdb > atoms.json
+# PDB files — read directly (no preprocessing needed)
+zig build run -- protein.pdb
+zig build run -- protein.pdb -o pockets.json
+
+# JSON files — SoA format
+zig build run -- atoms.json
+zig build run -- atoms.json -o pockets.json
+```
+
+Input format is auto-detected from file extension (`.pdb` or `.json`).
+
+### mmCIF preprocessing
+
+For mmCIF (`.cif`) files, use the Python script to convert to JSON first:
+
+```bash
 ./scripts/pdb_to_json.py input.cif > atoms.json
+zig build run -- atoms.json
 ```
 
 The script uses [gemmi](https://gemmi.readthedocs.io/) to parse structure files, extracts heavy atoms (no hydrogens, no waters), and outputs zpocket's SoA JSON format.
-
-### 2. Run pocket detection
-
-```bash
-zig build run -- atoms.json                  # Output to stdout
-zig build run -- atoms.json -o pockets.json  # Output to file
-```
 
 ### Options
 
@@ -90,6 +100,7 @@ src/
 ├── amino_acid.zig    # Amino acid properties lookup
 ├── descriptors.zig   # Pocket descriptor calculation
 ├── scoring.zig       # Drug score and ranking
+├── pdb_reader.zig    # PDB file parser
 ├── json_reader.zig   # JSON input parser
 ├── json_writer.zig   # JSON output writer
 ├── periodic_table.zig # Element properties (vdW radii, electronegativity)

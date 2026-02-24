@@ -88,6 +88,11 @@ pub fn main() !void {
         fatal("missing input file");
     };
 
+    // Validate parameters early so the user gets a clear error message.
+    params.validate() catch {
+        fatal("invalid parameters (check min-radius <= max-radius, positive counts)");
+    };
+
     // Read the input JSON file.
     const json_bytes = std.fs.cwd().readFileAlloc(gpa, in_path, 256 * 1024 * 1024) catch |err| {
         stderrPrint("error: cannot read '{s}': {s}\n", .{ in_path, @errorName(err) });
@@ -157,6 +162,10 @@ fn fatal(message: []const u8) noreturn {
 }
 
 /// Print a formatted message to stderr. Ignores write errors.
+/// The `catch {}` on write/flush is intentional: if stderr itself is broken
+/// (e.g., pipe closed), there is nothing useful to do — we are already in
+/// an error-reporting path, so silently dropping the message is the least-bad
+/// option. The caller will still exit with a non-zero status code.
 fn stderrPrint(comptime fmt: []const u8, args: anytype) void {
     var buf: [1024]u8 = undefined;
     var w = std.fs.File.Writer.initStreaming(std.fs.File.stderr(), &buf);

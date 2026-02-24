@@ -10,8 +10,13 @@ const math = std.math;
 // ===== Vec3 Type =====
 
 /// 3D vector using a 4-wide SIMD layout.
-/// Lane 3 is always 0 (padding for SIMD alignment).
-/// On NEON (ARM): 128-bit; on AVX (x86): 256-bit.
+///
+/// **Invariant:** lane 3 is always 0.0. All constructors (vec3, sub, add via
+/// SIMD ops) preserve this because the fourth lane starts at 0 and arithmetic
+/// on 0 stays 0. Functions like dot() and distSq() rely on this to skip
+/// masking — they sum lanes 0..2 only because lane 3 contributes nothing.
+///
+/// On NEON (ARM): maps to 2×float64x2; on AVX (x86): maps to __m256d.
 pub const Vec3 = @Vector(4, f64);
 
 /// Construct a Vec3 from three f64 components.

@@ -80,6 +80,10 @@ const MutablePocket = struct {
 /// Group sphere indices by cluster ID.
 /// Returns a slice of MutablePocket (one per unique cluster ID).
 /// Caller must free each pocket's indices list and the outer slice.
+///
+/// Assumes cluster_ids are contiguous 0..max_id (as produced by
+/// singleLinkageClustering). Non-contiguous IDs would create empty
+/// pockets for the gaps, which are later filtered out by filterBySize.
 fn groupByClusters(
     allocator: std.mem.Allocator,
     n_spheres: usize,
@@ -150,7 +154,11 @@ fn mergePocketInto(
     allocator.free(pockets[src].sphere_indices);
 
     pockets[dst].sphere_indices = combined;
-    pockets[src].sphere_indices = &.{}; // empty sentinel, no free needed later
+    // Empty sentinel: &.{} is a zero-length slice pointing to comptime storage.
+    // This is safe to skip in deinit (free of a zero-length slice is a no-op)
+    // and signals that this pocket has been merged away. The same pattern is
+    // used in pipeline.zig to transfer ownership from PocketResult to PipelineResult.
+    pockets[src].sphere_indices = &.{};
 
     // Recompute center and polarity counts.
     pockets[dst].center = computeCenter(spheres, combined);

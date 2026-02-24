@@ -96,6 +96,10 @@ pub fn normalizeDescriptors(
 
 /// PLS-derived binding score (higher = more likely binding pocket).
 /// Mirrors fpocket's score_pocket() linear model.
+///
+/// Reference: Le Guilloux, Schmidtke & Tuffery, "Fpocket: An open source
+/// platform for ligand pocket detection", BMC Bioinformatics 10:168 (2009),
+/// Table 2 — PLS regression coefficients.
 pub fn pocketScore(d: types.Descriptors, norms: NormParams) f64 {
     return -0.65784
         + 29.78270 * norms.nas_norm
@@ -107,6 +111,10 @@ pub fn pocketScore(d: types.Descriptors, norms: NormParams) f64 {
 
 /// Logistic drug-score in (0, 1) — higher means more drug-like.
 /// Mirrors fpocket's compute_drug_score() logistic model.
+///
+/// Reference: Schmidtke & Barril, "Understanding and predicting druggability.
+/// A high-throughput method for detection of drug binding sites",
+/// J. Med. Chem. 53:5858–5867 (2010), Table 3 — logistic regression coefficients.
 pub fn drugScore(d: types.Descriptors, norms: NormParams) f64 {
     const z = -9.5698768
         + 7.479844 * norms.mean_loc_hyd_dens_norm
@@ -261,6 +269,49 @@ test "drug score: known inputs produce known output" {
     const expected = 1.0 / (1.0 + @exp(-z));
     const got = drugScore(d, norms);
     try std.testing.expectApproxEqAbs(expected, got, 1e-12);
+}
+
+test "pocket score: known inputs produce known output" {
+    // Hand-calculate:
+    //   pocketScore = -0.65784
+    //     + 29.78270 * 0.6        = 17.86962
+    //     -  4.06632 * 0.3        = -1.219896
+    //     + 11.72346 * 0.5        =  5.86173
+    //     +  1.16349 * 2 (i32→f64) = 2.32698
+    //     -  2.06835 * 1.5        = -3.102525
+    //
+    //   sum = -0.65784 + 17.86962 - 1.219896 + 5.86173 + 2.32698 - 3.102525
+    //       = 21.078169
+    const norms = NormParams{
+        .nas_norm = 0.6,
+        .prop_asapol_norm = 0.3,
+        .mean_loc_hyd_dens_norm = 0.5,
+    };
+    const d = types.Descriptors{
+        .volume = 0.0,
+        .mean_alpha_radius = 0.0,
+        .alpha_density = 1.5,
+        .max_alpha_distance = 0.0,
+        .mean_local_hyd_density = 0.0,
+        .hydrophobicity_score = 0.0,
+        .volume_score = 0.0,
+        .polarity_score = 2,
+        .charge_score = 0,
+        .prop_polar_atoms = 0.0,
+        .prop_apolar_alpha = 0.0,
+        .flexibility = 0.0,
+        .surf_pol_vdw22 = 0.0,
+        .aa_composition = [_]u32{0} ** 20,
+    };
+
+    const expected = -0.65784
+        + 29.78270 * 0.6
+        - 4.06632 * 0.3
+        + 11.72346 * 0.5
+        + 1.16349 * 2.0
+        - 2.06835 * 1.5;
+    const got = pocketScore(d, norms);
+    try std.testing.expectApproxEqAbs(expected, got, 1e-10);
 }
 
 test "normalization: three pockets with known values" {

@@ -37,6 +37,8 @@ pub const ParseError = error{
     InvalidCoordinate,
     /// An element value is out of the valid u8 range or not an integer.
     InvalidElement,
+    /// A string field (atom_name, residue_name, chain_id) exceeds its fixed-size limit.
+    StringTooLong,
 };
 
 /// Parse atom data from a JSON byte slice.
@@ -132,9 +134,12 @@ pub fn parseAtomData(
         vdw_out[i] = try jsonToF64(vdw_arr.items[i]);
         bfac_out[i] = try jsonToF64(bfac_arr.items[i]);
 
-        aname_out[i] = types.FixedString4.fromSlice(try jsonToString(aname_arr.items[i]));
-        rname_out[i] = types.FixedString5.fromSlice(try jsonToString(rname_arr.items[i]));
-        chain_out[i] = types.FixedString4.fromSlice(try jsonToString(chain_arr.items[i]));
+        aname_out[i] = types.FixedString4.fromSliceChecked(try jsonToString(aname_arr.items[i])) catch
+            return ParseError.StringTooLong;
+        rname_out[i] = types.FixedString5.fromSliceChecked(try jsonToString(rname_arr.items[i])) catch
+            return ParseError.StringTooLong;
+        chain_out[i] = types.FixedString4.fromSliceChecked(try jsonToString(chain_arr.items[i])) catch
+            return ParseError.StringTooLong;
 
         rnum_out[i] = try jsonToI32(rnum_arr.items[i]);
 
@@ -193,10 +198,12 @@ fn jsonToString(v: std.json.Value) ParseError![]const u8 {
 
 /// Convert a `std.json.Value` to an i32.
 fn jsonToI32(v: std.json.Value) ParseError!i32 {
-    return switch (v) {
-        .integer => |i| @intCast(i),
-        else => ParseError.MissingField,
+    const i = switch (v) {
+        .integer => |i| i,
+        else => return ParseError.MissingField,
     };
+    if (i < std.math.minInt(i32) or i > std.math.maxInt(i32)) return ParseError.MissingField;
+    return @intCast(i);
 }
 
 /// Convert a `std.json.Value` to a u8 element (atomic number).
@@ -331,6 +338,189 @@ test "parseAtomData: array length mismatch returns error" {
 
     const result = parseAtomData(allocator, json);
     try std.testing.expectError(ParseError.ArrayLengthMismatch, result);
+}
+
+test "parseAtomData: missing field returns MissingField" {
+    const allocator = std.testing.allocator;
+
+    // Missing "element" array entirely.
+    const json =
+        \\{
+        \\  "atoms": {
+        \\    "x": [1.0],
+        \\    "y": [0.0],
+        \\    "z": [0.0],
+        \\    "vdw_radius": [1.7],
+        \\    "bfactor": [15.0],
+        \\    "atom_name": ["CA"],
+        \\    "residue_name": ["ALA"],
+        \\    "chain_id": ["A"],
+        \\    "residue_num": [1]
+        \\  }
+        \\}
+    ;
+
+    const result = parseAtomData(allocator, json);
+    try std.testing.expectError(ParseError.MissingField, result);
+}
+
+test "parseAtomData: missing atoms object returns MissingField" {
+    const allocator = std.testing.allocator;
+    const json =
+        \\{"not_atoms": {}}
+    ;
+    const result = parseAtomData(allocator, json);
+    try std.testing.expectError(ParseError.MissingField, result);
+}
+
+test "parseAtomData: non-finite coordinate returns InvalidCoordinate" {
+    const allocator = std.testing.allocator;
+
+    // NaN represented as a string that parseFloat would parse, but we pass a
+    // non-numeric string to trigger the else branch → InvalidCoordinate.
+    const json =
+        \\{
+        \\  "atoms": {
+        \\    "x": ["not_a_number"],
+        \\    "y": [0.0],
+        \\    "z": [0.0],
+        \\    "vdw_radius": [1.7],
+        \\    "bfactor": [15.0],
+        \\    "atom_name": ["CA"],
+        \\    "residue_name": ["ALA"],
+        \\    "chain_id": ["A"],
+        \\    "residue_num": [1],
+        \\    "element": [6]
+        \\  }
+        \\}
+    ;
+
+    const result = parseAtomData(allocator, json);
+    try std.testing.expectError(ParseError.InvalidCoordinate, result);
+}
+
+test "parseAtomData: invalid element returns InvalidElement" {
+    const allocator = std.testing.allocator;
+
+    // Element value 999 is out of u8 range.
+    const json =
+        \\{
+        \\  "atoms": {
+        \\    "x": [1.0],
+        \\    "y": [0.0],
+        \\    "z": [0.0],
+        \\    "vdw_radius": [1.7],
+        \\    "bfactor": [15.0],
+        \\    "atom_name": ["CA"],
+        \\    "residue_name": ["ALA"],
+        \\    "chain_id": ["A"],
+        \\    "residue_num": [1],
+        \\    "element": [999]
+        \\  }
+        \\}
+    ;
+
+    const result = parseAtomData(allocator, json);
+    try std.testing.expectError(ParseError.InvalidElement, result);
+}
+
+test "parseAtomData: negative element returns InvalidElement" {
+    const allocator = std.testing.allocator;
+
+    const json =
+        \\{
+        \\  "atoms": {
+        \\    "x": [1.0],
+        \\    "y": [0.0],
+        \\    "z": [0.0],
+        \\    "vdw_radius": [1.7],
+        \\    "bfactor": [15.0],
+        \\    "atom_name": ["CA"],
+        \\    "residue_name": ["ALA"],
+        \\    "chain_id": ["A"],
+        \\    "residue_num": [1],
+        \\    "element": [-1]
+        \\  }
+        \\}
+    ;
+
+    const result = parseAtomData(allocator, json);
+    try std.testing.expectError(ParseError.InvalidElement, result);
+}
+
+test "parseAtomData: string too long returns StringTooLong" {
+    const allocator = std.testing.allocator;
+
+    // atom_name "TOOLONG" exceeds FixedString4 limit of 4.
+    const json =
+        \\{
+        \\  "atoms": {
+        \\    "x": [1.0],
+        \\    "y": [0.0],
+        \\    "z": [0.0],
+        \\    "vdw_radius": [1.7],
+        \\    "bfactor": [15.0],
+        \\    "atom_name": ["TOOLONG"],
+        \\    "residue_name": ["ALA"],
+        \\    "chain_id": ["A"],
+        \\    "residue_num": [1],
+        \\    "element": [6]
+        \\  }
+        \\}
+    ;
+
+    const result = parseAtomData(allocator, json);
+    try std.testing.expectError(ParseError.StringTooLong, result);
+}
+
+test "parseAtomData: residue_name too long returns StringTooLong" {
+    const allocator = std.testing.allocator;
+
+    // residue_name "ABCDEF" exceeds FixedString5 limit of 5.
+    const json =
+        \\{
+        \\  "atoms": {
+        \\    "x": [1.0],
+        \\    "y": [0.0],
+        \\    "z": [0.0],
+        \\    "vdw_radius": [1.7],
+        \\    "bfactor": [15.0],
+        \\    "atom_name": ["CA"],
+        \\    "residue_name": ["ABCDEF"],
+        \\    "chain_id": ["A"],
+        \\    "residue_num": [1],
+        \\    "element": [6]
+        \\  }
+        \\}
+    ;
+
+    const result = parseAtomData(allocator, json);
+    try std.testing.expectError(ParseError.StringTooLong, result);
+}
+
+test "parseAtomData: i32 overflow returns MissingField" {
+    const allocator = std.testing.allocator;
+
+    // residue_num exceeds i32 max (2147483647).
+    const json =
+        \\{
+        \\  "atoms": {
+        \\    "x": [1.0],
+        \\    "y": [0.0],
+        \\    "z": [0.0],
+        \\    "vdw_radius": [1.7],
+        \\    "bfactor": [15.0],
+        \\    "atom_name": ["CA"],
+        \\    "residue_name": ["ALA"],
+        \\    "chain_id": ["A"],
+        \\    "residue_num": [9999999999],
+        \\    "element": [6]
+        \\  }
+        \\}
+    ;
+
+    const result = parseAtomData(allocator, json);
+    try std.testing.expectError(ParseError.MissingField, result);
 }
 
 test "parseAtomData: empty atoms produces empty AtomData" {

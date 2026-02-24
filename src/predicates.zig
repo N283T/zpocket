@@ -1,9 +1,18 @@
-//! Robust geometric predicates for 3D Delaunay triangulation.
+//! Semi-adaptive geometric predicates for 3D Delaunay triangulation.
 //!
-//! Implements orient3d and insphere predicates using adaptive precision
-//! floating-point arithmetic, following Shewchuk (1997):
+//! Implements orient3d and insphere predicates using multi-stage adaptive
+//! floating-point arithmetic, inspired by Shewchuk (1997):
 //! "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric
 //! Predicates", Discrete & Computational Geometry 18(3):305-363.
+//!
+//! **Limitation:** The "exact" stages (stage C for orient3d, stage D for
+//! insphere) sum error-product terms with ordinary f64 addition rather than
+//! Shewchuk's expansion arithmetic (`fast_expansion_sum_zeroelim`).  This
+//! means that for near-degenerate configurations — where stages A and B
+//! are inconclusive — the accumulated rounding may produce a wrong sign.
+//! For typical protein coordinate data (well-separated atoms) this is
+//! extremely unlikely, but the predicates do NOT provide the full exact-
+//! arithmetic guarantee of Shewchuk's reference implementation.
 //!
 //! Input coordinates use [3]f64 arrays (not Vec3/SIMD) to guarantee
 //! exact scalar access without padding or alignment side-effects.
@@ -12,9 +21,13 @@
 //!   orient3d(a,b,c,d) > 0  iff  d is below the plane of a,b,c (when a,b,c
 //!                               appear CCW from above — Shewchuk convention).
 //!   insphere(a,b,c,d,e): sign depends on orientation.
-//!     insphere * orient3d < 0  →  e is inside the circumsphere.
-//!     insphere * orient3d > 0  →  e is outside.
-//!     insphere = 0             →  e is on the sphere.
+//!     For positively-oriented tetrahedra (orient3d > 0):
+//!       insphere < 0  →  e is inside the circumsphere.
+//!       insphere > 0  →  e is outside.
+//!     For negatively-oriented tetrahedra (orient3d < 0):
+//!       insphere > 0  →  e is inside the circumsphere.
+//!       insphere < 0  →  e is outside.
+//!     insphere = 0    →  e is on the sphere (regardless of orientation).
 
 const std = @import("std");
 const math = std.math;
@@ -212,9 +225,12 @@ fn orient3dAdaptive(pa: [3]f64, pb: [3]f64, pc: [3]f64, pd: [3]f64, permanent: f
     return det_c;
 }
 
-/// Fully exact orient3d using all terms from two-product expansions of the
+/// Semi-exact orient3d using all terms from two-product expansions of the
 /// translated coordinates.  Each input is the exact (value, error) pair
 /// produced by twoDiff.
+///
+/// NOTE: This sums error-product terms with naive f64 addition, not
+/// Shewchuk's expansion arithmetic.  See module-level doc for details.
 fn computeOrient3dExact(
     adx: F64Pair, bdx: F64Pair, cdx: F64Pair,
     ady: F64Pair, bdy: F64Pair, cdy: F64Pair,
@@ -411,6 +427,9 @@ fn det3Exact(
 }
 
 /// Adaptive precision path for insphere.
+///
+/// NOTE: Like computeOrient3dExact, the exact-product terms are summed
+/// with naive f64 addition.  See module-level doc for limitations.
 fn insphereAdaptive(pa: [3]f64, pb: [3]f64, pc: [3]f64, pd: [3]f64, pe: [3]f64, permanent: f64) f64 {
     // Use exact translated coordinates.
     const aex_s = twoDiff(pa[0], pe[0]);

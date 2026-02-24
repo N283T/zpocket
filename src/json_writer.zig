@@ -220,6 +220,56 @@ test "writePockets: output starts with '{'" {
     try std.testing.expect(result[0] == '{');
 }
 
+test "writePockets: pocket with descriptors emits descriptor fields" {
+    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    const desc = types.Descriptors{
+        .volume = 123.45,
+        .mean_alpha_radius = 4.5,
+        .alpha_density = 0.0,
+        .max_alpha_distance = 0.0,
+        .mean_local_hyd_density = 0.0,
+        .hydrophobicity_score = 2.1,
+        .volume_score = 0.0,
+        .polarity_score = 3,
+        .charge_score = -1,
+        .prop_polar_atoms = 0.0,
+        .prop_apolar_alpha = 0.6,
+        .flexibility = 0.0,
+        .surf_pol_vdw22 = 0.0,
+        .aa_composition = [_]u32{0} ** 20,
+    };
+    var indices = [_]u32{};
+    const pockets = [_]types.Pocket{.{
+        .sphere_indices = &indices,
+        .score = 0.5,
+        .drug_score = 0.7,
+        .center = .{ 1.0, 2.0, 3.0 },
+        .n_alpha_apol = 2,
+        .n_alpha_pol = 1,
+        .descriptors = desc,
+    }};
+
+    try writePockets(&out.writer, &pockets, &.{});
+
+    const result = out.written();
+    // Must contain descriptor field names rather than null.
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"volume\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"mean_alpha_radius\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"hydrophobicity_score\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"polarity_score\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"aa_composition\"") != null);
+    // Must NOT contain "null" for descriptors (it has a value).
+    // Parse to verify it's valid JSON.
+    const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, result, .{});
+    defer reparsed.deinit();
+    const pocket_arr = reparsed.value.object.get("pockets").?.array;
+    const desc_val = pocket_arr.items[0].object.get("descriptors").?;
+    // descriptors should be an object, not null.
+    try std.testing.expect(desc_val != .null);
+}
+
 test "writePockets: round-trip structure check" {
     // Write pockets and confirm the output can be parsed back as valid JSON.
     const allocator = std.testing.allocator;

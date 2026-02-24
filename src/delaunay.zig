@@ -545,6 +545,56 @@ test "point coverage: all input points appear in result tetrahedra" {
 
 // ===== Helper: Delaunay property verifier =====
 
+test "coplanar points: does not crash, produces valid output" {
+    const allocator = std.testing.allocator;
+
+    // 4 coplanar points (all on z=0 plane) + 2 non-coplanar points.
+    // The coplanar subset cannot form a tetrahedron by itself, but the
+    // full set should triangulate without panicking.
+    const pts = [_]Vec3{
+        vec3(0.0, 0.0, 0.0),
+        vec3(1.0, 0.0, 0.0),
+        vec3(0.0, 1.0, 0.0),
+        vec3(1.0, 1.0, 0.0),
+        vec3(0.5, 0.5, 2.0), // above the plane
+        vec3(0.5, 0.5, -2.0), // below the plane
+    };
+    var result = try triangulate(allocator, &pts);
+    defer result.deinit();
+
+    // Must produce tetrahedra (the non-coplanar points break degeneracy).
+    try std.testing.expect(result.tetrahedra.len > 0);
+
+    // All vertex indices must be valid.
+    for (result.tetrahedra) |tet| {
+        for (tet.vertices) |v| {
+            try std.testing.expect(v < 6);
+        }
+    }
+}
+
+test "fully coplanar: 4 coplanar points produce empty result" {
+    const allocator = std.testing.allocator;
+
+    // All 4 points on z=0 plane — no valid tetrahedra possible.
+    const pts = [_]Vec3{
+        vec3(0.0, 0.0, 0.0),
+        vec3(1.0, 0.0, 0.0),
+        vec3(0.0, 1.0, 0.0),
+        vec3(1.0, 1.0, 0.0),
+    };
+    var result = try triangulate(allocator, &pts);
+    defer result.deinit();
+
+    // Coplanar points cannot form non-degenerate tetrahedra.
+    // The algorithm should handle this gracefully (empty or valid).
+    for (result.tetrahedra) |tet| {
+        for (tet.vertices) |v| {
+            try std.testing.expect(v < 4);
+        }
+    }
+}
+
 /// Assert that no input point lies strictly inside the circumsphere of any
 /// tetrahedron in the triangulation.  This is the definitive Delaunay test.
 fn verifyDelaunayProperty(

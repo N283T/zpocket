@@ -55,6 +55,9 @@ pub fn detectPockets(
     atoms: types.AtomData,
     params: types.PipelineParams,
 ) !PipelineResult {
+    // Validate parameters before starting the pipeline.
+    try params.validate();
+
     // ------------------------------------------------------------------ //
     // Step 1: Build Vec3 point array from AtomData SoA coordinates.
     // ------------------------------------------------------------------ //

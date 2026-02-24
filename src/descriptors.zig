@@ -2,6 +2,20 @@
 //!
 //! Computes geometric and chemical descriptors for a detected pocket,
 //! following the descriptor set from fpocket's descriptors.c.
+//!
+//! **Partial implementation note:**
+//! The following descriptor fields are NOT YET IMPLEMENTED and default to 0.0:
+//!   - alpha_density
+//!   - max_alpha_distance
+//!   - mean_local_hyd_density
+//!   - volume_score
+//!   - prop_polar_atoms
+//!   - flexibility
+//!   - surf_pol_vdw22
+//!
+//! Because pocketScore() and drugScore() in scoring.zig consume these fields,
+//! all scores produced by this pipeline will differ from fpocket's output.
+//! These fields will be implemented in future tasks.
 
 const std = @import("std");
 const types = @import("types.zig");
@@ -226,20 +240,23 @@ pub fn calculate(
     const n_total = @as(f64, @floatFromInt(indices.len));
     const prop_apolar = if (n_total > 0.0) n_apol / n_total else 0.0;
 
+    // NOTE: Fields marked "stub" are not yet implemented and default to 0.0.
+    // This means scoring results will differ from fpocket until these are
+    // filled in.  See module-level doc comment for the full list.
     return types.Descriptors{
         .volume = volume,
         .mean_alpha_radius = mean_r,
-        .alpha_density = 0.0,
-        .max_alpha_distance = 0.0,
-        .mean_local_hyd_density = 0.0,
+        .alpha_density = 0.0, // stub
+        .max_alpha_distance = 0.0, // stub
+        .mean_local_hyd_density = 0.0, // stub
         .hydrophobicity_score = hydro,
-        .volume_score = 0.0,
+        .volume_score = 0.0, // stub
         .polarity_score = polarity,
         .charge_score = charge,
-        .prop_polar_atoms = 0.0,
+        .prop_polar_atoms = 0.0, // stub
         .prop_apolar_alpha = prop_apolar,
-        .flexibility = 0.0,
-        .surf_pol_vdw22 = 0.0,
+        .flexibility = 0.0, // stub
+        .surf_pol_vdw22 = 0.0, // stub
         .aa_composition = aa_comp,
     };
 }

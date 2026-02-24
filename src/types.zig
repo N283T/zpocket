@@ -1,18 +1,28 @@
 const std = @import("std");
 
+/// Truncation error for checked FixedString construction.
+pub const TruncationError = error{StringTooLong};
+
 /// Fixed-size string for atom/chain names (max 4 characters).
 /// Eliminates per-atom string allocations.
 pub const FixedString4 = struct {
     data: [4]u8 = .{ 0, 0, 0, 0 },
     len: u8 = 0,
 
-    /// Create from a slice (truncates if > 4 chars).
+    /// Create from a slice (truncates silently if > 4 chars).
+    /// Prefer fromSliceChecked() at input boundaries.
     pub fn fromSlice(s: []const u8) FixedString4 {
         var result = FixedString4{};
         const copy_len: u8 = @intCast(@min(s.len, 4));
         @memcpy(result.data[0..copy_len], s[0..copy_len]);
         result.len = copy_len;
         return result;
+    }
+
+    /// Create from a slice, returning error if input exceeds 4 characters.
+    pub fn fromSliceChecked(s: []const u8) TruncationError!FixedString4 {
+        if (s.len > 4) return error.StringTooLong;
+        return fromSlice(s);
     }
 
     /// Get as slice.
@@ -37,13 +47,20 @@ pub const FixedString5 = struct {
     data: [5]u8 = .{ 0, 0, 0, 0, 0 },
     len: u8 = 0,
 
-    /// Create from a slice (truncates if > 5 chars).
+    /// Create from a slice (truncates silently if > 5 chars).
+    /// Prefer fromSliceChecked() at input boundaries.
     pub fn fromSlice(s: []const u8) FixedString5 {
         var result = FixedString5{};
         const copy_len: u8 = @intCast(@min(s.len, 5));
         @memcpy(result.data[0..copy_len], s[0..copy_len]);
         result.len = copy_len;
         return result;
+    }
+
+    /// Create from a slice, returning error if input exceeds 5 characters.
+    pub fn fromSliceChecked(s: []const u8) TruncationError!FixedString5 {
+        if (s.len > 5) return error.StringTooLong;
+        return fromSlice(s);
     }
 
     /// Get as slice.
@@ -196,6 +213,21 @@ pub const PipelineParams = struct {
     min_alpha_density: f64 = 0.7,
     /// Electronegativity threshold for classifying atoms as apolar.
     apolar_electroneg_threshold: f64 = 2.8,
+
+    /// Validation error returned by validate().
+    pub const ValidationError = error{InvalidParams};
+
+    /// Validate that parameter values are consistent and within sensible ranges.
+    /// Call this before running the pipeline to catch configuration mistakes.
+    pub fn validate(self: PipelineParams) ValidationError!void {
+        if (self.min_alpha_radius < 0.0) return error.InvalidParams;
+        if (self.max_alpha_radius < 0.0) return error.InvalidParams;
+        if (self.min_alpha_radius > self.max_alpha_radius) return error.InvalidParams;
+        if (self.clustering_distance <= 0.0) return error.InvalidParams;
+        if (self.refine_distance <= 0.0) return error.InvalidParams;
+        if (self.min_spheres_per_pocket == 0) return error.InvalidParams;
+        if (self.mc_iterations == 0) return error.InvalidParams;
+    }
 };
 
 // ===== Tests =====
@@ -212,6 +244,31 @@ test "PipelineParams default values" {
     try std.testing.expectEqual(@as(u32, 300), params.mc_iterations);
     try std.testing.expectEqual(@as(f64, 0.7), params.min_alpha_density);
     try std.testing.expectEqual(@as(f64, 2.8), params.apolar_electroneg_threshold);
+}
+
+test "PipelineParams validate: defaults pass" {
+    const params = PipelineParams{};
+    try params.validate();
+}
+
+test "PipelineParams validate: inverted radius range fails" {
+    const params = PipelineParams{ .min_alpha_radius = 10.0, .max_alpha_radius = 3.4 };
+    try std.testing.expectError(error.InvalidParams, params.validate());
+}
+
+test "PipelineParams validate: negative radius fails" {
+    const params = PipelineParams{ .min_alpha_radius = -1.0 };
+    try std.testing.expectError(error.InvalidParams, params.validate());
+}
+
+test "PipelineParams validate: zero min_spheres fails" {
+    const params = PipelineParams{ .min_spheres_per_pocket = 0 };
+    try std.testing.expectError(error.InvalidParams, params.validate());
+}
+
+test "PipelineParams validate: zero mc_iterations fails" {
+    const params = PipelineParams{ .mc_iterations = 0 };
+    try std.testing.expectError(error.InvalidParams, params.validate());
 }
 
 test "FixedString4 fromSlice and slice" {
@@ -232,6 +289,22 @@ test "FixedString4 fromSlice and slice" {
     const s4 = FixedString4.fromSlice("");
     try std.testing.expectEqualStrings("", s4.slice());
     try std.testing.expectEqual(@as(u8, 0), s4.len);
+}
+
+test "FixedString4 fromSliceChecked: valid inputs" {
+    const s1 = try FixedString4.fromSliceChecked("CA");
+    try std.testing.expectEqualStrings("CA", s1.slice());
+
+    const s2 = try FixedString4.fromSliceChecked("ABCD");
+    try std.testing.expectEqualStrings("ABCD", s2.slice());
+
+    const s3 = try FixedString4.fromSliceChecked("");
+    try std.testing.expectEqualStrings("", s3.slice());
+}
+
+test "FixedString4 fromSliceChecked: too long returns error" {
+    const result = FixedString4.fromSliceChecked("TOOLONG");
+    try std.testing.expectError(error.StringTooLong, result);
 }
 
 test "FixedString4 equality" {
@@ -264,6 +337,22 @@ test "FixedString5 fromSlice and slice" {
     const s4 = FixedString5.fromSlice("");
     try std.testing.expectEqualStrings("", s4.slice());
     try std.testing.expectEqual(@as(u8, 0), s4.len);
+}
+
+test "FixedString5 fromSliceChecked: valid inputs" {
+    const s1 = try FixedString5.fromSliceChecked("ALA");
+    try std.testing.expectEqualStrings("ALA", s1.slice());
+
+    const s2 = try FixedString5.fromSliceChecked("A1234");
+    try std.testing.expectEqualStrings("A1234", s2.slice());
+
+    const s3 = try FixedString5.fromSliceChecked("");
+    try std.testing.expectEqualStrings("", s3.slice());
+}
+
+test "FixedString5 fromSliceChecked: too long returns error" {
+    const result = FixedString5.fromSliceChecked("ABCDEF");
+    try std.testing.expectError(error.StringTooLong, result);
 }
 
 test "FixedString5 equality" {

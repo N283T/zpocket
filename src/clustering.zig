@@ -18,6 +18,12 @@ inline fn sphereDistance(a: types.AlphaSphere, b: types.AlphaSphere) f64 {
 }
 
 // ===== Union-Find =====
+//
+// NOTE: find() and merge() intentionally MUTATE the parent[] and rank[]
+// slices in place. This is the standard Union-Find algorithm where path
+// compression and union by rank require mutable state. These slices are
+// local temporaries allocated within singleLinkageClustering() and freed
+// before returning — no caller-visible mutation occurs.
 
 /// Find the representative root of the set containing x.
 /// Applies path compression: every node along the path is made
@@ -25,7 +31,7 @@ inline fn sphereDistance(a: types.AlphaSphere, b: types.AlphaSphere) f64 {
 fn find(parent: []u32, x: u32) u32 {
     var node = x;
     while (parent[node] != node) {
-        // Path compression: point directly to grandparent.
+        // Path compression: point directly to grandparent (mutates parent[]).
         parent[node] = parent[parent[node]];
         node = parent[node];
     }
@@ -40,13 +46,12 @@ fn merge(parent: []u32, rank: []u32, x: u32, y: u32) void {
     const ry = find(parent, y);
     if (rx == ry) return; // Already in the same set.
 
-    // Attach smaller rank tree under larger rank root.
+    // Attach smaller rank tree under larger rank root (mutates parent[], rank[]).
     if (rank[rx] < rank[ry]) {
         parent[rx] = ry;
     } else if (rank[rx] > rank[ry]) {
         parent[ry] = rx;
     } else {
-        // Equal rank: pick rx as root and increment its rank.
         parent[ry] = rx;
         rank[rx] += 1;
     }

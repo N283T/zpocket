@@ -311,4 +311,4 @@ zpocket/
 - fpocket paper: Le Guilloux et al., BMC Bioinformatics (2009)
 
 ---
-- [ ] **DONE** - Design approved
+- [x] **DONE** - Design approved and implemented (v0.1.0)

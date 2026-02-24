@@ -154,7 +154,10 @@ pub fn scoreAndRank(
     std.sort.block(types.Pocket, pockets, {}, struct {
         fn lessThan(_: void, lhs: types.Pocket, rhs: types.Pocket) bool {
             // Descending: lhs comes before rhs when lhs.drug_score > rhs.drug_score.
-            return lhs.drug_score > rhs.drug_score;
+            // NaN-safe: treat NaN as -inf so it sorts to the end.
+            const l = if (std.math.isNan(lhs.drug_score)) -std.math.inf(f64) else lhs.drug_score;
+            const r = if (std.math.isNan(rhs.drug_score)) -std.math.inf(f64) else rhs.drug_score;
+            return l > r;
         }
     }.lessThan);
 }

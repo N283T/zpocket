@@ -222,6 +222,11 @@ pub const PipelineParams = struct {
     /// Validate that parameter values are consistent and within sensible ranges.
     /// Call this before running the pipeline to catch configuration mistakes.
     pub fn validate(self: PipelineParams) ValidationError!void {
+        // Reject NaN/infinity first (NaN comparisons are always false in IEEE 754).
+        if (!std.math.isFinite(self.min_alpha_radius)) return error.InvalidParams;
+        if (!std.math.isFinite(self.max_alpha_radius)) return error.InvalidParams;
+        if (!std.math.isFinite(self.clustering_distance)) return error.InvalidParams;
+        if (!std.math.isFinite(self.refine_distance)) return error.InvalidParams;
         if (self.min_alpha_radius < 0.0) return error.InvalidParams;
         if (self.max_alpha_radius < 0.0) return error.InvalidParams;
         if (self.min_alpha_radius > self.max_alpha_radius) return error.InvalidParams;
@@ -270,6 +275,16 @@ test "PipelineParams validate: zero min_spheres fails" {
 
 test "PipelineParams validate: zero mc_iterations fails" {
     const params = PipelineParams{ .mc_iterations = 0 };
+    try std.testing.expectError(error.InvalidParams, params.validate());
+}
+
+test "PipelineParams validate: NaN radius fails" {
+    const params = PipelineParams{ .min_alpha_radius = std.math.nan(f64) };
+    try std.testing.expectError(error.InvalidParams, params.validate());
+}
+
+test "PipelineParams validate: infinity clustering_distance fails" {
+    const params = PipelineParams{ .clustering_distance = std.math.inf(f64) };
     try std.testing.expectError(error.InvalidParams, params.validate());
 }
 

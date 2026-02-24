@@ -39,6 +39,8 @@ pub const ParseError = error{
     InvalidElement,
     /// A string field (atom_name, residue_name, chain_id) exceeds its fixed-size limit.
     StringTooLong,
+    /// A residue_num value is outside the representable i32 range.
+    InvalidResidueNum,
 };
 
 /// Parse atom data from a JSON byte slice.
@@ -204,7 +206,7 @@ fn jsonToI32(v: std.json.Value) ParseError!i32 {
         .integer => |i| i,
         else => return ParseError.MissingField,
     };
-    if (i < std.math.minInt(i32) or i > std.math.maxInt(i32)) return ParseError.MissingField;
+    if (i < std.math.minInt(i32) or i > std.math.maxInt(i32)) return ParseError.InvalidResidueNum;
     return @intCast(i);
 }
 
@@ -500,7 +502,7 @@ test "parseAtomData: residue_name too long returns StringTooLong" {
     try std.testing.expectError(ParseError.StringTooLong, result);
 }
 
-test "parseAtomData: i32 overflow returns MissingField" {
+test "parseAtomData: i32 overflow returns InvalidResidueNum" {
     const allocator = std.testing.allocator;
 
     // residue_num exceeds i32 max (2147483647).
@@ -522,7 +524,7 @@ test "parseAtomData: i32 overflow returns MissingField" {
     ;
 
     const result = parseAtomData(allocator, json);
-    try std.testing.expectError(ParseError.MissingField, result);
+    try std.testing.expectError(ParseError.InvalidResidueNum, result);
 }
 
 test "parseAtomData: empty atoms produces empty AtomData" {

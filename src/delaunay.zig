@@ -170,6 +170,9 @@ pub fn triangulate(
 ) !DelaunayResult {
     const n = points.len;
 
+    // Guard: vertex indices are u32, so n + 4 (with super-tet) must fit.
+    if (n > std.math.maxInt(u32) - 4) return error.OutOfMemory;
+
     // --- Trivial cases ---
     if (n < 4) {
         return DelaunayResult{

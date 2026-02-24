@@ -120,7 +120,7 @@ fn filterBySize(
 ) void {
     var i: usize = 0;
     while (i < pockets.items.len) {
-        if (@as(u32, @intCast(pockets.items[i].sphere_indices.len)) < min_spheres) {
+        if (pockets.items[i].sphere_indices.len < @as(usize, min_spheres)) {
             allocator.free(pockets.items[i].sphere_indices);
             _ = pockets.swapRemove(i);
         } else {

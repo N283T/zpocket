@@ -167,7 +167,8 @@ fn findAtomSiteLoop(tokenizer: *cif.Tokenizer) ParseError!LoopInfo {
                     return LoopInfo{ .columns = columns, .num_cols = col_index };
                 }
             },
-            else => {},
+            .err => return ParseError.NoAtomSiteLoop,
+            .save_begin, .save_end => {},
         }
     }
 }
@@ -279,7 +280,8 @@ fn parseAtomData(
             },
             // Any of these tokens end the loop body.
             .eof, .loop, .data_block, .tag => break,
-            else => {},
+            .err => break,
+            .save_begin, .save_end => {},
         }
     }
 
@@ -382,7 +384,7 @@ fn processRow(
     if (cols.pdbx_pdb_model_num) |mc| {
         const model_str = row[mc];
         if (!cif.isNull(model_str)) {
-            const model = std.fmt.parseInt(u32, model_str, 10) catch 1;
+            const model = std.fmt.parseInt(u32, model_str, 10) catch return;
             if (model != 1) return;
         }
     }

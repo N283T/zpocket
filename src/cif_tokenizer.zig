@@ -43,7 +43,8 @@ pub const Token = union(enum) {
         return self == .tag;
     }
 
-    /// Get the string value if this is a value or tag token
+    /// Get the string payload for value, tag, data_block, or save_begin tokens.
+    /// Returns null for loop, save_end, eof, and err tokens.
     pub fn getString(self: Token) ?[]const u8 {
         return switch (self) {
             .value => |v| v,

@@ -214,9 +214,9 @@ fn parseU32(s: []const u8, flag: []const u8) u32 {
 const Format = enum { pdb, mmcif, json };
 
 /// Detect the input format from the file path extension.
-/// Returns .pdb for .pdb/.PDB/.ent, .mmcif for .cif/.mmcif, .json otherwise.
+/// Returns .pdb for .pdb/.PDB/.ent, .mmcif for .cif/.CIF/.mmcif/.mmCIF, .json for everything else.
 fn detectFormat(path: []const u8) Format {
-    const lower_exts = [_]struct { ext: []const u8, fmt: Format }{
+    const known_exts = [_]struct { ext: []const u8, fmt: Format }{
         .{ .ext = ".pdb", .fmt = .pdb },
         .{ .ext = ".PDB", .fmt = .pdb },
         .{ .ext = ".ent", .fmt = .pdb },
@@ -225,7 +225,7 @@ fn detectFormat(path: []const u8) Format {
         .{ .ext = ".mmcif", .fmt = .mmcif },
         .{ .ext = ".mmCIF", .fmt = .mmcif },
     };
-    for (lower_exts) |entry| {
+    for (known_exts) |entry| {
         if (std.mem.endsWith(u8, path, entry.ext)) return entry.fmt;
     }
     return .json;

@@ -158,7 +158,7 @@ pub const Descriptors = struct {
     mean_local_hyd_density: f64,
     /// Hydrophobicity score based on surrounding residue composition.
     hydrophobicity_score: f64,
-    /// Volume-based druggability score component.
+    /// Mean amino acid side-chain volume score for unique surrounding residues.
     volume_score: f64,
     /// Count of unique polar residues (polarity == 1) contributing to the pocket.
     polarity_score: i32,

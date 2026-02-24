@@ -4,7 +4,6 @@
 //! matching fpocket's asa.c. Uses golden section spiral test points.
 
 const std = @import("std");
-const types = @import("types.zig");
 const periodic_table = @import("periodic_table.zig");
 
 /// A point on the unit sphere.
@@ -162,6 +161,70 @@ pub fn calcPocketSasa(
         .surf_apol = surf_apol,
         .surf_total = surf_pol + surf_apol,
     };
+}
+
+test "overlapping atoms: burial reduces SASA" {
+    const allocator = std.testing.allocator;
+
+    // Two identical C atoms (radius 1.7) separated by 3.0 Å.
+    // Their solvent-accessible spheres (r + probe = 1.7 + 2.2 = 3.9 Å) overlap
+    // significantly, so each atom's SASA must be less than the full sphere.
+    const positions = [_][3]f64{
+        .{ 0.0, 0.0, 0.0 },
+        .{ 3.0, 0.0, 0.0 },
+    };
+    const radii = [_]f64{ 1.7, 1.7 };
+    const neighbors = [_]u32{ 0, 1 };
+
+    const points = try generateSpiralPoints(allocator, 300);
+    defer allocator.free(points);
+
+    const full_sphere = 4.0 * std.math.pi * 3.9 * 3.9; // ~191 Å²
+
+    // Atom 0 with neighbor atom 1 — should be partially buried.
+    const area0 = atomSasa(0, &positions, &radii, points, 2.2, &neighbors);
+    // Atom 0 alone — fully exposed.
+    const area0_isolated = atomSasa(0, &positions, &radii, points, 2.2, &.{});
+
+    try std.testing.expectApproxEqAbs(full_sphere, area0_isolated, 2.0);
+    // Burial must reduce SASA by at least 10%.
+    try std.testing.expect(area0 < area0_isolated * 0.9);
+    try std.testing.expect(area0 > 0.0); // not fully buried
+}
+
+test "calcPocketSasa: overlapping atoms reduce total SASA" {
+    const allocator = std.testing.allocator;
+
+    // Two C atoms close together — their total SASA should be less than
+    // the sum of two isolated spheres.
+    const positions = [_][3]f64{
+        .{ 0.0, 0.0, 0.0 },
+        .{ 3.0, 0.0, 0.0 },
+    };
+    const radii = [_]f64{ 1.7, 1.7 };
+    const elements = [_]u8{ 6, 6 }; // both C (apolar)
+    const atom_indices = [_]u32{ 0, 1 };
+
+    const result = try calcPocketSasa(
+        allocator,
+        &positions,
+        &radii,
+        &elements,
+        &atom_indices,
+        &atom_indices,
+        2.2,
+        300,
+        2.8,
+    );
+
+    const full_sphere = 4.0 * std.math.pi * 3.9 * 3.9;
+    const two_isolated = full_sphere * 2.0;
+
+    // Total should be strictly less than two isolated spheres.
+    try std.testing.expect(result.surf_total < two_isolated * 0.9);
+    try std.testing.expect(result.surf_total > 0.0);
+    // Both are apolar (C), so polar should be zero.
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0), result.surf_pol, 1e-10);
 }
 
 test "single isolated atom: SASA equals full sphere surface area" {

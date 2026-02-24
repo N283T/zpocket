@@ -28,8 +28,6 @@ pub const ParseError = error{
     NoAtomSiteLoop,
     /// Required coordinate field (Cartn_x/y/z) absent from the loop.
     MissingCoordinateField,
-    /// Coordinate value cannot be parsed as a floating-point number.
-    InvalidCoordinate,
 };
 
 /// Parse atom data from mmCIF-format bytes.
@@ -312,6 +310,7 @@ fn parseAtomData(
     const elem = try elem_list.toOwnedSlice(allocator);
     errdefer allocator.free(elem);
     const polar = try polar_list.toOwnedSlice(allocator);
+    errdefer allocator.free(polar);
 
     return types.AtomData{
         .x = x,

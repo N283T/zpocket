@@ -174,6 +174,7 @@ pub fn parsePdbAtomData(
     const elem = try elem_list.toOwnedSlice(allocator);
     errdefer allocator.free(elem);
     const polar = try polar_list.toOwnedSlice(allocator);
+    errdefer allocator.free(polar);
 
     return types.AtomData{
         .x = x,

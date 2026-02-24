@@ -153,6 +153,8 @@ fn findInitialSimplex(points: []const Vec4) ![5]u32 {
         }
     }
 
+    if (best_dist <= 0.0) return error.DegenerateInput;
+
     // v2: furthest from line v0-v1
     const line_dir = sub4(points[v1], points[v0]);
     const line_len_sq = dot4(line_dir, line_dir);
@@ -176,6 +178,8 @@ fn findInitialSimplex(points: []const Vec4) ![5]u32 {
             v2 = idx;
         }
     }
+
+    if (max_d2 < 1e-30) return error.DegenerateInput;
 
     // v3: furthest from 2-plane spanned by (v0,v1,v2)
     // Gram-Schmidt to get orthonormal basis of plane
@@ -212,6 +216,8 @@ fn findInitialSimplex(points: []const Vec4) ![5]u32 {
             v3 = idx;
         }
     }
+
+    if (max_d2 < 1e-30) return error.DegenerateInput;
 
     // v4: furthest from hyperplane of (v0,v1,v2,v3)
     const centroid = Vec4{

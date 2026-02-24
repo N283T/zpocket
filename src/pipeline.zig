@@ -2,7 +2,7 @@
 //!
 //! Ties together all processing stages in order:
 //!   1. Build Vec3 point array from AtomData coordinates.
-//!   2. Delaunay triangulation (Bowyer-Watson).
+//!   2. Delaunay triangulation (4D Quickhull).
 //!   3. Alpha sphere extraction (Voronoi dual, radius filtering, polarity).
 //!   4. Single-linkage clustering of alpha spheres.
 //!   5. Pocket assignment and filtering.
@@ -171,6 +171,11 @@ pub fn detectPockets(
         params,
     );
     if (live_count < pocket_result.pockets.len) {
+        // Zero out dead entries so errdefer pocket_result.deinit() won't
+        // double-free sphere_indices that dropLowQualityPockets already freed.
+        for (pocket_result.pockets[live_count..]) |*dead| {
+            dead.sphere_indices = &.{};
+        }
         const trimmed = try allocator.dupe(types.Pocket, pocket_result.pockets[0..live_count]);
         allocator.free(pocket_result.pockets);
         pocket_result.pockets = trimmed;

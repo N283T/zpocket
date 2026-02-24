@@ -131,7 +131,7 @@ pub const AtomData = struct {
 };
 
 /// A Voronoi alpha sphere used in pocket detection.
-/// Each sphere is defined by four neighboring atoms and its inscribed radius.
+/// Each sphere is the circumsphere of a Delaunay tetrahedron formed by four neighboring atoms.
 pub const AlphaSphere = struct {
     /// Center of the sphere in Angstroms.
     center: [3]f64,
@@ -160,11 +160,11 @@ pub const Descriptors = struct {
     hydrophobicity_score: f64,
     /// Volume-based druggability score component.
     volume_score: f64,
-    /// Count of polar atoms contributing to the pocket surface.
+    /// Count of unique polar residues (polarity == 1) contributing to the pocket.
     polarity_score: i32,
     /// Net charge contribution from surrounding residues.
     charge_score: i32,
-    /// Proportion of polar atoms lining the pocket (0.0–1.0).
+    /// Percentage of polar atoms lining the pocket (0.0–100.0).
     prop_polar_atoms: f64,
     /// Proportion of apolar alpha spheres in the pocket (0.0–1.0).
     prop_apolar_alpha: f64,
@@ -233,6 +233,12 @@ pub const PipelineParams = struct {
         if (self.clustering_distance <= 0.0) return error.InvalidParams;
         if (self.min_spheres_per_pocket == 0) return error.InvalidParams;
         if (self.mc_iterations == 0) return error.InvalidParams;
+        if (!std.math.isFinite(self.min_alpha_density)) return error.InvalidParams;
+        if (self.min_alpha_density < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.refine_min_apolar_proportion)) return error.InvalidParams;
+        if (self.refine_min_apolar_proportion < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.apolar_electroneg_threshold)) return error.InvalidParams;
+        if (self.apolar_electroneg_threshold < 0.0) return error.InvalidParams;
     }
 };
 
@@ -283,6 +289,21 @@ test "PipelineParams validate: NaN radius fails" {
 
 test "PipelineParams validate: infinity clustering_distance fails" {
     const params = PipelineParams{ .clustering_distance = std.math.inf(f64) };
+    try std.testing.expectError(error.InvalidParams, params.validate());
+}
+
+test "PipelineParams validate: negative min_alpha_density fails" {
+    const params = PipelineParams{ .min_alpha_density = -0.1 };
+    try std.testing.expectError(error.InvalidParams, params.validate());
+}
+
+test "PipelineParams validate: NaN refine_min_apolar_proportion fails" {
+    const params = PipelineParams{ .refine_min_apolar_proportion = std.math.nan(f64) };
+    try std.testing.expectError(error.InvalidParams, params.validate());
+}
+
+test "PipelineParams validate: negative apolar_electroneg_threshold fails" {
+    const params = PipelineParams{ .apolar_electroneg_threshold = -1.0 };
     try std.testing.expectError(error.InvalidParams, params.validate());
 }
 

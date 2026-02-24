@@ -1,0 +1,294 @@
+//! Pipeline orchestration for zpocket pocket detection.
+//!
+//! Ties together all processing stages in order:
+//!   1. Build Vec3 point array from AtomData coordinates.
+//!   2. Delaunay triangulation (Bowyer-Watson).
+//!   3. Alpha sphere extraction (Voronoi dual, radius filtering, polarity).
+//!   4. Single-linkage clustering of alpha spheres.
+//!   5. Pocket assignment, filtering, and refinement.
+//!   6. Descriptor calculation per pocket.
+//!   7. Scoring and ranking.
+//!
+//! Memory ownership: all output lives in the returned PipelineResult.
+//! Call PipelineResult.deinit() to free everything.
+
+const std = @import("std");
+const types = @import("types.zig");
+const geometry = @import("geometry.zig");
+const delaunay = @import("delaunay.zig");
+const voronoi = @import("voronoi.zig");
+const clustering = @import("clustering.zig");
+const pocket = @import("pocket.zig");
+const descriptors = @import("descriptors.zig");
+const scoring = @import("scoring.zig");
+
+// ===== Public Result Type =====
+
+/// Owned result of the full pocket-detection pipeline.
+/// Call deinit() to free all allocated memory.
+pub const PipelineResult = struct {
+    /// Detected pockets in descending drug-score order.
+    pockets: []types.Pocket,
+    /// All alpha spheres extracted from the Delaunay triangulation.
+    spheres: []types.AlphaSphere,
+    allocator: std.mem.Allocator,
+
+    /// Free all memory held by this result.
+    pub fn deinit(self: *PipelineResult) void {
+        for (self.pockets) |p| {
+            self.allocator.free(p.sphere_indices);
+        }
+        self.allocator.free(self.pockets);
+        self.allocator.free(self.spheres);
+    }
+};
+
+// ===== Public API =====
+
+/// Run the complete pocket-detection pipeline on `atoms`.
+///
+/// Returns a PipelineResult owned by the caller; call deinit() when done.
+/// If there are fewer than 4 atoms (cannot form a tetrahedron) or if no
+/// alpha spheres pass the radius filter, the result contains empty slices.
+pub fn detectPockets(
+    allocator: std.mem.Allocator,
+    atoms: types.AtomData,
+    params: types.PipelineParams,
+) !PipelineResult {
+    // Validate parameters before starting the pipeline.
+    try params.validate();
+
+    // ------------------------------------------------------------------ //
+    // Step 1: Build Vec3 point array from AtomData SoA coordinates.
+    // ------------------------------------------------------------------ //
+    const points = try allocator.alloc(geometry.Vec3, atoms.atomCount());
+    defer allocator.free(points);
+
+    for (0..atoms.atomCount()) |i| {
+        points[i] = geometry.vec3(atoms.x[i], atoms.y[i], atoms.z[i]);
+    }
+
+    // ------------------------------------------------------------------ //
+    // Step 2: Delaunay triangulation.
+    // ------------------------------------------------------------------ //
+    var del_result = try delaunay.triangulate(allocator, points);
+    defer del_result.deinit();
+
+    // ------------------------------------------------------------------ //
+    // Step 3: Extract alpha spheres (Voronoi dual).
+    // ------------------------------------------------------------------ //
+    const spheres = try voronoi.extractAlphaSpheres(
+        allocator,
+        del_result,
+        points,
+        atoms.element,
+        params,
+    );
+    // spheres is owned from here; use errdefer so it is freed on any later error.
+    errdefer allocator.free(spheres);
+
+    // ------------------------------------------------------------------ //
+    // Short-circuit: no alpha spheres → return an empty result.
+    // ------------------------------------------------------------------ //
+    if (spheres.len == 0) {
+        const empty_pockets = try allocator.alloc(types.Pocket, 0);
+        return PipelineResult{
+            .pockets = empty_pockets,
+            .spheres = spheres,
+            .allocator = allocator,
+        };
+    }
+
+    // ------------------------------------------------------------------ //
+    // Step 4: Cluster alpha spheres.
+    // ------------------------------------------------------------------ //
+    const cluster_ids = try clustering.singleLinkageClustering(
+        allocator,
+        spheres,
+        params.clustering_distance,
+    );
+    defer allocator.free(cluster_ids);
+
+    // ------------------------------------------------------------------ //
+    // Step 5: Assign pockets (group, filter, refine).
+    //
+    // pocket.assignPockets returns a PocketResult that owns the pocket
+    // slice and each pocket's sphere_indices slice.  We must transfer
+    // that ownership to PipelineResult without double-freeing.
+    //
+    // Strategy:
+    //   • Set up errdefer on pocket_result so that if any later step
+    //     fails the pockets are properly cleaned up.
+    //   • On the success path, extract the pockets slice and "neuter"
+    //     pocket_result so its deinit becomes a no-op.
+    // ------------------------------------------------------------------ //
+    var pocket_result = try pocket.assignPockets(
+        allocator,
+        spheres,
+        cluster_ids,
+        params,
+    );
+    // If any later step returns an error, clean up the pockets we just built.
+    errdefer pocket_result.deinit();
+
+    // ------------------------------------------------------------------ //
+    // Step 6: Calculate descriptors for each pocket.
+    // ------------------------------------------------------------------ //
+    for (pocket_result.pockets) |*p| {
+        p.descriptors = try descriptors.calculate(
+            allocator,
+            p.*,
+            spheres,
+            atoms,
+            params,
+        );
+    }
+
+    // ------------------------------------------------------------------ //
+    // Step 7: Score and rank pockets.
+    // ------------------------------------------------------------------ //
+    try scoring.scoreAndRank(allocator, pocket_result.pockets);
+
+    // ------------------------------------------------------------------ //
+    // Transfer ownership from pocket_result to PipelineResult.
+    //
+    // We take the pockets slice directly and replace pocket_result.pockets
+    // with an empty slice so that pocket_result.deinit() (which the errdefer
+    // above registered) becomes a no-op.  The spheres slice was already
+    // transferred to the caller via PipelineResult.
+    // ------------------------------------------------------------------ //
+    const pockets = pocket_result.pockets;
+    pocket_result.pockets = &.{};
+    // pocket_result.deinit() will now free nothing (empty slice).
+
+    return PipelineResult{
+        .pockets = pockets,
+        .spheres = spheres,
+        .allocator = allocator,
+    };
+}
+
+// ===== Tests =====
+
+/// Build a minimal AtomData with n atoms at the given positions.
+/// All optional fields are zeroed. Caller must call deinit().
+fn makeAtomData(
+    allocator: std.mem.Allocator,
+    xs: []const f64,
+    ys: []const f64,
+    zs: []const f64,
+) !types.AtomData {
+    const n = xs.len;
+    std.debug.assert(n == ys.len and n == zs.len);
+
+    var data = types.AtomData{
+        .x = try allocator.alloc(f64, n),
+        .y = try allocator.alloc(f64, n),
+        .z = try allocator.alloc(f64, n),
+        .vdw_radius = try allocator.alloc(f64, n),
+        .bfactor = try allocator.alloc(f64, n),
+        .atom_name = try allocator.alloc(types.FixedString4, n),
+        .residue_name = try allocator.alloc(types.FixedString5, n),
+        .chain_id = try allocator.alloc(types.FixedString4, n),
+        .residue_num = try allocator.alloc(i32, n),
+        .element = try allocator.alloc(u8, n),
+        .is_polar = try allocator.alloc(bool, n),
+        .allocator = allocator,
+    };
+
+    @memcpy(data.x, xs);
+    @memcpy(data.y, ys);
+    @memcpy(data.z, zs);
+
+    for (0..n) |i| {
+        data.vdw_radius[i] = 1.7;
+        data.bfactor[i] = 0.0;
+        data.atom_name[i] = types.FixedString4.fromSlice("CA");
+        data.residue_name[i] = types.FixedString5.fromSlice("ALA");
+        data.chain_id[i] = types.FixedString4.fromSlice("A");
+        data.residue_num[i] = @intCast(i);
+        // Use carbon (element 6) — apolar, so spheres pass the polarity filter.
+        data.element[i] = 6;
+        data.is_polar[i] = false;
+    }
+
+    return data;
+}
+
+test "detectPockets: empty input (0 atoms) — empty result, no crash" {
+    const allocator = std.testing.allocator;
+    const params = types.PipelineParams{};
+
+    var atoms = types.AtomData{
+        .x = try allocator.alloc(f64, 0),
+        .y = try allocator.alloc(f64, 0),
+        .z = try allocator.alloc(f64, 0),
+        .vdw_radius = try allocator.alloc(f64, 0),
+        .bfactor = try allocator.alloc(f64, 0),
+        .atom_name = try allocator.alloc(types.FixedString4, 0),
+        .residue_name = try allocator.alloc(types.FixedString5, 0),
+        .chain_id = try allocator.alloc(types.FixedString4, 0),
+        .residue_num = try allocator.alloc(i32, 0),
+        .element = try allocator.alloc(u8, 0),
+        .is_polar = try allocator.alloc(bool, 0),
+        .allocator = allocator,
+    };
+    defer atoms.deinit();
+
+    var result = try detectPockets(allocator, atoms, params);
+    defer result.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), result.pockets.len);
+    try std.testing.expectEqual(@as(usize, 0), result.spheres.len);
+}
+
+test "detectPockets: 3 atoms (fewer than 4) — empty result, no crash" {
+    const allocator = std.testing.allocator;
+    const params = types.PipelineParams{};
+
+    const xs = [_]f64{ 0.0, 1.0, 2.0 };
+    const ys = [_]f64{ 0.0, 0.0, 0.0 };
+    const zs = [_]f64{ 0.0, 0.0, 0.0 };
+
+    var atoms = try makeAtomData(allocator, &xs, &ys, &zs);
+    defer atoms.deinit();
+
+    var result = try detectPockets(allocator, atoms, params);
+    defer result.deinit();
+
+    // Fewer than 4 atoms means no tetrahedra → no alpha spheres → empty pockets.
+    try std.testing.expectEqual(@as(usize, 0), result.pockets.len);
+}
+
+test "detectPockets: basic structure — pipeline completes without error" {
+    const allocator = std.testing.allocator;
+
+    // Use a very low min_spheres_per_pocket so that any pockets found are kept.
+    // For a small atom set the Delaunay/Voronoi filtering may produce 0 pockets;
+    // the important assertion is that the pipeline runs to completion without
+    // leaking memory or crashing.
+    const params = types.PipelineParams{
+        .min_spheres_per_pocket = 1,
+        .min_alpha_radius = 0.0,
+        .max_alpha_radius = 100.0,
+    };
+
+    // 5 atoms arranged in a non-degenerate 3D configuration.
+    const xs = [_]f64{ 0.0, 5.0, 0.0, 0.0, 2.5 };
+    const ys = [_]f64{ 0.0, 0.0, 5.0, 0.0, 2.5 };
+    const zs = [_]f64{ 0.0, 0.0, 0.0, 5.0, 2.5 };
+
+    var atoms = try makeAtomData(allocator, &xs, &ys, &zs);
+    defer atoms.deinit();
+
+    var result = try detectPockets(allocator, atoms, params);
+    defer result.deinit();
+
+    // The result must be valid: every pocket references valid sphere indices.
+    for (result.pockets) |p| {
+        try std.testing.expect(p.sphere_indices.len > 0);
+        for (p.sphere_indices) |idx| {
+            try std.testing.expect(idx < result.spheres.len);
+        }
+    }
+}

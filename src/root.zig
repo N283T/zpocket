@@ -1,23 +1,46 @@
-//! By convention, root.zig is the root source file when making a library.
+//! zpocket: Pure Zig port of fpocket protein pocket detection.
 const std = @import("std");
 
+pub const types = @import("types.zig");
+pub const geometry = @import("geometry.zig");
+pub const predicates = @import("predicates.zig");
+pub const delaunay = @import("delaunay.zig");
+pub const periodic_table = @import("periodic_table.zig");
+pub const voronoi = @import("voronoi.zig");
+pub const clustering = @import("clustering.zig");
+pub const pocket = @import("pocket.zig");
+pub const amino_acid = @import("amino_acid.zig");
+pub const descriptors = @import("descriptors.zig");
+pub const scoring = @import("scoring.zig");
+pub const json_reader = @import("json_reader.zig");
+pub const json_writer = @import("json_writer.zig");
+pub const pipeline = @import("pipeline.zig");
+pub const allocators = @import("allocators.zig");
+
 pub fn bufferedPrint() !void {
-    // Stdout is for the actual output of your application, for example if you
-    // are implementing gzip, then only the compressed bytes should be sent to
-    // stdout, not any debugging messages.
     var stdout_buffer: [1024]u8 = undefined;
     var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
     const stdout = &stdout_writer.interface;
 
-    try stdout.print("Run `zig build test` to run the tests.\n", .{});
+    try stdout.print("zpocket: protein pocket detection\n", .{});
 
-    try stdout.flush(); // Don't forget to flush!
+    try stdout.flush();
 }
 
-pub fn add(a: i32, b: i32) i32 {
-    return a + b;
-}
-
-test "basic add functionality" {
-    try std.testing.expect(add(3, 7) == 10);
+test {
+    _ = types;
+    _ = geometry;
+    _ = predicates;
+    _ = delaunay;
+    _ = periodic_table;
+    _ = voronoi;
+    _ = clustering;
+    _ = pocket;
+    _ = amino_acid;
+    _ = descriptors;
+    _ = scoring;
+    _ = json_reader;
+    _ = json_writer;
+    _ = pipeline;
+    _ = allocators;
 }

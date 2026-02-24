@@ -3,9 +3,14 @@
 //! For each tetrahedron produced by the Delaunay triangulation, this module:
 //!   1. Computes the circumsphere (center + radius).
 //!   2. Filters spheres outside the [min_alpha_radius, max_alpha_radius] range.
-//!   3. Classifies each sphere as apolar or polar based on the electronegativity
+//!   3. Applies B-factor filter: drops spheres in highly flexible regions
+//!      (fpocket's testVvertice bfactor check).
+//!   4. Applies barycenter distance filter: drops surface-exposed spheres
+//!      whose center is far from the atom barycenter and radius is large
+//!      (fpocket's testVvertice barycenter check).
+//!   5. Classifies each sphere as apolar or polar based on the electronegativity
 //!      of its four neighboring atoms.
-//!   4. Returns an owned slice of `types.AlphaSphere` values.
+//!   6. Returns an owned slice of `types.AlphaSphere` values.
 //!
 //! Degenerate tetrahedra (coplanar vertices) are silently skipped via a warning.
 
@@ -19,6 +24,42 @@ const types = @import("types.zig");
 
 const Vec3 = geometry.Vec3;
 
+/// Precision tolerance for the equidistance check (fpocket M_PREC_TOLERANCE).
+/// Voronoi vertices where the 4 atom distances differ by more than this
+/// are rejected as numerically unreliable.
+const prec_tolerance: f64 = 1e-3;
+
+/// Euclidean distance between a 3D point (array) and a Vec3.
+inline fn vecDist(a: [3]f64, b: Vec3) f64 {
+    const dx = a[0] - b[0];
+    const dy = a[1] - b[1];
+    const dz = a[2] - b[2];
+    return math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/// Pre-computed B-factor statistics for the entire structure.
+/// Passed to extractAlphaSpheres to avoid recomputation per tetrahedron.
+pub const BfactorStats = struct {
+    avg: f64,
+    min: f64,
+    max: f64,
+};
+
+/// Compute global B-factor statistics from atom data.
+pub fn computeBfactorStats(bfactors: []const f64) BfactorStats {
+    if (bfactors.len == 0) return .{ .avg = 0.0, .min = 0.0, .max = 0.0 };
+
+    var sum: f64 = 0.0;
+    var lo: f64 = bfactors[0];
+    var hi: f64 = bfactors[0];
+    for (bfactors) |bf| {
+        sum += bf;
+        if (bf < lo) lo = bf;
+        if (bf > hi) hi = bf;
+    }
+    return .{ .avg = sum / @as(f64, @floatFromInt(bfactors.len)), .min = lo, .max = hi };
+}
+
 /// Extract alpha spheres from a Delaunay triangulation result.
 ///
 /// For each tetrahedron:
@@ -26,6 +67,12 @@ const Vec3 = geometry.Vec3;
 ///   - Skips degenerate tetrahedra (logs a warning).
 ///   - Filters out spheres whose radius is outside
 ///     [params.min_alpha_radius, params.max_alpha_radius].
+///   - B-factor filter (fpocket testVvertice): drops spheres where the
+///     local B-factor standard deviation is high AND the mean neighbor
+///     B-factor exceeds 1.4× the global average.
+///   - Barycenter distance filter (fpocket testVvertice): drops spheres
+///     whose center is > 1.0 Å from the atom barycenter AND whose radius
+///     exceeds max_alpha_radius − 1.5.
 ///   - Classifies polarity: counts how many of the 4 neighbor atoms have
 ///     `electronegativity < params.apolar_electroneg_threshold`.
 ///     If count >= params.min_apolar_neighbors, the sphere is apolar.
@@ -36,9 +83,12 @@ pub fn extractAlphaSpheres(
     delaunay_result: delaunay.DelaunayResult,
     points: []const Vec3,
     atom_elements: []const u8,
+    bfactors: []const f64,
+    bf_stats: BfactorStats,
     params: types.PipelineParams,
 ) ![]types.AlphaSphere {
     std.debug.assert(atom_elements.len == points.len);
+    std.debug.assert(bfactors.len == points.len);
 
     var spheres = std.ArrayList(types.AlphaSphere){};
     defer spheres.deinit(allocator);
@@ -48,27 +98,129 @@ pub fn extractAlphaSpheres(
 
         // Safety: vertex indices must be valid.
         // (The Delaunay triangulator guarantees this, but we guard defensively.)
-        const a = points[vi[0]];
-        const b = points[vi[1]];
-        const c = points[vi[2]];
-        const d = points[vi[3]];
+        const pa = points[vi[0]];
+        const pb = points[vi[1]];
+        const pc = points[vi[2]];
+        const pd = points[vi[3]];
 
         // Compute circumsphere; skip degenerate tetrahedra.
-        const cs = geometry.circumsphere(a, b, c, d) catch |err| switch (err) {
+        const cs = geometry.circumsphere(pa, pb, pc, pd) catch |err| switch (err) {
             error.DegenerateTetrahedron => {
-                std.log.warn(
-                    "Skipping degenerate tetrahedron ({},{},{},{}): circumsphere undefined",
-                    .{ vi[0], vi[1], vi[2], vi[3] },
-                );
+
                 continue;
             },
         };
 
-        const radius = math.sqrt(cs.radius_sq);
+        // ------------------------------------------------------------ //
+        // Truncate circumcenter coordinates to float32 precision.
+        //
+        // fpocket stores Voronoi vertex coordinates as C `float`
+        // (f32) after reading qvoronoi output. This precision
+        // truncation is critical for clustering: the f32 coordinates
+        // produce natural gaps between clusters at the 2.4 Å
+        // threshold, while f64 coordinates create denser connectivity
+        // that collapses everything into a single giant cluster.
+        // ------------------------------------------------------------ //
+        const center = [3]f64{
+            @as(f64, @as(f32, @floatCast(cs.center[0]))),
+            @as(f64, @as(f32, @floatCast(cs.center[1]))),
+            @as(f64, @as(f32, @floatCast(cs.center[2]))),
+        };
 
-        // Radius filter.
-        if (radius < params.min_alpha_radius or radius > params.max_alpha_radius) {
+        // ------------------------------------------------------------ //
+        // Equidistance check (fpocket testVvertice line 1042-1044).
+        //
+        // Verify all 4 atoms are approximately equidistant from the
+        // circumcenter. This filters out numerically unreliable
+        // circumspheres from near-degenerate tetrahedra.
+        // ------------------------------------------------------------ //
+        const dist0 = vecDist(center, pa);
+        const dist1 = vecDist(center, pb);
+        const dist2 = vecDist(center, pc);
+        const dist3 = vecDist(center, pd);
+
+        if (@abs(dist0 - dist1) >= prec_tolerance or
+            @abs(dist0 - dist2) >= prec_tolerance or
+            @abs(dist0 - dist3) >= prec_tolerance)
+        {
+
             continue;
+        }
+
+        // Truncate radius to f32 (fpocket stores as C float).
+        const radius: f64 = @as(f64, @as(f32, @floatCast(dist0)));
+
+        // Radius filter (fpocket testVvertice line 1016).
+        //
+        // fpocket applies ±M_PREC_TOLERANCE (1e-3) to the radius bounds:
+        //   min_asph_size <= distVatom1 + tolerance
+        //   distVatom1 - tolerance <= max_asph_size
+        // Equivalent to: accept if radius in [min - tol, max + tol].
+        if (radius < params.min_alpha_radius - prec_tolerance or
+            radius > params.max_alpha_radius + prec_tolerance)
+        {
+
+            continue;
+        }
+
+        // ------------------------------------------------------------ //
+        // Barycenter of the 4 neighbor atoms and mean B-factor.
+        // ------------------------------------------------------------ //
+        var baryx: f64 = 0.0;
+        var baryy: f64 = 0.0;
+        var baryz: f64 = 0.0;
+        var barybf: f64 = 0.0;
+        for (vi) |idx| {
+            baryx += points[idx][0];
+            baryy += points[idx][1];
+            baryz += points[idx][2];
+            barybf += bfactors[idx];
+        }
+        baryx *= 0.25;
+        baryy *= 0.25;
+        baryz *= 0.25;
+        barybf *= 0.25;
+
+        // ------------------------------------------------------------ //
+        // B-factor filter (fpocket testVvertice line 1068-1076).
+        //
+        // Compute local B-factor standard deviation (sample, N-1=3).
+        // Drop if:
+        //   (sdbf > avg_bfactor  OR  sdbf > (max_bf - min_bf)/4)
+        //   AND  (avg_bfactor > 0  AND  barybf / avg_bfactor > 1.4)
+        // ------------------------------------------------------------ //
+        if (bf_stats.avg > 0.0) {
+            var sdbf_sq: f64 = 0.0;
+            for (vi) |idx| {
+                const diff = bfactors[idx] - barybf;
+                sdbf_sq += diff * diff;
+            }
+            const sdbf = math.sqrt(sdbf_sq / 3.0);
+            const bf_range_quarter = (bf_stats.max - bf_stats.min) / 4.0;
+
+            if ((sdbf > bf_stats.avg or sdbf > bf_range_quarter) and
+                (barybf / bf_stats.avg > 1.4))
+            {
+
+                continue;
+            }
+        }
+
+        // ------------------------------------------------------------ //
+        // Barycenter distance filter (fpocket testVvertice line 1078).
+        //
+        // Drop if the sphere center is far from the atom barycenter AND
+        // the sphere is large (surface-exposed, not cavity-like).
+        // ------------------------------------------------------------ //
+        {
+            const dx = baryx - center[0];
+            const dy = baryy - center[1];
+            const dz = baryz - center[2];
+            const bary_dist = math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (bary_dist > 1.0 and radius > (params.max_alpha_radius - 1.5)) {
+
+                continue;
+            }
         }
 
         // Polarity classification.
@@ -86,7 +238,7 @@ pub fn extractAlphaSpheres(
         const is_apolar = apolar_count >= params.min_apolar_neighbors;
 
         const sphere = types.AlphaSphere{
-            .center = [3]f64{ cs.center[0], cs.center[1], cs.center[2] },
+            .center = center,
             .radius = radius,
             .neighbor_atoms = vi,
             .is_apolar = is_apolar,
@@ -113,6 +265,11 @@ fn makeDelaunayResult(
         .allocator = allocator,
     };
 }
+
+// Default zero bfactors and stats for tests that don't exercise the B-factor filter.
+const zero_bf4 = [_]f64{ 0.0, 0.0, 0.0, 0.0 };
+const zero_bf8 = [_]f64{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+const zero_bf_stats = BfactorStats{ .avg = 0.0, .min = 0.0, .max = 0.0 };
 
 test "extractAlphaSpheres: known tetrahedron produces correct alpha sphere" {
     // Regular tetrahedron inscribed in unit sphere.
@@ -144,20 +301,20 @@ test "extractAlphaSpheres: known tetrahedron produces correct alpha sphere" {
         .max_alpha_radius = 5.0,
     };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, params);
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 1), spheres.len);
 
     const s = spheres[0];
 
-    // Center should be at origin.
-    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[0], 1e-9);
-    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[1], 1e-9);
-    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[2], 1e-9);
+    // Center should be at origin (within f32 precision since we truncate to float).
+    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[0], 1e-6);
+    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[1], 1e-6);
+    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[2], 1e-6);
 
-    // Circumradius = sqrt(3).
-    try testing.expectApproxEqAbs(math.sqrt(@as(f64, 3.0)), s.radius, 1e-9);
+    // Circumradius = sqrt(3), truncated to f32 precision.
+    try testing.expectApproxEqAbs(math.sqrt(@as(f64, 3.0)), s.radius, 1e-6);
 
     // All carbon → all apolar (en=2.55 < 2.8), so is_apolar = true.
     try testing.expect(s.is_apolar);
@@ -188,7 +345,7 @@ test "extractAlphaSpheres: radius filtering excludes out-of-range spheres" {
     // Default params: min=3.4, max=6.2  →  sqrt(3)≈1.732 is below min.
     const params = types.PipelineParams{};
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, params);
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 0), spheres.len);
@@ -196,12 +353,10 @@ test "extractAlphaSpheres: radius filtering excludes out-of-range spheres" {
 
 test "extractAlphaSpheres: apolar classification - all carbons" {
     // 4 carbon atoms: en(C)=2.55 < 2.8 threshold → all apolar → is_apolar=true.
+    // Edge=6 right-angle tet: circumcenter=(3,3,3), radius=3*sqrt(3)≈5.196.
+    // Use max_alpha_radius=10.0 so the barycenter distance filter doesn't trigger.
     const allocator = testing.allocator;
 
-    // Use a tetrahedron large enough to have radius in [3.4, 6.2].
-    // Vertices: (0,0,0), (8,0,0), (0,8,0), (0,0,8)
-    // Circumcenter = (4,4,4), radius = dist((4,4,4),(0,0,0)) = 4*sqrt(3) ≈ 6.928 — too large.
-    // Try edge=6: circumcenter=(3,3,3), radius=3*sqrt(3)≈5.196 ✓ (in [3.4,6.2]).
     const pts = [_]Vec3{
         geometry.vec3(0.0, 0.0, 0.0),
         geometry.vec3(6.0, 0.0, 0.0),
@@ -216,9 +371,9 @@ test "extractAlphaSpheres: apolar classification - all carbons" {
     var dr = try makeDelaunayResult(allocator, &tets_raw);
     defer dr.deinit();
 
-    const params = types.PipelineParams{};
+    const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, params);
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 1), spheres.len);
@@ -226,7 +381,7 @@ test "extractAlphaSpheres: apolar classification - all carbons" {
 
     // Verify radius is approximately 3*sqrt(3).
     const expected_r = 3.0 * math.sqrt(@as(f64, 3.0));
-    try testing.expectApproxEqAbs(expected_r, spheres[0].radius, 1e-8);
+    try testing.expectApproxEqAbs(expected_r, spheres[0].radius, 1e-6);
 }
 
 test "extractAlphaSpheres: polarity classification - 3 oxygens + 1 carbon" {
@@ -240,7 +395,6 @@ test "extractAlphaSpheres: polarity classification - 3 oxygens + 1 carbon" {
         geometry.vec3(0.0, 6.0, 0.0),
         geometry.vec3(0.0, 0.0, 6.0),
     };
-    // One carbon, three oxygens.
     const elements = [_]u8{ 6, 8, 8, 8 };
 
     const tets_raw = [_]delaunay.Tetrahedron{
@@ -249,9 +403,9 @@ test "extractAlphaSpheres: polarity classification - 3 oxygens + 1 carbon" {
     var dr = try makeDelaunayResult(allocator, &tets_raw);
     defer dr.deinit();
 
-    const params = types.PipelineParams{};
+    const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, params);
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 1), spheres.len);
@@ -276,9 +430,9 @@ test "extractAlphaSpheres: polarity classification - 2 carbons + 2 oxygens" {
     var dr = try makeDelaunayResult(allocator, &tets_raw);
     defer dr.deinit();
 
-    const params = types.PipelineParams{};
+    const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, params);
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 1), spheres.len);
@@ -303,9 +457,9 @@ test "extractAlphaSpheres: polarity classification - 3 carbons + 1 oxygen" {
     var dr = try makeDelaunayResult(allocator, &tets_raw);
     defer dr.deinit();
 
-    const params = types.PipelineParams{};
+    const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, params);
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 1), spheres.len);
@@ -336,8 +490,7 @@ test "extractAlphaSpheres: degenerate tetrahedron is skipped without crash" {
         .max_alpha_radius = 1000.0,
     };
 
-    // Must not crash; degenerate tet is skipped.
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, params);
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 0), spheres.len);
@@ -348,6 +501,7 @@ test "extractAlphaSpheres: empty tetrahedra list returns empty slice" {
 
     const pts = [_]Vec3{};
     const elements = [_]u8{};
+    const bfactors = [_]f64{};
 
     const tets_raw = [_]delaunay.Tetrahedron{};
     var dr = try makeDelaunayResult(allocator, &tets_raw);
@@ -355,7 +509,7 @@ test "extractAlphaSpheres: empty tetrahedra list returns empty slice" {
 
     const params = types.PipelineParams{};
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, params);
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &bfactors, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 0), spheres.len);
@@ -363,12 +517,9 @@ test "extractAlphaSpheres: empty tetrahedra list returns empty slice" {
 
 test "extractAlphaSpheres: multiple tetrahedra with mixed filtering" {
     // Two tetrahedra:
-    //   tet0: edge=6 → radius≈5.196 Å (passes default filter)
+    //   tet0: edge=6 → radius≈5.196 Å (passes radius filter)
     //   tet1: edge=1 → radius≈0.866 Å (filtered out, below min_alpha_radius=3.4)
-    //
-    // Points layout:
-    //   pts 0-3: large tet (edge 6)
-    //   pts 4-7: small tet (edge 1)
+    // Use max_alpha_radius=10.0 so barycenter filter doesn't trigger on tet0.
     const allocator = testing.allocator;
 
     const pts = [_]Vec3{
@@ -392,22 +543,21 @@ test "extractAlphaSpheres: multiple tetrahedra with mixed filtering" {
     var dr = try makeDelaunayResult(allocator, &tets_raw);
     defer dr.deinit();
 
-    const params = types.PipelineParams{}; // default [3.4, 6.2]
+    const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, params);
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf8, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     // Only the large tetrahedron should pass.
     try testing.expectEqual(@as(usize, 1), spheres.len);
 
     // Verify it's the large one: center ≈ (3,3,3), radius ≈ 3*sqrt(3) ≈ 5.196.
-    try testing.expectApproxEqAbs(@as(f64, 3.0), spheres[0].center[0], 1e-8);
-    try testing.expectApproxEqAbs(@as(f64, 3.0), spheres[0].center[1], 1e-8);
-    try testing.expectApproxEqAbs(@as(f64, 3.0), spheres[0].center[2], 1e-8);
+    try testing.expectApproxEqAbs(@as(f64, 3.0), spheres[0].center[0], 1e-6);
+    try testing.expectApproxEqAbs(@as(f64, 3.0), spheres[0].center[1], 1e-6);
+    try testing.expectApproxEqAbs(@as(f64, 3.0), spheres[0].center[2], 1e-6);
 }
 
 test "extractAlphaSpheres: caller must free - no leaks" {
-    // Use std.testing.allocator to detect leaks.
     const allocator = testing.allocator;
 
     const pts = [_]Vec3{
@@ -424,11 +574,69 @@ test "extractAlphaSpheres: caller must free - no leaks" {
     var dr = try makeDelaunayResult(allocator, &tets_raw);
     defer dr.deinit();
 
-    const params = types.PipelineParams{};
+    const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, params);
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
-    // If we reach here without the allocator reporting leaks, the test passes.
     try testing.expect(spheres.len > 0 or spheres.len == 0);
+}
+
+test "extractAlphaSpheres: bfactor filter drops high-flexibility sphere" {
+    // 4 atoms with high B-factors (mean=50.0, global avg=10.0, ratio=5.0 > 1.4).
+    // Local SD=10 > avg_bfactor=10. Should be dropped.
+    const allocator = testing.allocator;
+
+    // Regular tetrahedron: circumcenter = barycenter = origin → no barycenter filter.
+    const pts = [_]Vec3{
+        geometry.vec3(3.0, 3.0, 3.0),
+        geometry.vec3(3.0, -3.0, -3.0),
+        geometry.vec3(-3.0, 3.0, -3.0),
+        geometry.vec3(-3.0, -3.0, 3.0),
+    };
+    const elements = [_]u8{ 6, 6, 6, 6 };
+    const bfactors = [_]f64{ 40.0, 60.0, 40.0, 60.0 };
+    const bf_stats = BfactorStats{ .avg = 10.0, .min = 5.0, .max = 60.0 };
+
+    const tets_raw = [_]delaunay.Tetrahedron{
+        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    };
+    var dr = try makeDelaunayResult(allocator, &tets_raw);
+    defer dr.deinit();
+
+    const params = types.PipelineParams{ .min_alpha_radius = 1.0, .max_alpha_radius = 20.0 };
+
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &bfactors, bf_stats, params);
+    defer allocator.free(spheres);
+
+    // Should be dropped by B-factor filter.
+    try testing.expectEqual(@as(usize, 0), spheres.len);
+}
+
+test "extractAlphaSpheres: barycenter distance filter drops surface sphere" {
+    // Right-angle tet: circumcenter far from barycenter, large radius.
+    // With default max_alpha_radius=6.2, radius≈5.196 > 6.2-1.5=4.7 → dropped.
+    const allocator = testing.allocator;
+
+    const pts = [_]Vec3{
+        geometry.vec3(0.0, 0.0, 0.0),
+        geometry.vec3(6.0, 0.0, 0.0),
+        geometry.vec3(0.0, 6.0, 0.0),
+        geometry.vec3(0.0, 0.0, 6.0),
+    };
+    const elements = [_]u8{ 6, 6, 6, 6 };
+
+    const tets_raw = [_]delaunay.Tetrahedron{
+        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    };
+    var dr = try makeDelaunayResult(allocator, &tets_raw);
+    defer dr.deinit();
+
+    // Default max_alpha_radius=6.2. Barycenter dist ≈ 2.6 > 1.0 AND radius 5.2 > 4.7.
+    const params = types.PipelineParams{};
+
+    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
+    defer allocator.free(spheres);
+
+    try testing.expectEqual(@as(usize, 0), spheres.len);
 }

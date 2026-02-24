@@ -5,17 +5,8 @@
 //!
 //! **Partial implementation note:**
 //! The following descriptor fields are NOT YET IMPLEMENTED and default to 0.0:
-//!   - alpha_density
-//!   - max_alpha_distance
-//!   - mean_local_hyd_density
-//!   - volume_score
-//!   - prop_polar_atoms
-//!   - flexibility
-//!   - surf_pol_vdw22
-//!
-//! Because pocketScore() and drugScore() in scoring.zig consume these fields,
-//! all scores produced by this pipeline will differ from fpocket's output.
-//! These fields will be implemented in future tasks.
+//!   - volume_score (requires per-residue volume lookup table)
+//!   - surf_pol_vdw22 (requires full SASA calculation)
 
 const std = @import("std");
 const types = @import("types.zig");
@@ -75,6 +66,118 @@ fn calcMeanAlphaRadius(spheres: []const types.AlphaSphere, indices: []const u32)
     var sum: f64 = 0.0;
     for (indices) |idx| sum += spheres[idx].radius;
     return sum / @as(f64, @floatFromInt(indices.len));
+}
+
+/// Pairwise statistics: mean distance (alpha_density) and max distance.
+const PairwiseStats = struct {
+    density: f64,
+    max_dist: f64,
+};
+
+/// Compute alpha sphere density and maximum pairwise distance.
+/// density = sum_of_all_pairwise_distances / (n*(n-1)/2).
+/// max_dist = maximum Euclidean distance between any two sphere centers.
+fn calcPairwiseStats(spheres: []const types.AlphaSphere, indices: []const u32) PairwiseStats {
+    const n = indices.len;
+    if (n < 2) return .{ .density = 0.0, .max_dist = 0.0 };
+
+    var sum: f64 = 0.0;
+    var max_d: f64 = 0.0;
+
+    for (0..n) |i| {
+        const ci = spheres[indices[i]].center;
+        for (i + 1..n) |j| {
+            const cj = spheres[indices[j]].center;
+            const dx = ci[0] - cj[0];
+            const dy = ci[1] - cj[1];
+            const dz = ci[2] - cj[2];
+            const d = @sqrt(dx * dx + dy * dy + dz * dz);
+            sum += d;
+            if (d > max_d) max_d = d;
+        }
+    }
+
+    const n_pairs = @as(f64, @floatFromInt(n * (n - 1))) * 0.5;
+    return .{ .density = sum / n_pairs, .max_dist = max_d };
+}
+
+/// Mean local hydrophobic density: for each apolar sphere, count how many
+/// other apolar spheres overlap (distance between centers <= sum of radii),
+/// then average over all apolar spheres.
+fn calcMeanLocalHydDensity(spheres: []const types.AlphaSphere, indices: []const u32) f64 {
+    const n = indices.len;
+    var total_neighbors: f64 = 0.0;
+    var n_apolar: f64 = 0.0;
+
+    for (0..n) |i| {
+        const si = spheres[indices[i]];
+        if (!si.is_apolar) continue;
+
+        var neighbors: u32 = 0;
+        for (0..n) |j| {
+            if (i == j) continue;
+            const sj = spheres[indices[j]];
+            if (!sj.is_apolar) continue;
+
+            const dx = si.center[0] - sj.center[0];
+            const dy = si.center[1] - sj.center[1];
+            const dz = si.center[2] - sj.center[2];
+            const d = @sqrt(dx * dx + dy * dy + dz * dz);
+            if (d <= si.radius + sj.radius) {
+                neighbors += 1;
+            }
+        }
+        total_neighbors += @as(f64, @floatFromInt(neighbors));
+        n_apolar += 1.0;
+    }
+
+    if (n_apolar == 0.0) return 0.0;
+    return total_neighbors / n_apolar;
+}
+
+/// Atom contact statistics: mean B-factor (flexibility) and proportion of
+/// polar atoms, computed over the unique set of atoms contacting the pocket.
+const AtomContactStats = struct {
+    flexibility: f64,
+    prop_polar_atoms: f64,
+};
+
+fn calcAtomContactStats(
+    allocator: std.mem.Allocator,
+    spheres: []const types.AlphaSphere,
+    indices: []const u32,
+    atoms: types.AtomData,
+) !AtomContactStats {
+    // Collect unique atom indices across all spheres in the pocket.
+    var seen = std.AutoHashMap(u32, void).init(allocator);
+    defer seen.deinit();
+
+    for (indices) |sphere_idx| {
+        const s = &spheres[sphere_idx];
+        for (s.neighbor_atoms) |atom_idx| {
+            if (atom_idx < atoms.atomCount()) {
+                try seen.put(atom_idx, {});
+            }
+        }
+    }
+
+    const n_atoms = seen.count();
+    if (n_atoms == 0) return .{ .flexibility = 0.0, .prop_polar_atoms = 0.0 };
+
+    var bfactor_sum: f64 = 0.0;
+    var n_polar: u32 = 0;
+    var iter = seen.keyIterator();
+    while (iter.next()) |key_ptr| {
+        const idx = key_ptr.*;
+        bfactor_sum += atoms.bfactor[idx];
+        if (atoms.is_polar[idx]) n_polar += 1;
+    }
+
+    const n_f = @as(f64, @floatFromInt(n_atoms));
+    return .{
+        .flexibility = bfactor_sum / n_f,
+        .prop_polar_atoms = @as(f64, @floatFromInt(n_polar)) / n_f * 100.0,
+    };
 }
 
 /// Estimate pocket volume via Monte Carlo sampling.
@@ -210,9 +313,8 @@ fn calcAAComposition(residues: anytype) [20]u32 {
 
 /// Calculate all pocket descriptors.
 ///
-/// Returns a Descriptors struct; fields not yet implemented (e.g.
-/// alpha_density, prop_polar_atoms) are set to 0.0.
-/// drug_score is set to 0.0 and should be filled in by scoring.zig.
+/// Returns a Descriptors struct. volume_score and surf_pol_vdw22 are still
+/// stubbed to 0.0 (see module-level doc comment).
 pub fn calculate(
     allocator: std.mem.Allocator,
     pocket: types.Pocket,
@@ -228,6 +330,9 @@ pub fn calculate(
 
     const mean_r = calcMeanAlphaRadius(spheres, indices);
     const volume = calcVolumeMC(spheres, indices, params.mc_iterations);
+    const pairwise = calcPairwiseStats(spheres, indices);
+    const mlhd = calcMeanLocalHydDensity(spheres, indices);
+    const contact = try calcAtomContactStats(allocator, spheres, indices, atoms);
 
     var residues = try collectUniqueResidues(allocator, spheres, indices, atoms);
     defer residues.deinit(allocator);
@@ -242,23 +347,20 @@ pub fn calculate(
     const n_total = @as(f64, @floatFromInt(indices.len));
     const prop_apolar = if (n_total > 0.0) n_apol / n_total else 0.0;
 
-    // NOTE: Fields marked "stub" are not yet implemented and default to 0.0.
-    // This means scoring results will differ from fpocket until these are
-    // filled in.  See module-level doc comment for the full list.
     return types.Descriptors{
         .volume = volume,
         .mean_alpha_radius = mean_r,
-        .alpha_density = 0.0, // stub
-        .max_alpha_distance = 0.0, // stub
-        .mean_local_hyd_density = 0.0, // stub
+        .alpha_density = pairwise.density,
+        .max_alpha_distance = pairwise.max_dist,
+        .mean_local_hyd_density = mlhd,
         .hydrophobicity_score = hydro,
-        .volume_score = 0.0, // stub
+        .volume_score = 0.0, // deferred: needs residue volume table
         .polarity_score = polarity,
         .charge_score = charge,
-        .prop_polar_atoms = 0.0, // stub
+        .prop_polar_atoms = contact.prop_polar_atoms,
         .prop_apolar_alpha = prop_apolar,
-        .flexibility = 0.0, // stub
-        .surf_pol_vdw22 = 0.0, // stub
+        .flexibility = contact.flexibility,
+        .surf_pol_vdw22 = 0.0, // deferred: needs full SASA
         .aa_composition = aa_comp,
     };
 }
@@ -641,4 +743,122 @@ test "calculate: full integration with known atoms" {
 
     // prop_apolar_alpha: 1 apolar / 2 total = 0.5
     try std.testing.expectApproxEqAbs(@as(f64, 0.5), desc.prop_apolar_alpha, 1e-12);
+}
+
+// ===== Tests for new descriptor helpers =====
+
+test "calcPairwiseStats: two spheres at known distance" {
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 6, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+    const result = calcPairwiseStats(&spheres, &[_]u32{ 0, 1 });
+    // Only one pair, distance = 6.0.
+    try std.testing.expectApproxEqAbs(@as(f64, 6.0), result.density, 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 6.0), result.max_dist, 1e-12);
+}
+
+test "calcPairwiseStats: three spheres" {
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 3, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 6, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+    const result = calcPairwiseStats(&spheres, &[_]u32{ 0, 1, 2 });
+    // Pairs: (0,1)=3, (0,2)=6, (1,2)=3.  sum=12, n_pairs=3, density=4.0, max=6.0
+    try std.testing.expectApproxEqAbs(@as(f64, 4.0), result.density, 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 6.0), result.max_dist, 1e-12);
+}
+
+test "calcPairwiseStats: single sphere returns zeros" {
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+    const result = calcPairwiseStats(&spheres, &[_]u32{0});
+    try std.testing.expectEqual(@as(f64, 0.0), result.density);
+    try std.testing.expectEqual(@as(f64, 0.0), result.max_dist);
+}
+
+test "calcMeanLocalHydDensity: overlapping apolar spheres" {
+    // Two apolar spheres at distance 4, both with radius 3 → sum of radii = 6 > 4 → overlap.
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 4, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+    const result = calcMeanLocalHydDensity(&spheres, &[_]u32{ 0, 1 });
+    // Each apolar sphere has 1 apolar neighbor → mean = (1+1)/2 = 1.0
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), result, 1e-12);
+}
+
+test "calcMeanLocalHydDensity: no apolar spheres returns zero" {
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = false },
+        .{ .center = .{ 4, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = false },
+    };
+    const result = calcMeanLocalHydDensity(&spheres, &[_]u32{ 0, 1 });
+    try std.testing.expectEqual(@as(f64, 0.0), result);
+}
+
+test "calcMeanLocalHydDensity: non-overlapping apolar spheres" {
+    // Two apolar spheres at distance 20, each radius 3 → sum of radii = 6 < 20 → no overlap.
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 20, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+    const result = calcMeanLocalHydDensity(&spheres, &[_]u32{ 0, 1 });
+    // No neighbors → mean = 0.0
+    try std.testing.expectEqual(@as(f64, 0.0), result);
+}
+
+test "calcAtomContactStats: known atoms with mixed polarity" {
+    const allocator = std.testing.allocator;
+
+    // 3 atoms: atom 0 polar bfactor=10, atom 1 apolar bfactor=20, atom 2 polar bfactor=30.
+    var atoms = types.AtomData{
+        .x = try allocator.alloc(f64, 3),
+        .y = try allocator.alloc(f64, 3),
+        .z = try allocator.alloc(f64, 3),
+        .vdw_radius = try allocator.alloc(f64, 3),
+        .bfactor = try allocator.alloc(f64, 3),
+        .atom_name = try allocator.alloc(types.FixedString4, 3),
+        .residue_name = try allocator.alloc(types.FixedString5, 3),
+        .chain_id = try allocator.alloc(types.FixedString4, 3),
+        .residue_num = try allocator.alloc(i32, 3),
+        .element = try allocator.alloc(u8, 3),
+        .is_polar = try allocator.alloc(bool, 3),
+        .allocator = allocator,
+    };
+    defer atoms.deinit();
+
+    for (0..3) |i| {
+        atoms.x[i] = 0;
+        atoms.y[i] = 0;
+        atoms.z[i] = 0;
+        atoms.vdw_radius[i] = 1.5;
+        atoms.atom_name[i] = types.FixedString4.fromSlice("CA");
+        atoms.residue_name[i] = types.FixedString5.fromSlice("ALA");
+        atoms.chain_id[i] = types.FixedString4.fromSlice("A");
+        atoms.residue_num[i] = @intCast(i);
+        atoms.element[i] = 6;
+    }
+    atoms.bfactor[0] = 10.0;
+    atoms.bfactor[1] = 20.0;
+    atoms.bfactor[2] = 30.0;
+    atoms.is_polar[0] = true;
+    atoms.is_polar[1] = false;
+    atoms.is_polar[2] = true;
+
+    // Sphere 0 touches atoms 0,1; Sphere 1 touches atoms 1,2.
+    // Unique atoms: {0, 1, 2}.
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 1, 0, 1 }, .is_apolar = true },
+        .{ .center = .{ 5, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 1, 2, 1, 2 }, .is_apolar = true },
+    };
+
+    const stats = try calcAtomContactStats(allocator, &spheres, &[_]u32{ 0, 1 }, atoms);
+
+    // flexibility = mean bfactor = (10+20+30)/3 = 20.0
+    try std.testing.expectApproxEqAbs(@as(f64, 20.0), stats.flexibility, 1e-12);
+    // prop_polar_atoms = 2/3 * 100 = 66.666...%
+    try std.testing.expectApproxEqAbs(@as(f64, 200.0 / 3.0), stats.prop_polar_atoms, 1e-10);
 }

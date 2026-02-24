@@ -4,6 +4,7 @@ const std = @import("std");
 pub const types = @import("types.zig");
 pub const geometry = @import("geometry.zig");
 pub const predicates = @import("predicates.zig");
+pub const quickhull4d = @import("quickhull4d.zig");
 pub const delaunay = @import("delaunay.zig");
 pub const periodic_table = @import("periodic_table.zig");
 pub const voronoi = @import("voronoi.zig");
@@ -33,6 +34,7 @@ test {
     _ = types;
     _ = geometry;
     _ = predicates;
+    _ = quickhull4d;
     _ = delaunay;
     _ = periodic_table;
     _ = voronoi;

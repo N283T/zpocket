@@ -5,7 +5,7 @@
 //!   2. Delaunay triangulation (Bowyer-Watson).
 //!   3. Alpha sphere extraction (Voronoi dual, radius filtering, polarity).
 //!   4. Single-linkage clustering of alpha spheres.
-//!   5. Pocket assignment, filtering, and refinement.
+//!   5. Pocket assignment and filtering.
 //!   6. Descriptor calculation per pocket.
 //!   7. Scoring and ranking.
 //!
@@ -60,12 +60,21 @@ pub fn detectPockets(
 
     // ------------------------------------------------------------------ //
     // Step 1: Build Vec3 point array from AtomData SoA coordinates.
+    //
+    // Truncate to f32 precision to match fpocket, which stores atom
+    // coordinates as C float.  This ensures the Delaunay triangulation
+    // (and derived circumcenters) are computed from the same precision
+    // inputs that fpocket's qvoronoi receives.
     // ------------------------------------------------------------------ //
     const points = try allocator.alloc(geometry.Vec3, atoms.atomCount());
     defer allocator.free(points);
 
     for (0..atoms.atomCount()) |i| {
-        points[i] = geometry.vec3(atoms.x[i], atoms.y[i], atoms.z[i]);
+        points[i] = geometry.vec3(
+            @as(f64, @as(f32, @floatCast(atoms.x[i]))),
+            @as(f64, @as(f32, @floatCast(atoms.y[i]))),
+            @as(f64, @as(f32, @floatCast(atoms.z[i]))),
+        );
     }
 
     // ------------------------------------------------------------------ //
@@ -75,6 +84,11 @@ pub fn detectPockets(
     defer del_result.deinit();
 
     // ------------------------------------------------------------------ //
+    // Step 2.5: Compute B-factor statistics for alpha sphere filtering.
+    // ------------------------------------------------------------------ //
+    const bf_stats = voronoi.computeBfactorStats(atoms.bfactor);
+
+    // ------------------------------------------------------------------ //
     // Step 3: Extract alpha spheres (Voronoi dual).
     // ------------------------------------------------------------------ //
     const spheres = try voronoi.extractAlphaSpheres(
@@ -82,6 +96,8 @@ pub fn detectPockets(
         del_result,
         points,
         atoms.element,
+        atoms.bfactor,
+        bf_stats,
         params,
     );
     // spheres is owned from here; use errdefer so it is freed on any later error.
@@ -110,7 +126,7 @@ pub fn detectPockets(
     defer allocator.free(cluster_ids);
 
     // ------------------------------------------------------------------ //
-    // Step 5: Assign pockets (group, filter, refine).
+    // Step 5: Assign pockets (group, filter).
     //
     // pocket.assignPockets returns a PocketResult that owns the pocket
     // slice and each pocket's sphere_indices slice.  We must transfer
@@ -142,6 +158,22 @@ pub fn detectPockets(
             atoms,
             params,
         );
+    }
+
+    // ------------------------------------------------------------------ //
+    // Step 6.5: Drop low-quality pockets (fpocket's dropSmallNpolarPockets).
+    //
+    // Must run after descriptors since it uses alpha_density.
+    // ------------------------------------------------------------------ //
+    const live_count = pocket.dropLowQualityPockets(
+        allocator,
+        pocket_result.pockets,
+        params,
+    );
+    if (live_count < pocket_result.pockets.len) {
+        const trimmed = try allocator.dupe(types.Pocket, pocket_result.pockets[0..live_count]);
+        allocator.free(pocket_result.pockets);
+        pocket_result.pockets = trimmed;
     }
 
     // ------------------------------------------------------------------ //

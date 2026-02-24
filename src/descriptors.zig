@@ -4,9 +4,8 @@
 //! following the descriptor set from fpocket's descriptors.c.
 //!
 //! **Partial implementation note:**
-//! The following descriptor fields are NOT YET IMPLEMENTED and default to 0.0:
+//! The following descriptor field is NOT YET IMPLEMENTED and defaults to 0.0:
 //!   - volume_score (requires per-residue volume lookup table)
-//!   - surf_pol_vdw22 (requires full SASA calculation)
 
 const std = @import("std");
 const types = @import("types.zig");
@@ -314,8 +313,8 @@ fn calcAAComposition(residues: anytype) [20]u32 {
 
 /// Calculate all pocket descriptors.
 ///
-/// Returns a Descriptors struct. volume_score and surf_pol_vdw22 are still
-/// stubbed to 0.0 (see module-level doc comment).
+/// Returns a Descriptors struct. volume_score is still stubbed to 0.0
+/// (see module-level doc comment).
 pub fn calculate(
     allocator: std.mem.Allocator,
     pocket: types.Pocket,

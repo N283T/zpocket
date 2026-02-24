@@ -24,9 +24,9 @@ const M_PADDING: f64 = 1.0;
 
 /// Result of SASA calculation for a single probe radius.
 pub const SasaResult = struct {
-    /// Polar van der Waals SASA (atoms with electroneg >= 2.8).
+    /// Polar van der Waals SASA (atoms where is_polar == true).
     surf_pol: f64,
-    /// Apolar van der Waals SASA (atoms with electroneg < 2.8).
+    /// Apolar van der Waals SASA (atoms where is_polar == false).
     surf_apol: f64,
     /// Total SASA (surf_pol + surf_apol).
     surf_total: f64,
@@ -46,7 +46,7 @@ fn getPointsOnSphere() [M_NSPIRAL][3]f64 {
     for (0..M_NSPIRAL) |k| {
         const kf: f64 = @floatFromInt(k);
         const y = kf * off - 1.0 + (off / 2.0);
-        const r = @sqrt(1.0 - y * y);
+        const r = @sqrt(@max(0.0, 1.0 - y * y));
         const phi = kf * inc;
         pts[k] = .{ @cos(phi) * r, y, @sin(phi) * r };
     }
@@ -77,6 +77,13 @@ pub fn calcPocketSasa(
 ) !SasaResult {
     if (indices.len == 0) return .{ .surf_pol = 0.0, .surf_apol = 0.0, .surf_total = 0.0 };
 
+    // Validate indices in debug/safe builds.
+    if (std.debug.runtime_safety) {
+        for (indices) |idx| {
+            std.debug.assert(idx < spheres.len);
+        }
+    }
+
     const pts = comptime getPointsOnSphere();
 
     // Step 1: Collect unique atoms (Delaunay neighbors of pocket spheres).
@@ -86,9 +93,8 @@ pub fn calcPocketSasa(
 
     for (indices) |idx| {
         for (spheres[idx].neighbor_atoms) |atom_idx| {
-            if (atom_idx < atoms.atomCount()) {
-                try unique_set.put(atom_idx, {});
-            }
+            std.debug.assert(atom_idx < atoms.atomCount());
+            try unique_set.put(atom_idx, {});
         }
     }
 
@@ -236,6 +242,8 @@ fn collectSurroundingAtoms(
         result[i] = key.*;
         i += 1;
     }
+    // Sort for deterministic iteration order (matches unique_atoms sorting).
+    std.mem.sort(u32, result, {}, std.sort.asc(u32));
     return result;
 }
 
@@ -324,6 +332,75 @@ test "calcPocketSasa: vrefburried filters points outside alpha spheres" {
     // only a small fraction of points should be exposed.
     const full_area = 4.0 * std.math.pi * 3.1 * 3.1;
     try std.testing.expect(result.surf_total < full_area * 0.5);
+}
+
+test "calcPocketSasa: polar atom accumulates surf_pol only" {
+    const allocator = std.testing.allocator;
+
+    // Single polar atom (Nitrogen, element=7) at origin.
+    var atoms_mut = try makeSasaTestAtoms(allocator, 1);
+    defer atoms_mut.deinit();
+    atoms_mut.element[0] = 7; // Nitrogen
+    atoms_mut.is_polar[0] = true;
+
+    // Large alpha sphere encompassing the atom surface.
+    const spheres = [_]types.AlphaSphere{.{
+        .center = .{ 3.0, 0.0, 0.0 },
+        .radius = 5.0,
+        .neighbor_atoms = .{ 0, 0, 0, 0 },
+        .is_apolar = false,
+    }};
+    const indices = [_]u32{0};
+
+    const result = try calcPocketSasa(allocator, &spheres, &indices, atoms_mut, 1.4);
+
+    try std.testing.expect(result.surf_pol > 0.0);
+    try std.testing.expect(result.surf_apol == 0.0);
+    try std.testing.expect(result.surf_total == result.surf_pol);
+}
+
+test "calcPocketSasa: burial check reduces SASA for nearby atoms" {
+    const allocator = std.testing.allocator;
+
+    // Two atoms close together: atom 0 at origin, atom 1 at (2.0, 0, 0).
+    // Both have VDW radius 1.7. Their probe-expanded spheres overlap,
+    // so each should bury some of the other's test points.
+    var atoms_mut = try makeSasaTestAtoms(allocator, 2);
+    defer atoms_mut.deinit();
+    atoms_mut.x[0] = 0.0;
+    atoms_mut.y[0] = 0.0;
+    atoms_mut.z[0] = 0.0;
+    atoms_mut.x[1] = 2.0;
+    atoms_mut.y[1] = 0.0;
+    atoms_mut.z[1] = 0.0;
+
+    // Large alpha sphere that encompasses both atoms.
+    // Both atoms are Delaunay neighbors.
+    const spheres = [_]types.AlphaSphere{.{
+        .center = .{ 1.0, 0.0, 0.0 },
+        .radius = 8.0,
+        .neighbor_atoms = .{ 0, 1, 0, 1 },
+        .is_apolar = true,
+    }};
+    const indices = [_]u32{0};
+
+    const result_pair = try calcPocketSasa(allocator, &spheres, &indices, atoms_mut, 1.4);
+
+    // Now compute SASA for a single isolated atom with its own sphere.
+    var atoms_single = try makeSasaTestAtoms(allocator, 1);
+    defer atoms_single.deinit();
+    const spheres_single = [_]types.AlphaSphere{.{
+        .center = .{ 1.0, 0.0, 0.0 },
+        .radius = 8.0,
+        .neighbor_atoms = .{ 0, 0, 0, 0 },
+        .is_apolar = true,
+    }};
+    const result_single = try calcPocketSasa(allocator, &spheres_single, &indices, atoms_single, 1.4);
+
+    // The pair SASA should be less than 2x the single-atom SASA due to burial.
+    try std.testing.expect(result_pair.surf_total < 2.0 * result_single.surf_total);
+    // But still positive (some surface is exposed).
+    try std.testing.expect(result_pair.surf_total > 0.0);
 }
 
 /// Helper: create minimal AtomData with n atoms for SASA tests.

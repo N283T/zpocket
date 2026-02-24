@@ -188,7 +188,7 @@ pub const Descriptors = struct {
 pub const Pocket = struct {
     /// Indices into the global AlphaSphere slice.
     sphere_indices: []u32,
-    /// Overall druggability score (higher is more druggable).
+    /// Binding-site prediction score (higher = more likely to be a real binding pocket).
     score: f64,
     /// Drug-score combining volume, polarity, and hydrophobicity.
     drug_score: f64,

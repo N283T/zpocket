@@ -276,6 +276,11 @@ test "writePockets: pocket with descriptors emits descriptor fields" {
     try std.testing.expect(std.mem.indexOf(u8, result, "\"hydrophobicity_score\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, result, "\"polarity_score\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, result, "\"aa_composition\"") != null);
+    // New SASA descriptor fields must be present.
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_apol_vdw22\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_pol_vdw14\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_apol_vdw14\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_vdw14\"") != null);
     // Must NOT contain "null" for descriptors (it has a value).
     // Parse to verify it's valid JSON.
     const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, result, .{});

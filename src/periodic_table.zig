@@ -1,7 +1,7 @@
 //! Periodic table data for zpocket: Van der Waals radii and Pauling
 //! electronegativities, indexed by atomic number.
 //!
-//! Coverage: elements 1–16, 26 (Fe), 34 (Se), 35 (Br), 53 (I).
+//! Coverage: elements 1–17, 26 (Fe), 34 (Se), 35 (Br), 53 (I).
 //! Unknown elements return default values: vdw = 1.70 Å, en = 0.0.
 
 const std = @import("std");
@@ -30,6 +30,7 @@ pub inline fn vdwRadius(atomic_number: u8) f64 {
         14 => 2.10, // Si
         15 => 1.80, // P
         16 => 1.80, // S
+        17 => 1.75, // Cl
         26 => 1.63, // Fe
         34 => 1.90, // Se
         35 => 1.85, // Br
@@ -62,6 +63,7 @@ pub inline fn electronegativity(atomic_number: u8) f64 {
         14 => 1.90, // Si
         15 => 2.19, // P
         16 => 2.58, // S
+        17 => 3.16, // Cl
         26 => 1.83, // Fe
         34 => 2.55, // Se
         35 => 2.96, // Br
@@ -140,8 +142,16 @@ test "electronegativity: unknown element returns 0.0" {
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), electronegativity(255), 1e-10);
 }
 
+test "vdwRadius: chlorine" {
+    try std.testing.expectApproxEqAbs(@as(f64, 1.75), vdwRadius(17), 1e-10);
+}
+
+test "electronegativity: chlorine" {
+    try std.testing.expectApproxEqAbs(@as(f64, 3.16), electronegativity(17), 1e-10);
+}
+
 test "vdwRadius: all covered elements are positive" {
-    const covered = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 26, 34, 35, 53 };
+    const covered = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 26, 34, 35, 53 };
     for (covered) |z| {
         try std.testing.expect(vdwRadius(z) > 0.0);
     }
@@ -153,6 +163,7 @@ test "electronegativity: polar atoms above apolar threshold" {
     try std.testing.expect(electronegativity(7) >= apolar_threshold); // N: 3.04
     try std.testing.expect(electronegativity(8) >= apolar_threshold); // O: 3.44
     try std.testing.expect(electronegativity(9) >= apolar_threshold); // F: 3.98
+    try std.testing.expect(electronegativity(17) >= apolar_threshold); // Cl: 3.16
     try std.testing.expect(electronegativity(35) >= apolar_threshold); // Br: 2.96
 }
 

@@ -970,4 +970,4 @@ docs: add README, CHANGELOG, and mark v0.1.0
 **Parallelizable:** Tasks 6, 9, 12 can be done alongside the critical path.
 
 ---
-- [ ] **DONE** - Implementation plan complete
+- [x] **DONE** - Implementation complete (v0.0.1, Tasks 1-15, 17-18 done; Task 16 pending fpocket install)

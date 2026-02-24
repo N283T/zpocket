@@ -1,16 +1,18 @@
 //! Pocket scoring and ranking — fpocket scoring.c equivalent.
 //!
-//! Computes pocketScore (PLS binding score) and drugScore (logistic regression)
-//! for each detected pocket, then ranks pockets by drug score descending.
-//! Formulas mirror fpocket's score_pocket() and compute_drug_score() functions.
+//! Computes pocketScore (binding score, fpocket pscoring.c:241-247) and
+//! drugScore (logistic regression) for each detected pocket, then ranks
+//! pockets by pocket_score descending.
+//! Formulas mirror fpocket's score_pocket() and drug_score_pocket() functions.
 
 const std = @import("std");
 const types = @import("types.zig");
 
 // ===== Public Types =====
 
-/// Per-pocket min-max normalized descriptor values used in scoring.
-/// Each field is in [0, 1] (or 0.0 when all pockets share the same value).
+/// Per-pocket normalized descriptor values used in scoring.
+/// Typically in [0, 1] from min-max normalization across pockets.
+/// Single-pocket case uses PDB-wide defaults and may produce values outside [0, 1].
 pub const NormParams = struct {
     /// Normalized number of alpha spheres (sphere_indices.len).
     nas_norm: f64,
@@ -45,6 +47,24 @@ pub fn normalizeDescriptors(
     errdefer allocator.free(result);
 
     if (n == 0) return result;
+
+    // --- Single-pocket special case (fpocket pocket.c:768-784) ---
+    // When only 1 pocket, fpocket uses PDB-wide defaults from 3decision analysis
+    // instead of min-max normalization (which would yield 0.0 for everything).
+    // PDB-wide hydrophobic density range from 3decision statistical analysis.
+    const hyd_pop_min: f64 = 8.23;
+    const hyd_pop_max: f64 = 24.20;
+    if (n == 1) {
+        const raw_hyd = if (pockets[0].descriptors) |d| d.mean_local_hyd_density else 0.0;
+        // NOTE: Result is intentionally NOT clamped to [0,1] — matches fpocket behavior.
+        // For structures with low hydrophobic density, this can be negative.
+        result[0] = NormParams{
+            .nas_norm = 0.0,
+            .prop_asapol_norm = 0.0,
+            .mean_loc_hyd_dens_norm = (raw_hyd - hyd_pop_min) / (hyd_pop_max - hyd_pop_min),
+        };
+        return result;
+    }
 
     // --- Gather raw values ---
     const nas_vals = try allocator.alloc(f64, n);
@@ -94,19 +114,21 @@ pub fn normalizeDescriptors(
     return result;
 }
 
-/// PLS-derived binding score (higher = more likely binding pocket).
-/// Mirrors fpocket's score_pocket() linear model.
+/// Pocket binding score — fpocket's ACTIVE formula (pscoring.c:241-247).
 ///
-/// Reference: Le Guilloux, Schmidtke & Tuffery, "Fpocket: An open source
-/// platform for ligand pocket detection", BMC Bioinformatics 10:168 (2009),
-/// Table 2 — PLS regression coefficients.
+/// This replaces the older PLS formula from the 2009 paper.  fpocket's
+/// `score_pocket()` computes the PLS score first but immediately overwrites
+/// it with this newer model, so only this formula matters for ranking.
+///
+/// Uses raw (unnormalized) as_density, convex_hull_volume (= Descriptors.volume),
+/// surf_pol_vdw14, and surf_apol_vdw14.  Only nas_norm is normalized.
 pub fn pocketScore(d: types.Descriptors, norms: NormParams) f64 {
-    return -0.65784
-        + 29.78270 * norms.nas_norm
-        - 4.06632 * norms.prop_asapol_norm
-        + 11.72346 * norms.mean_loc_hyd_dens_norm
-        + 1.16349 * @as(f64, @floatFromInt(d.polarity_score))
-        - 2.06835 * d.alpha_density;
+    return -0.03783394
+        + 0.48461469 * norms.nas_norm
+        + 0.09093926 * d.alpha_density
+        + 0.0004155899 * d.volume
+        - 0.003995233 * d.surf_pol_vdw14
+        - 0.004072336 * d.surf_apol_vdw14;
 }
 
 /// Logistic drug-score in (0, 1) — higher means more drug-like.
@@ -123,12 +145,12 @@ pub fn drugScore(d: types.Descriptors, norms: NormParams) f64 {
     return 1.0 / (1.0 + @exp(-z));
 }
 
-/// Score all pockets and sort them by drug_score descending in place.
+/// Score all pockets and sort them by pocket_score descending in place.
 ///
 /// For each pocket:
 /// 1. normalizeDescriptors is called across all pockets.
 /// 2. pocketScore and drugScore are computed and stored in the pocket.
-/// 3. Pockets are sorted by drug_score descending.
+/// 3. Pockets are sorted by pocket_score (score) descending.
 ///
 /// Pockets whose `descriptors` field is null receive zero scores.
 pub fn scoreAndRank(
@@ -150,13 +172,13 @@ pub fn scoreAndRank(
         }
     }
 
-    // Sort descending by drug_score.
+    // Sort descending by pocket_score (score), matching fpocket's compare_pockets_score().
     std.sort.block(types.Pocket, pockets, {}, struct {
         fn lessThan(_: void, lhs: types.Pocket, rhs: types.Pocket) bool {
-            // Descending: lhs comes before rhs when lhs.drug_score > rhs.drug_score.
+            // Descending: lhs comes before rhs when lhs.score > rhs.score.
             // NaN-safe: treat NaN as -inf so it sorts to the end.
-            const l = if (std.math.isNan(lhs.drug_score)) -std.math.inf(f64) else lhs.drug_score;
-            const r = if (std.math.isNan(rhs.drug_score)) -std.math.inf(f64) else rhs.drug_score;
+            const l = if (std.math.isNan(lhs.score)) -std.math.inf(f64) else lhs.score;
+            const r = if (std.math.isNan(rhs.score)) -std.math.inf(f64) else rhs.score;
             return l > r;
         }
     }.lessThan);
@@ -198,6 +220,9 @@ fn makePocketN(
             .surf_pol_vdw22 = surf_pol,
             .surf_apol_vdw22 = 0.0,
             .surf_vdw22 = 0.0,
+            .surf_pol_vdw14 = 0.0,
+            .surf_apol_vdw14 = 0.0,
+            .surf_vdw14 = 0.0,
             .aa_composition = [_]u32{0} ** 20,
         },
     };
@@ -235,6 +260,9 @@ test "drug score is always in [0, 1]" {
             .surf_pol_vdw22 = c.surf,
             .surf_apol_vdw22 = 0.0,
             .surf_vdw22 = 0.0,
+            .surf_pol_vdw14 = 0.0,
+            .surf_apol_vdw14 = 0.0,
+            .surf_vdw14 = 0.0,
             .aa_composition = [_]u32{0} ** 20,
         };
         const s = drugScore(d, norms);
@@ -272,6 +300,9 @@ test "drug score: known inputs produce known output" {
         .surf_pol_vdw22 = 50.0,
         .surf_apol_vdw22 = 0.0,
         .surf_vdw22 = 0.0,
+        .surf_pol_vdw14 = 0.0,
+        .surf_apol_vdw14 = 0.0,
+        .surf_vdw14 = 0.0,
         .aa_composition = [_]u32{0} ** 20,
     };
     const z = -9.5698768 + 7.479844 * 0.8 + 0.3696134 * 20.0 - 0.04671833 * 50.0;
@@ -281,23 +312,20 @@ test "drug score: known inputs produce known output" {
 }
 
 test "pocket score: known inputs produce known output" {
-    // Hand-calculate:
-    //   pocketScore = -0.65784
-    //     + 29.78270 * 0.6        = 17.86962
-    //     -  4.06632 * 0.3        = -1.219896
-    //     + 11.72346 * 0.5        =  5.86173
-    //     +  1.16349 * 2 (i32→f64) = 2.32698
-    //     -  2.06835 * 1.5        = -3.102525
-    //
-    //   sum = -0.65784 + 17.86962 - 1.219896 + 5.86173 + 2.32698 - 3.102525
-    //       = 21.078169
+    // Hand-calculate with new formula (fpocket pscoring.c:241-247):
+    //   pocketScore = -0.03783394
+    //     + 0.48461469  * 0.6 (nas_norm)       = 0.290768814
+    //     + 0.09093926  * 1.5 (alpha_density)   = 0.13640889
+    //     + 0.0004155899 * 500.0 (volume)       = 0.20779495
+    //     - 0.003995233 * 30.0 (surf_pol_vdw14) = -0.11985699
+    //     - 0.004072336 * 20.0 (surf_apol_vdw14)= -0.08144672
     const norms = NormParams{
         .nas_norm = 0.6,
         .prop_asapol_norm = 0.3,
         .mean_loc_hyd_dens_norm = 0.5,
     };
     const d = types.Descriptors{
-        .volume = 0.0,
+        .volume = 500.0,
         .mean_alpha_radius = 0.0,
         .alpha_density = 1.5,
         .max_alpha_distance = 0.0,
@@ -312,15 +340,18 @@ test "pocket score: known inputs produce known output" {
         .surf_pol_vdw22 = 0.0,
         .surf_apol_vdw22 = 0.0,
         .surf_vdw22 = 0.0,
+        .surf_pol_vdw14 = 30.0,
+        .surf_apol_vdw14 = 20.0,
+        .surf_vdw14 = 50.0,
         .aa_composition = [_]u32{0} ** 20,
     };
 
-    const expected = -0.65784
-        + 29.78270 * 0.6
-        - 4.06632 * 0.3
-        + 11.72346 * 0.5
-        + 1.16349 * 2.0
-        - 2.06835 * 1.5;
+    const expected = -0.03783394
+        + 0.48461469 * 0.6
+        + 0.09093926 * 1.5
+        + 0.0004155899 * 500.0
+        - 0.003995233 * 30.0
+        - 0.004072336 * 20.0;
     const got = pocketScore(d, norms);
     try std.testing.expectApproxEqAbs(expected, got, 1e-10);
 }
@@ -360,26 +391,26 @@ test "normalization: three pockets with known values" {
     try std.testing.expectApproxEqAbs(@as(f64, 0.5), norms[2].mean_loc_hyd_dens_norm, 1e-12);
 }
 
-test "ranking: three pockets sorted by drug_score descending" {
+test "ranking: three pockets sorted by pocket_score descending" {
     const allocator = std.testing.allocator;
 
-    // Give pockets clearly different max_alpha_distance to drive different drug scores.
-    // Higher max_alpha_distance → higher z → higher drug_score (all else equal).
+    // Give pockets clearly different alpha_density to drive different pocket scores.
+    // Higher alpha_density → higher pocket_score (positive coefficient 0.09093926).
     var backing_a = [_]u32{0} ** 20;
     var backing_b = [_]u32{0} ** 20;
     var backing_c = [_]u32{0} ** 20;
 
     var pockets = [_]types.Pocket{
-        makePocketN(&backing_a, 0.5, 1.0, 0, 0.0, 10.0, 0.0), // low dist  → low score
-        makePocketN(&backing_b, 0.5, 1.0, 0, 0.0, 50.0, 0.0), // high dist → high score
-        makePocketN(&backing_c, 0.5, 1.0, 0, 0.0, 30.0, 0.0), // mid dist  → mid score
+        makePocketN(&backing_a, 0.5, 1.0, 0, 1.0, 10.0, 0.0), // low density  → low score
+        makePocketN(&backing_b, 0.5, 1.0, 0, 5.0, 50.0, 0.0), // high density → high score
+        makePocketN(&backing_c, 0.5, 1.0, 0, 3.0, 30.0, 0.0), // mid density  → mid score
     };
 
     try scoreAndRank(allocator, &pockets);
 
-    // After sorting: pocket with dist=50 first, dist=30 second, dist=10 last.
-    try std.testing.expect(pockets[0].drug_score >= pockets[1].drug_score);
-    try std.testing.expect(pockets[1].drug_score >= pockets[2].drug_score);
+    // After sorting: pocket with density=5 first, density=3 second, density=1 last.
+    try std.testing.expect(pockets[0].score >= pockets[1].score);
+    try std.testing.expect(pockets[1].score >= pockets[2].score);
 
     // All drug scores must be in (0, 1).
     for (pockets) |p| {
@@ -388,7 +419,48 @@ test "ranking: three pockets sorted by drug_score descending" {
     }
 }
 
-test "edge case: single pocket normalization yields 0.0" {
+test "ranking: SASA terms affect pocket order" {
+    const allocator = std.testing.allocator;
+
+    // Two pockets with identical properties EXCEPT surf_pol_vdw14 and surf_apol_vdw14.
+    // The pocket with large SASA should rank lower (negative coefficients in pocketScore).
+    var backing_a = [_]u32{0} ** 20;
+    var backing_b = [_]u32{0} ** 20;
+
+    var pockets = [_]types.Pocket{
+        makePocketN(&backing_a, 0.5, 1.0, 0, 2.0, 10.0, 0.0), // low SASA → higher score
+        makePocketN(&backing_b, 0.5, 1.0, 0, 2.0, 10.0, 0.0), // will set high SASA → lower score
+    };
+    // Set large SASA on pockets[1] to push its score down.
+    pockets[1].descriptors.?.surf_pol_vdw14 = 100.0;
+    pockets[1].descriptors.?.surf_apol_vdw14 = 100.0;
+    pockets[1].descriptors.?.surf_vdw14 = 200.0;
+
+    try scoreAndRank(allocator, &pockets);
+
+    // Pocket with zero SASA should rank first (higher score).
+    try std.testing.expect(pockets[0].score > pockets[1].score);
+    // Verify identity: the first pocket should have zero SASA.
+    try std.testing.expectEqual(@as(f64, 0.0), pockets[0].descriptors.?.surf_pol_vdw14);
+}
+
+test "pocket score: all-zero inputs produce intercept only" {
+    const norms = NormParams{ .nas_norm = 0.0, .prop_asapol_norm = 0.0, .mean_loc_hyd_dens_norm = 0.0 };
+    const d = types.Descriptors{
+        .volume = 0.0, .mean_alpha_radius = 0.0, .alpha_density = 0.0,
+        .max_alpha_distance = 0.0, .mean_local_hyd_density = 0.0,
+        .hydrophobicity_score = 0.0, .volume_score = 0.0,
+        .polarity_score = 0, .charge_score = 0,
+        .prop_polar_atoms = 0.0, .prop_apolar_alpha = 0.0,
+        .flexibility = 0.0, .surf_pol_vdw22 = 0.0, .surf_apol_vdw22 = 0.0,
+        .surf_vdw22 = 0.0, .surf_pol_vdw14 = 0.0, .surf_apol_vdw14 = 0.0, .surf_vdw14 = 0.0,
+        .aa_composition = [_]u32{0} ** 20,
+    };
+    const got = pocketScore(d, norms);
+    try std.testing.expectApproxEqAbs(@as(f64, -0.03783394), got, 1e-12);
+}
+
+test "edge case: single pocket normalization uses PDB-wide defaults" {
     const allocator = std.testing.allocator;
 
     var backing = [_]u32{0} ** 25;
@@ -399,10 +471,13 @@ test "edge case: single pocket normalization yields 0.0" {
     const norms = try normalizeDescriptors(allocator, &pockets);
     defer allocator.free(norms);
 
-    // With a single pocket min == max for every descriptor → all normalized to 0.0.
+    // fpocket single-pocket case (pocket.c:768-784):
+    // nas_norm = 0.0, prop_asapol_norm = 0.0
+    // mean_loc_hyd_dens_norm = (2.5 - 8.23) / (24.20 - 8.23) = -5.73 / 15.97
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), norms[0].nas_norm, 1e-12);
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), norms[0].prop_asapol_norm, 1e-12);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.0), norms[0].mean_loc_hyd_dens_norm, 1e-12);
+    const expected_hyd = (2.5 - 8.23) / (24.20 - 8.23);
+    try std.testing.expectApproxEqAbs(expected_hyd, norms[0].mean_loc_hyd_dens_norm, 1e-12);
 }
 
 test "edge case: empty pocket list does not crash" {

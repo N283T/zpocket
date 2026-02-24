@@ -149,6 +149,15 @@ fn writeDescriptors(jw: *std.json.Stringify, desc: types.Descriptors) !void {
     try jw.objectField("surf_vdw22");
     try jw.write(desc.surf_vdw22);
 
+    try jw.objectField("surf_pol_vdw14");
+    try jw.write(desc.surf_pol_vdw14);
+
+    try jw.objectField("surf_apol_vdw14");
+    try jw.write(desc.surf_apol_vdw14);
+
+    try jw.objectField("surf_vdw14");
+    try jw.write(desc.surf_vdw14);
+
     try jw.objectField("aa_composition");
     try jw.beginArray();
     for (desc.aa_composition) |count| try jw.write(count);
@@ -246,6 +255,9 @@ test "writePockets: pocket with descriptors emits descriptor fields" {
         .surf_pol_vdw22 = 0.0,
         .surf_apol_vdw22 = 0.0,
         .surf_vdw22 = 0.0,
+        .surf_pol_vdw14 = 0.0,
+        .surf_apol_vdw14 = 0.0,
+        .surf_vdw14 = 0.0,
         .aa_composition = [_]u32{0} ** 20,
     };
     var indices = [_]u32{};
@@ -268,6 +280,13 @@ test "writePockets: pocket with descriptors emits descriptor fields" {
     try std.testing.expect(std.mem.indexOf(u8, result, "\"hydrophobicity_score\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, result, "\"polarity_score\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, result, "\"aa_composition\"") != null);
+    // New SASA descriptor fields must be present.
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_pol_vdw22\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_apol_vdw22\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_vdw22\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_pol_vdw14\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_apol_vdw14\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_vdw14\"") != null);
     // Must NOT contain "null" for descriptors (it has a value).
     // Parse to verify it's valid JSON.
     const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, result, .{});

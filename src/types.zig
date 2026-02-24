@@ -176,6 +176,12 @@ pub const Descriptors = struct {
     surf_apol_vdw22: f64,
     /// Total van der Waals surface area using 2.2 Å probe (polar + apolar).
     surf_vdw22: f64,
+    /// Polar van der Waals surface area using 1.4 Å probe.
+    surf_pol_vdw14: f64,
+    /// Apolar van der Waals surface area using 1.4 Å probe.
+    surf_apol_vdw14: f64,
+    /// Total van der Waals surface area using 1.4 Å probe.
+    surf_vdw14: f64,
     /// Amino acid composition: counts for the 20 standard residues.
     aa_composition: [20]u32,
 };
@@ -184,7 +190,7 @@ pub const Descriptors = struct {
 pub const Pocket = struct {
     /// Indices into the global AlphaSphere slice.
     sphere_indices: []u32,
-    /// Overall druggability score (higher is more druggable).
+    /// Binding-site prediction score (higher = more likely to be a real binding pocket).
     score: f64,
     /// Drug-score combining volume, polarity, and hydrophobicity.
     drug_score: f64,

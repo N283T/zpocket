@@ -11,6 +11,7 @@
 const std = @import("std");
 const types = @import("types.zig");
 const amino_acid = @import("amino_acid.zig");
+const sasa = @import("sasa.zig");
 
 // ===== Internal Helpers =====
 
@@ -347,6 +348,11 @@ pub fn calculate(
     const n_total = @as(f64, @floatFromInt(indices.len));
     const prop_apolar = if (n_total > 0.0) n_apol / n_total else 0.0;
 
+    // SASA with 1.4 Å probe (fpocket M_PROBE_SIZE).
+    const sasa14 = try sasa.calcPocketSasa(allocator, spheres, indices, atoms, 1.4);
+    // SASA with 2.2 Å probe (fpocket M_PROBE_SIZE2).
+    const sasa22 = try sasa.calcPocketSasa(allocator, spheres, indices, atoms, 2.2);
+
     return types.Descriptors{
         .volume = volume,
         .mean_alpha_radius = mean_r,
@@ -360,7 +366,11 @@ pub fn calculate(
         .prop_polar_atoms = contact.prop_polar_atoms,
         .prop_apolar_alpha = prop_apolar,
         .flexibility = contact.flexibility,
-        .surf_pol_vdw22 = 0.0, // deferred: needs full SASA
+        .surf_pol_vdw22 = sasa22.surf_pol,
+        .surf_apol_vdw22 = sasa22.surf_apol,
+        .surf_pol_vdw14 = sasa14.surf_pol,
+        .surf_apol_vdw14 = sasa14.surf_apol,
+        .surf_vdw14 = sasa14.surf_total,
         .aa_composition = aa_comp,
     };
 }

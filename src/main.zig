@@ -174,12 +174,19 @@ fn stderrPrint(comptime fmt: []const u8, args: anytype) void {
 }
 
 /// Parse a f64 from a string, calling fatal() on failure.
+/// Rejects NaN and infinity values with a clear error message.
 fn parseF64(s: []const u8, flag: []const u8) f64 {
-    return std.fmt.parseFloat(f64, s) catch {
+    const val = std.fmt.parseFloat(f64, s) catch {
         var buf: [256]u8 = undefined;
         const msg = std.fmt.bufPrint(&buf, "invalid float value '{s}' for {s}", .{ s, flag }) catch "invalid float value";
         fatal(msg);
     };
+    if (!std.math.isFinite(val)) {
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "non-finite value '{s}' for {s}", .{ s, flag }) catch "non-finite value";
+        fatal(msg);
+    }
+    return val;
 }
 
 /// Parse a u32 from a string, calling fatal() on failure.

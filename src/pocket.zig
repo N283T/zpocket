@@ -97,6 +97,10 @@ fn groupByClusters(
     const n_clusters = if (n_spheres == 0) 0 else max_id + 1;
 
     const pockets = try allocator.alloc(MutablePocket, n_clusters);
+    errdefer {
+        for (pockets) |*p| p.deinit(allocator);
+        allocator.free(pockets);
+    }
     for (pockets) |*p| {
         p.indices = std.ArrayList(u32){};
     }

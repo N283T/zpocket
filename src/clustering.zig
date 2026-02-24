@@ -76,6 +76,9 @@ pub fn singleLinkageClustering(
 ) ![]u32 {
     const n = spheres.len;
 
+    // Guard: indices are u32, so n must fit.
+    if (n > std.math.maxInt(u32)) return error.OutOfMemory;
+
     // Allocate union-find arrays.
     const parent = try allocator.alloc(u32, n);
     errdefer allocator.free(parent);

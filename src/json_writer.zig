@@ -1,0 +1,241 @@
+//! JSON writer for zpocket pocket detection results.
+//!
+//! Serialises an array of `Pocket` values together with the corresponding
+//! `AlphaSphere` slice into a JSON document following this schema:
+//!
+//! ```json
+//! {
+//!   "pockets": [
+//!     {
+//!       "rank": 1,
+//!       "score": 0.85,
+//!       "drug_score": 0.92,
+//!       "center": [12.3, 45.1, 22.7],
+//!       "n_alpha_spheres": 42,
+//!       "n_alpha_apol": 30,
+//!       "n_alpha_pol": 12,
+//!       "descriptors": { ... },
+//!       "alpha_spheres": [ {"center": [...], "radius": r, "is_apolar": bool}, ... ]
+//!     }
+//!   ]
+//! }
+//! ```
+
+const std = @import("std");
+const types = @import("types.zig");
+
+/// Write an array of pockets to the given `std.io.Writer`.
+///
+/// `pockets`  — slice of pockets in rank order (index 0 = rank 1).
+/// `spheres`  — the global alpha-sphere array; pocket.sphere_indices index into it.
+/// `writer`   — output destination; any `*std.io.Writer` is accepted.
+pub fn writePockets(
+    writer: *std.io.Writer,
+    pockets: []const types.Pocket,
+    spheres: []const types.AlphaSphere,
+) !void {
+    var jw: std.json.Stringify = .{ .writer = writer };
+
+    try jw.beginObject();
+    try jw.objectField("pockets");
+    try jw.beginArray();
+
+    for (pockets, 0..) |pocket, i| {
+        try jw.beginObject();
+
+        // rank is 1-based.
+        try jw.objectField("rank");
+        try jw.write(@as(u64, i + 1));
+
+        try jw.objectField("score");
+        try jw.write(pocket.score);
+
+        try jw.objectField("drug_score");
+        try jw.write(pocket.drug_score);
+
+        try jw.objectField("center");
+        try jw.beginArray();
+        for (pocket.center) |c| try jw.write(c);
+        try jw.endArray();
+
+        try jw.objectField("n_alpha_spheres");
+        try jw.write(@as(u64, pocket.sphere_indices.len));
+
+        try jw.objectField("n_alpha_apol");
+        try jw.write(pocket.n_alpha_apol);
+
+        try jw.objectField("n_alpha_pol");
+        try jw.write(pocket.n_alpha_pol);
+
+        // Optional descriptors block.
+        try jw.objectField("descriptors");
+        if (pocket.descriptors) |desc| {
+            try writeDescriptors(&jw, desc);
+        } else {
+            try jw.write(null);
+        }
+
+        // Alpha spheres referenced by this pocket.
+        try jw.objectField("alpha_spheres");
+        try jw.beginArray();
+        for (pocket.sphere_indices) |idx| {
+            const sp = spheres[idx];
+            try jw.beginObject();
+            try jw.objectField("center");
+            try jw.beginArray();
+            for (sp.center) |c| try jw.write(c);
+            try jw.endArray();
+            try jw.objectField("radius");
+            try jw.write(sp.radius);
+            try jw.objectField("is_apolar");
+            try jw.write(sp.is_apolar);
+            try jw.endObject();
+        }
+        try jw.endArray();
+
+        try jw.endObject();
+    }
+
+    try jw.endArray();
+    try jw.endObject();
+}
+
+/// Write a `Descriptors` value as a JSON object.
+fn writeDescriptors(jw: *std.json.Stringify, desc: types.Descriptors) !void {
+    try jw.beginObject();
+
+    try jw.objectField("volume");
+    try jw.write(desc.volume);
+
+    try jw.objectField("mean_alpha_radius");
+    try jw.write(desc.mean_alpha_radius);
+
+    try jw.objectField("alpha_density");
+    try jw.write(desc.alpha_density);
+
+    try jw.objectField("max_alpha_distance");
+    try jw.write(desc.max_alpha_distance);
+
+    try jw.objectField("mean_local_hyd_density");
+    try jw.write(desc.mean_local_hyd_density);
+
+    try jw.objectField("hydrophobicity_score");
+    try jw.write(desc.hydrophobicity_score);
+
+    try jw.objectField("volume_score");
+    try jw.write(desc.volume_score);
+
+    try jw.objectField("polarity_score");
+    try jw.write(desc.polarity_score);
+
+    try jw.objectField("charge_score");
+    try jw.write(desc.charge_score);
+
+    try jw.objectField("prop_polar_atoms");
+    try jw.write(desc.prop_polar_atoms);
+
+    try jw.objectField("prop_apolar_alpha");
+    try jw.write(desc.prop_apolar_alpha);
+
+    try jw.objectField("flexibility");
+    try jw.write(desc.flexibility);
+
+    try jw.objectField("surf_pol_vdw22");
+    try jw.write(desc.surf_pol_vdw22);
+
+    try jw.objectField("aa_composition");
+    try jw.beginArray();
+    for (desc.aa_composition) |count| try jw.write(count);
+    try jw.endArray();
+
+    try jw.endObject();
+}
+
+// ===== Tests =====
+
+/// Build a minimal pocket for testing without needing an allocator.
+fn makePocket(indices: []u32) types.Pocket {
+    return types.Pocket{
+        .sphere_indices = indices,
+        .score = 0.75,
+        .drug_score = 0.88,
+        .center = .{ 1.0, 2.0, 3.0 },
+        .n_alpha_apol = 5,
+        .n_alpha_pol = 3,
+        .descriptors = null,
+    };
+}
+
+test "writePockets: empty pocket list produces minimal JSON" {
+    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    try writePockets(&out.writer, &.{}, &.{});
+
+    const result = out.written();
+    try std.testing.expectEqualStrings("{\"pockets\":[]}", result);
+}
+
+test "writePockets: single pocket with no spheres and no descriptors" {
+    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    // Empty sphere_indices slice — pocket references no spheres in this test.
+    var indices = [_]u32{};
+    const pockets = [_]types.Pocket{makePocket(&indices)};
+
+    try writePockets(&out.writer, &pockets, &.{});
+
+    const result = out.written();
+
+    // Result must be non-empty and start with '{'.
+    try std.testing.expect(result.len > 0);
+    try std.testing.expect(result[0] == '{');
+    // Must contain rank 1.
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"rank\":1") != null);
+    // Must contain the score.
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"score\"") != null);
+}
+
+test "writePockets: output starts with '{'" {
+    const allocator = std.testing.allocator;
+
+    var out: std.io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+
+    // Provide one sphere and a pocket referencing it.
+    const spheres = [_]types.AlphaSphere{.{
+        .center = .{ 0.0, 0.0, 0.0 },
+        .radius = 3.5,
+        .neighbor_atoms = .{ 0, 1, 2, 3 },
+        .is_apolar = true,
+    }};
+    var indices = [_]u32{0};
+    const pockets = [_]types.Pocket{makePocket(&indices)};
+
+    try writePockets(&out.writer, &pockets, &spheres);
+
+    const result = out.written();
+    try std.testing.expect(result.len > 0);
+    try std.testing.expect(result[0] == '{');
+}
+
+test "writePockets: round-trip structure check" {
+    // Write pockets and confirm the output can be parsed back as valid JSON.
+    const allocator = std.testing.allocator;
+
+    var out: std.io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+
+    try writePockets(&out.writer, &.{}, &.{});
+
+    const written = out.written();
+    // Verify that the written bytes form valid JSON by re-parsing them.
+    const reparsed = try std.json.parseFromSlice(std.json.Value, allocator, written, .{});
+    defer reparsed.deinit();
+
+    // The root must be an object containing "pockets".
+    const root = reparsed.value;
+    const obj = root.object;
+    try std.testing.expect(obj.get("pockets") != null);
+}

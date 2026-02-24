@@ -2,14 +2,14 @@
 //!
 //! Points are hashed into cubic cells of a fixed size. Neighbor queries
 //! examine only the 27 adjacent cells (3x3x3 neighborhood), giving O(1)
-//! expected time per query when points are well-distributed. This replaces
-//! O(n^2) brute-force scans in clustering and pocket refinement.
+//! expected time per query when points are well-distributed. Intended to
+//! replace O(n^2) brute-force scans in clustering and pocket refinement.
 
 const std = @import("std");
 
 pub const SpatialGrid = struct {
     /// Grid cell coordinate (signed to support negative point coordinates).
-    pub const CellCoord = struct { x: i32, y: i32, z: i32 };
+    const CellCoord = struct { x: i32, y: i32, z: i32 };
 
     /// Index range [start, start+count) into the flat `indices` array.
     const CellRange = struct { start: u32, count: u32 };
@@ -25,17 +25,25 @@ pub const SpatialGrid = struct {
     /// Borrowed reference to the original point coordinates (not owned).
     points: []const [3]f64,
 
+    pub const Error = error{
+        /// cell_size must be positive and finite.
+        InvalidCellSize,
+        /// All point coordinates must be finite (no NaN/infinity).
+        InvalidCoordinate,
+        /// Point count exceeds u32 index range.
+        TooManyPoints,
+    };
+
     /// Build a spatial grid from a set of 3D points.
     ///
     /// cell_size should match the expected query distance for optimal
     /// performance: each neighbor query then checks at most 27 cells.
     /// Two passes over the points avoid per-cell dynamic arrays.
-    pub fn init(allocator: std.mem.Allocator, points: []const [3]f64, cell_size: f64) !SpatialGrid {
-        std.debug.assert(cell_size > 0.0);
-        std.debug.assert(std.math.isFinite(cell_size));
+    pub fn init(allocator: std.mem.Allocator, points: []const [3]f64, cell_size: f64) (Error || std.mem.Allocator.Error)!SpatialGrid {
+        if (!(cell_size > 0.0) or !std.math.isFinite(cell_size)) return error.InvalidCellSize;
 
         const n = points.len;
-        if (n > std.math.maxInt(u32)) return error.OutOfMemory;
+        if (n > std.math.maxInt(u32)) return error.TooManyPoints;
 
         const inv = 1.0 / cell_size;
 
@@ -43,7 +51,7 @@ pub const SpatialGrid = struct {
         // invalid cell coordinates via @intFromFloat).
         for (points) |p| {
             for (p) |coord| {
-                std.debug.assert(std.math.isFinite(coord));
+                if (!std.math.isFinite(coord)) return error.InvalidCoordinate;
             }
         }
 
@@ -117,10 +125,11 @@ pub const SpatialGrid = struct {
     /// Return an iterator over all points within `distance` of the point
     /// at index `point_idx`. The query point itself is excluded.
     ///
-    /// Precondition: distance <= cell_size. The iterator scans only 27 cells
-    /// (3x3x3 neighborhood), so a larger distance would silently miss results.
-    pub fn neighbors(self: *const SpatialGrid, point_idx: u32, distance: f64) NeighborIterator {
-        std.debug.assert(distance <= self.cell_size);
+    /// Returns InvalidDistance if distance is negative or exceeds cell_size.
+    /// The iterator scans only 27 cells (3x3x3 neighborhood), so a larger
+    /// distance would silently miss results.
+    pub fn neighbors(self: *const SpatialGrid, point_idx: u32, distance: f64) error{InvalidDistance}!NeighborIterator {
+        if (!(distance >= 0.0) or distance > self.cell_size) return error.InvalidDistance;
         const center = self.points[point_idx];
         const cc = cellCoord(center, self.inv_cell_size);
         return .{
@@ -244,7 +253,7 @@ fn collectGridNeighbors(
 ) ![]u32 {
     var result = std.ArrayList(u32){};
     errdefer result.deinit(allocator);
-    var it = grid.neighbors(query_idx, distance);
+    var it = try grid.neighbors(query_idx, distance);
     while (it.next()) |idx| {
         try result.append(allocator, idx);
     }
@@ -313,7 +322,7 @@ test "single point: no neighbors" {
     var grid = try SpatialGrid.init(allocator, &points, 2.0);
     defer grid.deinit();
 
-    var it = grid.neighbors(0, 2.0);
+    var it = try grid.neighbors(0, 2.0);
     try std.testing.expectEqual(@as(?u32, null), it.next());
 }
 
@@ -425,9 +434,190 @@ test "cross-cell boundary: neighbors in adjacent cells found" {
     var grid = try SpatialGrid.init(allocator, &points, 1.0);
     defer grid.deinit();
 
-    // Distance = 0.2, within threshold of 0.5.
+    // Points are 0.2 apart; query distance 0.5 captures them.
     const result = try collectGridNeighbors(allocator, &grid, 0, 0.5);
     defer allocator.free(result);
     try std.testing.expectEqual(@as(usize, 1), result.len);
     try std.testing.expectEqual(@as(u32, 1), result[0]);
+}
+
+// ===== Error Validation Tests =====
+
+test "invalid cell_size: zero" {
+    const allocator = std.testing.allocator;
+    const points = [_][3]f64{.{ 0.0, 0.0, 0.0 }};
+    try std.testing.expectError(error.InvalidCellSize, SpatialGrid.init(allocator, &points, 0.0));
+}
+
+test "invalid cell_size: negative" {
+    const allocator = std.testing.allocator;
+    const points = [_][3]f64{.{ 0.0, 0.0, 0.0 }};
+    try std.testing.expectError(error.InvalidCellSize, SpatialGrid.init(allocator, &points, -1.0));
+}
+
+test "invalid cell_size: NaN" {
+    const allocator = std.testing.allocator;
+    const points = [_][3]f64{.{ 0.0, 0.0, 0.0 }};
+    try std.testing.expectError(error.InvalidCellSize, SpatialGrid.init(allocator, &points, std.math.nan(f64)));
+}
+
+test "invalid cell_size: infinity" {
+    const allocator = std.testing.allocator;
+    const points = [_][3]f64{.{ 0.0, 0.0, 0.0 }};
+    try std.testing.expectError(error.InvalidCellSize, SpatialGrid.init(allocator, &points, std.math.inf(f64)));
+}
+
+test "invalid coordinate: NaN rejected" {
+    const allocator = std.testing.allocator;
+    const points = [_][3]f64{.{ 1.0, std.math.nan(f64), 0.0 }};
+    try std.testing.expectError(error.InvalidCoordinate, SpatialGrid.init(allocator, &points, 1.0));
+}
+
+test "invalid coordinate: infinity rejected" {
+    const allocator = std.testing.allocator;
+    const points = [_][3]f64{.{ std.math.inf(f64), 0.0, 0.0 }};
+    try std.testing.expectError(error.InvalidCoordinate, SpatialGrid.init(allocator, &points, 1.0));
+}
+
+test "invalid distance: exceeds cell_size" {
+    const allocator = std.testing.allocator;
+    const points = [_][3]f64{.{ 0.0, 0.0, 0.0 }};
+    var grid = try SpatialGrid.init(allocator, &points, 2.0);
+    defer grid.deinit();
+    try std.testing.expectError(error.InvalidDistance, grid.neighbors(0, 2.001));
+}
+
+test "invalid distance: negative" {
+    const allocator = std.testing.allocator;
+    const points = [_][3]f64{.{ 0.0, 0.0, 0.0 }};
+    var grid = try SpatialGrid.init(allocator, &points, 2.0);
+    defer grid.deinit();
+    try std.testing.expectError(error.InvalidDistance, grid.neighbors(0, -1.0));
+}
+
+// ===== Additional Coverage Tests =====
+
+test "points on cell boundary: exact integer coords" {
+    const allocator = std.testing.allocator;
+
+    // Points placed exactly at cell boundaries (integer multiples of cell_size).
+    const points = [_][3]f64{
+        .{ 0.0, 0.0, 0.0 },
+        .{ 2.0, 0.0, 0.0 },
+        .{ 0.0, 2.0, 0.0 },
+        .{ 2.0, 2.0, 0.0 },
+    };
+
+    var grid = try SpatialGrid.init(allocator, &points, 2.0);
+    defer grid.deinit();
+
+    for (0..4) |i| {
+        const grid_result = try collectGridNeighbors(allocator, &grid, @intCast(i), 2.0);
+        defer allocator.free(grid_result);
+        const brute_result = try bruteForceNeighbors(allocator, &points, @intCast(i), 2.0);
+        defer allocator.free(brute_result);
+        try std.testing.expectEqualSlices(u32, brute_result, grid_result);
+    }
+}
+
+test "diagonal neighbor at near-maximum distance" {
+    const allocator = std.testing.allocator;
+
+    // Two points at diagonal distance just under cell_size.
+    // sqrt(0.57^2 + 0.57^2 + 0.57^2) = ~0.987 < 1.0
+    const points = [_][3]f64{
+        .{ 0.0, 0.0, 0.0 },
+        .{ 0.57, 0.57, 0.57 },
+    };
+
+    var grid = try SpatialGrid.init(allocator, &points, 1.0);
+    defer grid.deinit();
+
+    const result = try collectGridNeighbors(allocator, &grid, 0, 1.0);
+    defer allocator.free(result);
+    try std.testing.expectEqual(@as(usize, 1), result.len);
+}
+
+test "distance much smaller than cell_size" {
+    const allocator = std.testing.allocator;
+
+    // Large cell_size (10.0), tiny query distance (0.1).
+    const points = [_][3]f64{
+        .{ 0.0, 0.0, 0.0 },
+        .{ 0.05, 0.0, 0.0 }, // within 0.1
+        .{ 0.5, 0.0, 0.0 }, // outside 0.1
+        .{ 5.0, 0.0, 0.0 }, // far away
+    };
+
+    var grid = try SpatialGrid.init(allocator, &points, 10.0);
+    defer grid.deinit();
+
+    const result = try collectGridNeighbors(allocator, &grid, 0, 0.1);
+    defer allocator.free(result);
+    try std.testing.expectEqual(@as(usize, 1), result.len);
+    try std.testing.expectEqual(@as(u32, 1), result[0]);
+}
+
+test "duplicate points" {
+    const allocator = std.testing.allocator;
+
+    const points = [_][3]f64{
+        .{ 1.0, 1.0, 1.0 },
+        .{ 1.0, 1.0, 1.0 },
+        .{ 1.0, 1.0, 1.0 },
+    };
+
+    var grid = try SpatialGrid.init(allocator, &points, 2.0);
+    defer grid.deinit();
+
+    // All duplicates are at distance 0 from each other.
+    const result = try collectGridNeighbors(allocator, &grid, 0, 1.0);
+    defer allocator.free(result);
+    try std.testing.expectEqual(@as(usize, 2), result.len);
+}
+
+test "iterator post-exhaustion returns null" {
+    const allocator = std.testing.allocator;
+
+    const points = [_][3]f64{
+        .{ 0.0, 0.0, 0.0 },
+        .{ 0.5, 0.0, 0.0 },
+    };
+
+    var grid = try SpatialGrid.init(allocator, &points, 2.0);
+    defer grid.deinit();
+
+    var it = try grid.neighbors(0, 1.0);
+    // Consume the one neighbor.
+    try std.testing.expectEqual(@as(?u32, 1), it.next());
+    // Repeated calls after exhaustion should keep returning null.
+    try std.testing.expectEqual(@as(?u32, null), it.next());
+    try std.testing.expectEqual(@as(?u32, null), it.next());
+}
+
+test "grid vs brute-force: boundary-aligned points" {
+    const allocator = std.testing.allocator;
+
+    // Points placed exactly at cell boundaries with cell_size = 1.0.
+    const points = [_][3]f64{
+        .{ 0.0, 0.0, 0.0 },
+        .{ 1.0, 0.0, 0.0 },
+        .{ 0.0, 1.0, 0.0 },
+        .{ 0.0, 0.0, 1.0 },
+        .{ 1.0, 1.0, 0.0 },
+        .{ 1.0, 0.0, 1.0 },
+        .{ 0.0, 1.0, 1.0 },
+        .{ 1.0, 1.0, 1.0 },
+    };
+
+    var grid = try SpatialGrid.init(allocator, &points, 1.0);
+    defer grid.deinit();
+
+    for (0..8) |i| {
+        const grid_result = try collectGridNeighbors(allocator, &grid, @intCast(i), 1.0);
+        defer allocator.free(grid_result);
+        const brute_result = try bruteForceNeighbors(allocator, &points, @intCast(i), 1.0);
+        defer allocator.free(brute_result);
+        try std.testing.expectEqualSlices(u32, brute_result, grid_result);
+    }
 }

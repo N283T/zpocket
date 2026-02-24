@@ -20,6 +20,7 @@ pub const json_writer = @import("json_writer.zig");
 pub const pipeline = @import("pipeline.zig");
 pub const allocators = @import("allocators.zig");
 pub const sasa = @import("sasa.zig");
+pub const cif_tokenizer = @import("cif_tokenizer.zig");
 
 pub fn bufferedPrint() !void {
     var stdout_buffer: [1024]u8 = undefined;
@@ -51,4 +52,5 @@ test {
     _ = pipeline;
     _ = allocators;
     _ = sasa;
+    _ = cif_tokenizer;
 }

@@ -390,12 +390,54 @@ pub fn calculate(
         }
     }
 
+    // Build a broader neighbor set for SASA: all atoms within cutoff of any pocket atom.
+    // Each pocket atom's SASA test points can be occluded by any nearby protein atom,
+    // not just other pocket atoms.
+    const cutoff: f64 = 2.0 * (2.0 + 2.2); // 2 * (max_vdw + probe)
+    const cutoff_sq = cutoff * cutoff;
+    var neighbor_set = std.AutoHashMap(u32, void).init(allocator);
+    defer neighbor_set.deinit();
+
+    // First, add all pocket atoms.
+    for (sasa_atoms) |ai| {
+        try neighbor_set.put(ai, {});
+    }
+
+    // Then, add all protein atoms within cutoff of any pocket atom.
+    for (sasa_atoms) |ai| {
+        const px = positions[ai][0];
+        const py = positions[ai][1];
+        const pz = positions[ai][2];
+        for (0..n_atoms) |j| {
+            if (neighbor_set.contains(@intCast(j))) continue;
+            const dx = px - positions[j][0];
+            const dy = py - positions[j][1];
+            const dz = pz - positions[j][2];
+            if (dx * dx + dy * dy + dz * dz < cutoff_sq) {
+                try neighbor_set.put(@intCast(j), {});
+            }
+        }
+    }
+
+    // Convert neighbor set to slice.
+    const neighbor_atoms = try allocator.alloc(u32, neighbor_set.count());
+    defer allocator.free(neighbor_atoms);
+    {
+        var niter = neighbor_set.keyIterator();
+        var nidx: usize = 0;
+        while (niter.next()) |key_ptr| {
+            neighbor_atoms[nidx] = key_ptr.*;
+            nidx += 1;
+        }
+    }
+
     const sasa_result = try sasa.calcPocketSasa(
         allocator,
         positions,
         atoms.vdw_radius,
         atoms.element,
         sasa_atoms,
+        neighbor_atoms, // broader neighborhood for occlusion
         2.2, // fpocket M_PROBE_SIZE2
         100, // fpocket M_NSPIRAL
         params.apolar_electroneg_threshold,

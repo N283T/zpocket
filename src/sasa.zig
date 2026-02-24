@@ -136,6 +136,7 @@ pub fn calcPocketSasa(
     radii: []const f64,
     elements: []const u8,
     atom_indices: []const u32,
+    neighbor_indices: []const u32,
     probe_radius: f64,
     n_test_points: u32,
     electroneg_threshold: f64,
@@ -147,7 +148,7 @@ pub fn calcPocketSasa(
     var surf_apol: f64 = 0.0;
 
     for (atom_indices) |ai| {
-        const area = atomSasa(ai, positions, radii, test_points, probe_radius, atom_indices);
+        const area = atomSasa(ai, positions, radii, test_points, probe_radius, neighbor_indices);
         const en = periodic_table.electronegativity(elements[ai]);
         if (en >= electroneg_threshold) {
             surf_pol += area;
@@ -198,6 +199,7 @@ test "calcPocketSasa: two atoms, one polar (O) one apolar (C)" {
         &radii,
         &elements,
         &atom_indices,
+        &atom_indices, // neighbors = same set (isolated test)
         2.2,
         100,
         2.8,

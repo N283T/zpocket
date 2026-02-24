@@ -112,7 +112,8 @@ pub const AtomData = struct {
         return self.x.len;
     }
 
-    /// Free all allocated slices.
+    /// Free all allocated slices. The struct is poisoned to `undefined`
+    /// afterwards to catch use-after-free in debug builds.
     pub fn deinit(self: *AtomData) void {
         self.allocator.free(self.x);
         self.allocator.free(self.y);
@@ -125,6 +126,7 @@ pub const AtomData = struct {
         self.allocator.free(self.residue_num);
         self.allocator.free(self.element);
         self.allocator.free(self.is_polar);
+        self.* = undefined;
     }
 };
 

@@ -38,6 +38,8 @@ pub fn extractAlphaSpheres(
     atom_elements: []const u8,
     params: types.PipelineParams,
 ) ![]types.AlphaSphere {
+    std.debug.assert(atom_elements.len == points.len);
+
     var spheres = std.ArrayList(types.AlphaSphere){};
     defer spheres.deinit(allocator);
 

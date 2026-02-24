@@ -132,7 +132,9 @@ pub fn parseAtomData(
             return ParseError.InvalidCoordinate;
         }
         vdw_out[i] = try jsonToF64(vdw_arr.items[i]);
+        if (!std.math.isFinite(vdw_out[i])) return ParseError.InvalidCoordinate;
         bfac_out[i] = try jsonToF64(bfac_arr.items[i]);
+        if (!std.math.isFinite(bfac_out[i])) return ParseError.InvalidCoordinate;
 
         aname_out[i] = types.FixedString4.fromSliceChecked(try jsonToString(aname_arr.items[i])) catch
             return ParseError.StringTooLong;

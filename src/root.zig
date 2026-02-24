@@ -7,6 +7,7 @@ pub const predicates = @import("predicates.zig");
 pub const delaunay = @import("delaunay.zig");
 pub const periodic_table = @import("periodic_table.zig");
 pub const voronoi = @import("voronoi.zig");
+pub const neighbor = @import("neighbor.zig");
 pub const clustering = @import("clustering.zig");
 pub const pocket = @import("pocket.zig");
 pub const amino_acid = @import("amino_acid.zig");
@@ -34,6 +35,7 @@ test {
     _ = delaunay;
     _ = periodic_table;
     _ = voronoi;
+    _ = neighbor;
     _ = clustering;
     _ = pocket;
     _ = amino_acid;

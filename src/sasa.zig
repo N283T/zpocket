@@ -122,6 +122,47 @@ test "generateSpiralPoints: points are reasonably distributed" {
     try std.testing.expect(max_z > 0.9);
 }
 
+/// Compute SASA for the given subset of atoms, classifying into polar/apolar.
+///
+/// `atom_indices` are the atoms surrounding the pocket (heavy atoms only).
+/// Each atom's SASA is computed and classified by electronegativity:
+///   - polar:  electroneg >= electroneg_threshold (default 2.8)
+///   - apolar: electroneg < electroneg_threshold
+///
+/// This matches fpocket's set_ASA() second pass (VDW + probe_radius).
+pub fn calcPocketSasa(
+    allocator: std.mem.Allocator,
+    positions: []const [3]f64,
+    radii: []const f64,
+    elements: []const u8,
+    atom_indices: []const u32,
+    probe_radius: f64,
+    n_test_points: u32,
+    electroneg_threshold: f64,
+) !SasaResult {
+    const test_points = try generateSpiralPoints(allocator, n_test_points);
+    defer allocator.free(test_points);
+
+    var surf_pol: f64 = 0.0;
+    var surf_apol: f64 = 0.0;
+
+    for (atom_indices) |ai| {
+        const area = atomSasa(ai, positions, radii, test_points, probe_radius, atom_indices);
+        const en = periodic_table.electronegativity(elements[ai]);
+        if (en >= electroneg_threshold) {
+            surf_pol += area;
+        } else {
+            surf_apol += area;
+        }
+    }
+
+    return SasaResult{
+        .surf_pol = surf_pol,
+        .surf_apol = surf_apol,
+        .surf_total = surf_pol + surf_apol,
+    };
+}
+
 test "single isolated atom: SASA equals full sphere surface area" {
     const allocator = std.testing.allocator;
 
@@ -137,4 +178,36 @@ test "single isolated atom: SASA equals full sphere surface area" {
     const expected = 4.0 * std.math.pi * 3.7 * 3.7;
     // With only 100 test points, tolerance is loose.
     try std.testing.expectApproxEqAbs(expected, area, 1.0);
+}
+
+test "calcPocketSasa: two atoms, one polar (O) one apolar (C)" {
+    const allocator = std.testing.allocator;
+
+    // Two well-separated atoms -> no mutual occlusion -> full SASA for each.
+    const positions = [_][3]f64{
+        .{ 0.0, 0.0, 0.0 }, // atom 0: C (apolar)
+        .{ 50.0, 0.0, 0.0 }, // atom 1: O (polar)
+    };
+    const radii = [_]f64{ 1.7, 1.52 };
+    const elements = [_]u8{ 6, 8 }; // C=6, O=8
+    const atom_indices = [_]u32{ 0, 1 };
+
+    const result = try calcPocketSasa(
+        allocator,
+        &positions,
+        &radii,
+        &elements,
+        &atom_indices,
+        2.2,
+        100,
+        2.8,
+    );
+
+    // Each atom is isolated -> full sphere SASA.
+    // C: 4 * pi * (1.7+2.2)^2 ~ 190.85
+    // O: 4 * pi * (1.52+2.2)^2 ~ 174.37
+    try std.testing.expect(result.surf_apol > 180.0); // C contribution
+    try std.testing.expect(result.surf_pol > 165.0); // O contribution
+    try std.testing.expect(result.surf_total > result.surf_pol);
+    try std.testing.expect(result.surf_total > result.surf_apol);
 }

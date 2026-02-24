@@ -67,7 +67,7 @@ The script uses [gemmi](https://gemmi.readthedocs.io/) to parse structure files,
 -v, --version           Show version
 ```
 
-### 3. Benchmarks
+### Benchmarks
 
 ```bash
 zig build bench -- test_data/fixtures/1ATP.json 5

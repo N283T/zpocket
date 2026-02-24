@@ -101,7 +101,7 @@ pub fn main() !void {
     };
     defer gpa.free(file_bytes);
 
-    // Parse atom data (auto-detect format from extension).
+    // Parse atom data: use PDB reader for .pdb/.PDB, otherwise assume JSON.
     const is_pdb = std.mem.endsWith(u8, in_path, ".pdb") or std.mem.endsWith(u8, in_path, ".PDB");
     var atoms = if (is_pdb)
         zpocket.pdb_reader.parsePdbAtomData(gpa, file_bytes) catch |err| {

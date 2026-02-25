@@ -73,7 +73,9 @@ pub fn runBatch(allocator: std.mem.Allocator, raw_args: []const []const u8) !voi
         } else if (cli.eql(arg, "--threads")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --threads");
-            params.n_threads = cli.parseU32(raw_args[i], "--threads");
+            const v = cli.parseU32(raw_args[i], "--threads");
+            if (v == 0) cli.fatal("--threads must be >= 1");
+            params.n_threads = v;
         } else if (cli.eql(arg, "-m") or cli.eql(arg, "--min-radius")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for -m/--min-radius");

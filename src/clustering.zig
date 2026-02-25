@@ -278,3 +278,63 @@ test "single sphere: 1 cluster" {
     try std.testing.expectEqual(@as(usize, 1), ids.len);
     try std.testing.expectEqual(@as(u32, 0), ids[0]);
 }
+
+test "SIMD path: 6 spheres, 2 clusters (exercises 4-wide batch)" {
+    // 6 spheres ensures the SIMD inner loop (j + 4 <= n) is entered for i=0.
+    // Cluster A: spheres 0-3 spaced 1.0 apart along x-axis (within 1.5 threshold).
+    // Cluster B: spheres 4-5 at x=100, spaced 1.0 apart.
+    const allocator = std.testing.allocator;
+
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 1.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 2.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 3.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 100.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 101.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+    };
+
+    const ids = try singleLinkageClustering(allocator, &spheres, 1.5);
+    defer allocator.free(ids);
+
+    try std.testing.expectEqual(@as(usize, 6), ids.len);
+
+    // Cluster A: spheres 0-3 all in same cluster.
+    try std.testing.expectEqual(ids[0], ids[1]);
+    try std.testing.expectEqual(ids[0], ids[2]);
+    try std.testing.expectEqual(ids[0], ids[3]);
+
+    // Cluster B: spheres 4-5 in same cluster.
+    try std.testing.expectEqual(ids[4], ids[5]);
+
+    // Clusters A and B are different.
+    try std.testing.expect(ids[0] != ids[4]);
+}
+
+test "SIMD path: 8 spheres, all one cluster via transitivity" {
+    // 8 spheres in a chain along x-axis, each 2.0 apart.
+    // Threshold 2.5 links each adjacent pair; transitivity merges all.
+    // Exercises both SIMD batches and scalar tail in the inner loop.
+    const allocator = std.testing.allocator;
+
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 2.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 4.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 6.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 8.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 10.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 12.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+        .{ .center = .{ 14.0, 0.0, 0.0 }, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false },
+    };
+
+    const ids = try singleLinkageClustering(allocator, &spheres, 2.5);
+    defer allocator.free(ids);
+
+    try std.testing.expectEqual(@as(usize, 8), ids.len);
+
+    // All 8 spheres should be in the same cluster.
+    for (1..8) |i| {
+        try std.testing.expectEqual(ids[0], ids[i]);
+    }
+}

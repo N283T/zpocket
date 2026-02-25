@@ -1,7 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-/// A generic thread pool for parallel work distribution with atomic work-stealing.
+/// A generic thread pool for parallel work distribution with atomic chunk claiming.
 /// Designed for batch processing where all tasks are known upfront.
 ///
 /// Workers atomically claim chunk indices via `fetchAdd`, so chunks are
@@ -62,9 +62,15 @@ pub fn ThreadPool(comptime Context: type, comptime Result: type) type {
         }
 
         /// Start all worker threads and wait for completion.
+        /// If a spawn fails partway, already-spawned threads are joined before
+        /// returning the error (prevents use-after-free on pool fields).
         pub fn run(self: *Self) !void {
+            var spawned: usize = 0;
+            errdefer for (self.threads[0..spawned]) |thread| thread.join();
+
             for (self.threads) |*thread| {
                 thread.* = try std.Thread.spawn(.{}, workerLoop, .{self});
+                spawned += 1;
             }
             for (self.threads) |thread| {
                 thread.join();

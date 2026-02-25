@@ -1,8 +1,8 @@
 //! MD trajectory pocket detection mode for zpocket.
 //!
 //! Processes MD trajectory frames (XTC/DCD) or a list of per-frame PDB files
-//! and outputs results as JSON Lines (one object per frame). A CSV summary of
-//! descriptor values can optionally be written in parallel.
+//! and outputs results as JSON Lines (one object per frame). With --threads,
+//! frames are processed in parallel and results are written in frame order.
 //!
 //! Usage:
 //!   zpocket md [options] -t traj.xtc topology.pdb
@@ -353,10 +353,12 @@ fn formatMdError(
     var out: std.io.Writer.Allocating = .init(result_allocator);
     zpocket.json_writer.writeMdError(&out.writer, frame_idx, file_path, error_name) catch {
         out.deinit();
+        std.debug.print("OOM: cannot format error for frame {d} ({s})\n", .{ frame_idx, file_path });
         return "";
     };
     return out.toOwnedSlice() catch {
         out.deinit();
+        std.debug.print("OOM: cannot format error for frame {d} ({s})\n", .{ frame_idx, file_path });
         return "";
     };
 }
@@ -467,38 +469,20 @@ fn formatTrajError(
     // For trajectory errors we use a minimal JSON line with frame info.
     var out: std.io.Writer.Allocating = .init(result_allocator);
     var jw: std.json.Stringify = .{ .writer = &out.writer };
-    jw.beginObject() catch {
-        out.deinit();
-        return "";
-    };
-    jw.objectField("frame") catch {
-        out.deinit();
-        return "";
-    };
-    jw.write(@as(u64, info.frame_idx)) catch {
-        out.deinit();
-        return "";
-    };
-    jw.objectField("error") catch {
-        out.deinit();
-        return "";
-    };
-    jw.write(error_name) catch {
-        out.deinit();
-        return "";
-    };
-    jw.endObject() catch {
-        out.deinit();
-        return "";
-    };
-    out.writer.writeByte('\n') catch {
-        out.deinit();
-        return "";
-    };
-    return out.toOwnedSlice() catch {
-        out.deinit();
-        return "";
-    };
+    jw.beginObject() catch return formatTrajErrorOom(&out, info);
+    jw.objectField("frame") catch return formatTrajErrorOom(&out, info);
+    jw.write(@as(u64, info.frame_idx)) catch return formatTrajErrorOom(&out, info);
+    jw.objectField("error") catch return formatTrajErrorOom(&out, info);
+    jw.write(error_name) catch return formatTrajErrorOom(&out, info);
+    jw.endObject() catch return formatTrajErrorOom(&out, info);
+    out.writer.writeByte('\n') catch return formatTrajErrorOom(&out, info);
+    return out.toOwnedSlice() catch return formatTrajErrorOom(&out, info);
+}
+
+fn formatTrajErrorOom(out: *std.io.Writer.Allocating, info: FrameInfo) []const u8 {
+    out.deinit();
+    std.debug.print("OOM: cannot format error for trajectory frame {d}\n", .{info.frame_idx});
+    return "";
 }
 
 /// Worker function for parallel trajectory mode.
@@ -881,12 +865,20 @@ fn runTrajectoryModeParallel(
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
                 const frame = frames[idx];
-                var csv_atoms = cloneAtomData(arena.allocator(), atoms) catch continue;
+                var csv_atoms = cloneAtomData(arena.allocator(), atoms) catch |err| {
+                    cli.stderrPrint("[frame {d}] CSV skipped: clone failed ({s})\n", .{ result.frame_idx, @errorName(err) });
+                    continue;
+                };
                 defer csv_atoms.deinit();
                 updateCoordinates(csv_atoms.x, csv_atoms.y, csv_atoms.z, frame.coords, scale);
-                var csv_result = zpocket.pipeline.detectPockets(arena.allocator(), csv_atoms, params.pipeline_params) catch continue;
+                var csv_result = zpocket.pipeline.detectPockets(arena.allocator(), csv_atoms, params.pipeline_params) catch |err| {
+                    cli.stderrPrint("[frame {d}] CSV skipped: pipeline failed ({s})\n", .{ result.frame_idx, @errorName(err) });
+                    continue;
+                };
                 defer csv_result.deinit();
-                csv_writer.writeFrameRows(csv_w_ptr.?, result.frame_idx, csv_result.pockets) catch {};
+                csv_writer.writeFrameRows(csv_w_ptr.?, result.frame_idx, csv_result.pockets) catch |err| {
+                    cli.stderrPrint("[frame {d}] CSV write failed ({s})\n", .{ result.frame_idx, @errorName(err) });
+                };
             }
         } else {
             cli.stderrPrint("[frame {d}] error\n", .{result.frame_idx});
@@ -1126,17 +1118,34 @@ fn runListModeParallel(
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
                 const item = items[idx];
-                const file_bytes = std.fs.cwd().readFileAlloc(arena.allocator(), item.path, 256 * 1024 * 1024) catch continue;
+                const file_bytes = std.fs.cwd().readFileAlloc(arena.allocator(), item.path, 256 * 1024 * 1024) catch |err| {
+                    cli.stderrPrint("[frame {d}] CSV skipped: read failed ({s})\n", .{ result.frame_idx, @errorName(err) });
+                    continue;
+                };
                 const format = cli.detectFormat(item.path);
                 var csv_atoms = switch (format) {
-                    .pdb => zpocket.pdb_reader.parsePdbAtomData(arena.allocator(), file_bytes) catch continue,
-                    .mmcif => zpocket.mmcif_reader.parseMmcifAtomData(arena.allocator(), file_bytes) catch continue,
-                    .json => zpocket.json_reader.parseAtomData(arena.allocator(), file_bytes) catch continue,
+                    .pdb => zpocket.pdb_reader.parsePdbAtomData(arena.allocator(), file_bytes) catch |err| {
+                        cli.stderrPrint("[frame {d}] CSV skipped: parse failed ({s})\n", .{ result.frame_idx, @errorName(err) });
+                        continue;
+                    },
+                    .mmcif => zpocket.mmcif_reader.parseMmcifAtomData(arena.allocator(), file_bytes) catch |err| {
+                        cli.stderrPrint("[frame {d}] CSV skipped: parse failed ({s})\n", .{ result.frame_idx, @errorName(err) });
+                        continue;
+                    },
+                    .json => zpocket.json_reader.parseAtomData(arena.allocator(), file_bytes) catch |err| {
+                        cli.stderrPrint("[frame {d}] CSV skipped: parse failed ({s})\n", .{ result.frame_idx, @errorName(err) });
+                        continue;
+                    },
                 };
                 defer csv_atoms.deinit();
-                var csv_result = zpocket.pipeline.detectPockets(arena.allocator(), csv_atoms, params.pipeline_params) catch continue;
+                var csv_result = zpocket.pipeline.detectPockets(arena.allocator(), csv_atoms, params.pipeline_params) catch |err| {
+                    cli.stderrPrint("[frame {d}] CSV skipped: pipeline failed ({s})\n", .{ result.frame_idx, @errorName(err) });
+                    continue;
+                };
                 defer csv_result.deinit();
-                csv_writer.writeFrameRows(cw, result.frame_idx, csv_result.pockets) catch {};
+                csv_writer.writeFrameRows(cw, result.frame_idx, csv_result.pockets) catch |err| {
+                    cli.stderrPrint("[frame {d}] CSV write failed ({s})\n", .{ result.frame_idx, @errorName(err) });
+                };
             }
         } else {
             cli.stderrPrint("[frame {d}] {s} error\n", .{ result.frame_idx, items[idx].path });

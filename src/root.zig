@@ -15,6 +15,7 @@ pub const amino_acid = @import("amino_acid.zig");
 pub const descriptors = @import("descriptors.zig");
 pub const scoring = @import("scoring.zig");
 pub const sasa = @import("sasa.zig");
+pub const convex_hull = @import("convex_hull.zig");
 pub const json_reader = @import("json_reader.zig");
 pub const pdb_reader = @import("pdb_reader.zig");
 pub const mmcif_reader = @import("mmcif_reader.zig");
@@ -48,6 +49,7 @@ test {
     _ = descriptors;
     _ = scoring;
     _ = sasa;
+    _ = convex_hull;
     _ = json_reader;
     _ = pdb_reader;
     _ = mmcif_reader;

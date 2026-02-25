@@ -89,6 +89,10 @@ pub fn writePockets(
             try jw.write(sp.radius);
             try jw.objectField("is_apolar");
             try jw.write(sp.is_apolar);
+            try jw.objectField("neighbors");
+            try jw.beginArray();
+            for (sp.neighbor_atoms) |n| try jw.write(@as(u64, n));
+            try jw.endArray();
             try jw.endObject();
         }
         try jw.endArray();
@@ -106,6 +110,9 @@ fn writeDescriptors(jw: *std.json.Stringify, desc: types.Descriptors) !void {
 
     try jw.objectField("volume");
     try jw.write(desc.volume);
+
+    try jw.objectField("convex_hull_volume");
+    try jw.write(desc.convex_hull_volume);
 
     try jw.objectField("mean_alpha_radius");
     try jw.write(desc.mean_alpha_radius);

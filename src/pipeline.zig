@@ -142,7 +142,6 @@ pub fn detectPockets(
         allocator,
         spheres,
         cluster_ids,
-        params,
     );
     // If any later step returns an error, clean up the pockets we just built.
     errdefer pocket_result.deinit();
@@ -161,9 +160,20 @@ pub fn detectPockets(
     }
 
     // ------------------------------------------------------------------ //
-    // Step 6.5: Drop low-quality pockets (fpocket's dropSmallNpolarPockets).
+    // Step 6.5: Score pockets (normalize + compute scores).
+    //
+    // fpocket normalizes and scores on the FULL pocket set before filtering
+    // (set_pockets_descriptors → set_normalized_descriptors → score_pocket,
+    //  then dropSmallNpolarPockets).  Normalization uses min-max across all
+    // pockets, so the set must be complete here.
+    // ------------------------------------------------------------------ //
+    try scoring.scorePockets(allocator, pocket_result.pockets);
+
+    // ------------------------------------------------------------------ //
+    // Step 6.6: Drop low-quality pockets (fpocket's dropSmallNpolarPockets).
     //
     // Must run after descriptors since it uses alpha_density.
+    // Scores are already computed; dropped pockets simply disappear.
     // ------------------------------------------------------------------ //
     const live_count = pocket.dropLowQualityPockets(
         allocator,
@@ -182,9 +192,11 @@ pub fn detectPockets(
     }
 
     // ------------------------------------------------------------------ //
-    // Step 7: Score and rank pockets.
+    // Step 7: Rank pockets (sort by score descending).
+    //
+    // fpocket sorts after dropSmallNpolarPockets (sort_pockets in fpocket.c:206).
     // ------------------------------------------------------------------ //
-    try scoring.scoreAndRank(allocator, pocket_result.pockets);
+    scoring.rankPockets(pocket_result.pockets);
 
     // ------------------------------------------------------------------ //
     // Transfer ownership from pocket_result to PipelineResult.

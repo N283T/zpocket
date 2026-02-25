@@ -190,18 +190,20 @@ pub fn dropLowQualityPockets(
     return count;
 }
 
-/// Assign alpha spheres to pockets and filter.
+/// Assign alpha spheres to pockets (all clusters, no size filter).
 ///
 /// Steps:
 ///   1. Group spheres by cluster ID.
-///   2. Filter out clusters with fewer than params.min_spheres_per_pocket spheres.
+///   2. Build pockets from all clusters (including small ones).
+///
+/// Size filtering happens later in dropLowQualityPockets, after
+/// descriptor calculation and normalization on the full set.
 ///
 /// Returns an owned PocketResult. Caller must call deinit().
 pub fn assignPockets(
     allocator: std.mem.Allocator,
     spheres: []const types.AlphaSphere,
     cluster_ids: []const u32,
-    params: types.PipelineParams,
 ) !PocketResult {
     // Step 1: group by cluster.
     const mut_pockets = try groupByClusters(allocator, spheres.len, cluster_ids);
@@ -210,7 +212,10 @@ pub fn assignPockets(
         allocator.free(mut_pockets);
     }
 
-    // Step 2: build typed pockets, skipping clusters below minimum size.
+    // Step 2: build typed pockets from all clusters (no size filter here).
+    // fpocket keeps ALL clusters at this stage; the min-sphere filter is
+    // applied later in dropLowQualityPockets, AFTER descriptor calculation
+    // and min-max normalization (which needs the full pocket set).
     var pockets = std.ArrayList(types.Pocket){};
     errdefer {
         for (pockets.items) |p| allocator.free(p.sphere_indices);
@@ -218,9 +223,6 @@ pub fn assignPockets(
     }
 
     for (mut_pockets) |*mp| {
-        const count = mp.indices.items.len;
-        if (count < params.min_spheres_per_pocket) continue;
-
         const owned_indices = try allocator.dupe(u32, mp.indices.items);
         errdefer allocator.free(owned_indices);
 
@@ -275,7 +277,6 @@ fn makeSpheres(
 
 test "basic pocket creation: 2 clusters, each with >15 spheres" {
     const allocator = std.testing.allocator;
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 15 };
 
     // 20 spheres in cluster 0 at (0,0,0), 20 spheres in cluster 1 at (100,0,0).
     const s0 = try makeSpheres(allocator, 20, 0, 0, 0, true);
@@ -293,7 +294,7 @@ test "basic pocket creation: 2 clusters, each with >15 spheres" {
     for (0..20) |_| try cluster_ids.append(allocator, 0);
     for (0..20) |_| try cluster_ids.append(allocator, 1);
 
-    var result = try assignPockets(allocator, all_spheres.items, cluster_ids.items, params);
+    var result = try assignPockets(allocator, all_spheres.items, cluster_ids.items);
     defer result.deinit();
 
     try std.testing.expectEqual(@as(usize, 2), result.pockets.len);
@@ -301,12 +302,12 @@ test "basic pocket creation: 2 clusters, each with >15 spheres" {
     try std.testing.expectEqual(@as(usize, 20), result.pockets[1].sphere_indices.len);
 }
 
-test "min spheres filter: small cluster filtered, large cluster kept" {
+test "small clusters kept: no filtering in assignPockets" {
     const allocator = std.testing.allocator;
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 15 };
 
-    // Cluster 0: 5 spheres at origin (below threshold).
-    // Cluster 1: 20 spheres far away (above threshold).
+    // Cluster 0: 5 spheres at origin.
+    // Cluster 1: 20 spheres far away.
+    // Both clusters should be kept (filtering happens in dropLowQualityPockets).
     var spheres = std.ArrayList(types.AlphaSphere){};
     defer spheres.deinit(allocator);
     for (0..5) |_| try spheres.append(allocator, makeSphere(0, 0, 0, true));
@@ -317,17 +318,14 @@ test "min spheres filter: small cluster filtered, large cluster kept" {
     for (0..5) |_| try cluster_ids.append(allocator, 0);
     for (0..20) |_| try cluster_ids.append(allocator, 1);
 
-    var result = try assignPockets(allocator, spheres.items, cluster_ids.items, params);
+    var result = try assignPockets(allocator, spheres.items, cluster_ids.items);
     defer result.deinit();
 
-    try std.testing.expectEqual(@as(usize, 1), result.pockets.len);
-    try std.testing.expectEqual(@as(usize, 20), result.pockets[0].sphere_indices.len);
+    try std.testing.expectEqual(@as(usize, 2), result.pockets.len);
 }
 
 test "center calculation: barycenter is average of sphere centers" {
     const allocator = std.testing.allocator;
-    // Use a very low min_spheres so no filtering occurs.
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 1 };
 
     // 3 spheres at known positions.
     const spheres = [_]types.AlphaSphere{
@@ -337,7 +335,7 @@ test "center calculation: barycenter is average of sphere centers" {
     };
     const cluster_ids = [_]u32{ 0, 0, 0 };
 
-    var result = try assignPockets(allocator, &spheres, &cluster_ids, params);
+    var result = try assignPockets(allocator, &spheres, &cluster_ids);
     defer result.deinit();
 
     try std.testing.expectEqual(@as(usize, 1), result.pockets.len);
@@ -350,7 +348,6 @@ test "center calculation: barycenter is average of sphere centers" {
 
 test "apolar/polar count: correct counts for mixed spheres" {
     const allocator = std.testing.allocator;
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 1 };
 
     // 12 apolar, 8 polar in the same cluster.
     var spheres = std.ArrayList(types.AlphaSphere){};
@@ -362,7 +359,7 @@ test "apolar/polar count: correct counts for mixed spheres" {
     defer cluster_ids.deinit(allocator);
     for (0..20) |_| try cluster_ids.append(allocator, 0);
 
-    var result = try assignPockets(allocator, spheres.items, cluster_ids.items, params);
+    var result = try assignPockets(allocator, spheres.items, cluster_ids.items);
     defer result.deinit();
 
     try std.testing.expectEqual(@as(usize, 1), result.pockets.len);
@@ -373,19 +370,17 @@ test "apolar/polar count: correct counts for mixed spheres" {
 
 test "empty input: 0 spheres → 0 pockets" {
     const allocator = std.testing.allocator;
-    const params = types.PipelineParams{};
 
-    var result = try assignPockets(allocator, &.{}, &.{}, params);
+    var result = try assignPockets(allocator, &.{}, &.{});
     defer result.deinit();
 
     try std.testing.expectEqual(@as(usize, 0), result.pockets.len);
 }
 
-test "all filtered: all clusters below min_spheres → 0 pockets" {
+test "small clusters kept for normalization" {
     const allocator = std.testing.allocator;
-    const params = types.PipelineParams{ .min_spheres_per_pocket = 15 };
 
-    // 3 clusters of 5 spheres each — all below threshold of 15.
+    // 3 clusters of 5 spheres each — all small but kept by assignPockets.
     var spheres = std.ArrayList(types.AlphaSphere){};
     defer spheres.deinit(allocator);
     for (0..5) |_| try spheres.append(allocator, makeSphere(0, 0, 0, true));
@@ -398,10 +393,11 @@ test "all filtered: all clusters below min_spheres → 0 pockets" {
     for (0..5) |_| try cluster_ids.append(allocator, 1);
     for (0..5) |_| try cluster_ids.append(allocator, 2);
 
-    var result = try assignPockets(allocator, spheres.items, cluster_ids.items, params);
+    var result = try assignPockets(allocator, spheres.items, cluster_ids.items);
     defer result.deinit();
 
-    try std.testing.expectEqual(@as(usize, 0), result.pockets.len);
+    // All 3 clusters kept (filtering is in dropLowQualityPockets, not here).
+    try std.testing.expectEqual(@as(usize, 3), result.pockets.len);
 }
 
 test "dropLowQualityPockets: low alpha_density pocket is dropped (fpocket C-precedence)" {

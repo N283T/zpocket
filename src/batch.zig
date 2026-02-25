@@ -92,8 +92,10 @@ pub fn runBatch(allocator: std.mem.Allocator, raw_args: []const []const u8) !voi
     }
 
     // Validate pipeline parameters early.
-    params.pipeline_params.validate() catch {
-        cli.fatal("invalid parameters (check min-radius <= max-radius, positive counts)");
+    params.pipeline_params.validate() catch |err| {
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "invalid parameters: {s} (check min-radius <= max-radius, positive counts)", .{@errorName(err)}) catch "invalid parameters";
+        cli.fatal(msg);
     };
 
     // Build file list from the various input sources.
@@ -139,8 +141,8 @@ fn processBatch(
     // Open output writer.
     const out_file: ?std.fs.File = if (params.output_path) |path|
         std.fs.cwd().createFile(path, .{}) catch |err| {
-            cli.stderrPrint("error: cannot create '{s}': {s}\n", .{ path, @errorName(err) });
-            std.process.exit(1);
+            cli.stderrPrint("error: cannot create output '{s}': {s}\n", .{ path, @errorName(err) });
+            return err;
         }
     else
         null;
@@ -243,7 +245,7 @@ fn expandFileList(
 ) !void {
     const content = std.fs.cwd().readFileAlloc(allocator, list_path, 16 * 1024 * 1024) catch |err| {
         cli.stderrPrint("error: cannot read list file '{s}': {s}\n", .{ list_path, @errorName(err) });
-        std.process.exit(1);
+        return err;
     };
     defer allocator.free(content);
 
@@ -254,6 +256,7 @@ fn expandFileList(
         if (line[0] == '#') continue;
 
         const owned = try allocator.dupe(u8, line);
+        errdefer allocator.free(owned);
         try owned_strings.append(allocator, owned);
         try file_paths.append(allocator, owned);
     }
@@ -268,7 +271,7 @@ fn expandDirectory(
 ) !void {
     var dir = std.fs.cwd().openDir(dir_path, .{ .iterate = true }) catch |err| {
         cli.stderrPrint("error: cannot open directory '{s}': {s}\n", .{ dir_path, @errorName(err) });
-        std.process.exit(1);
+        return err;
     };
     defer dir.close();
 
@@ -286,6 +289,7 @@ fn expandDirectory(
 
         // Build full path: dir_path + "/" + filename
         const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ clean_dir, entry.name });
+        errdefer allocator.free(full_path);
         try owned_strings.append(allocator, full_path);
         try file_paths.append(allocator, full_path);
     }
@@ -301,12 +305,9 @@ fn expandDirectory(
 }
 
 /// Check if a filename has a known structural biology extension.
+/// Derived from cli.detectFormat to keep the extension lists in sync.
 fn hasKnownExtension(name: []const u8) bool {
-    const exts = [_][]const u8{ ".pdb", ".PDB", ".ent", ".cif", ".CIF", ".mmcif", ".mmCIF" };
-    for (exts) |ext| {
-        if (std.mem.endsWith(u8, name, ext)) return true;
-    }
-    return false;
+    return cli.detectFormat(name) != .json;
 }
 
 fn printBatchUsage() !void {
@@ -348,6 +349,59 @@ test "expandFileList: parses lines, skips comments and blanks" {
     try std.testing.expectEqualStrings("file3.ent", file_paths.items[2]);
 }
 
+test "expandFileList: all-comments file produces zero entries" {
+    const allocator = std.testing.allocator;
+
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+
+    const content = "# only comments\n# nothing here\n\n   \n";
+    try tmp_dir.dir.writeFile(.{ .sub_path = "empty.txt", .data = content });
+
+    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    defer file_paths.deinit(allocator);
+    var owned = std.ArrayListUnmanaged([]const u8){};
+    defer {
+        for (owned.items) |s| allocator.free(s);
+        owned.deinit(allocator);
+    }
+
+    const list_path = try tmp_dir.dir.realpathAlloc(allocator, "empty.txt");
+    defer allocator.free(list_path);
+
+    try expandFileList(allocator, list_path, &file_paths, &owned);
+
+    try std.testing.expectEqual(@as(usize, 0), file_paths.items.len);
+}
+
+test "expandFileList: handles CRLF line endings" {
+    const allocator = std.testing.allocator;
+
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+
+    const content = "file1.pdb\r\nfile2.cif\r\n";
+    try tmp_dir.dir.writeFile(.{ .sub_path = "crlf.txt", .data = content });
+
+    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    defer file_paths.deinit(allocator);
+    var owned = std.ArrayListUnmanaged([]const u8){};
+    defer {
+        for (owned.items) |s| allocator.free(s);
+        owned.deinit(allocator);
+    }
+
+    const list_path = try tmp_dir.dir.realpathAlloc(allocator, "crlf.txt");
+    defer allocator.free(list_path);
+
+    try expandFileList(allocator, list_path, &file_paths, &owned);
+
+    try std.testing.expectEqual(@as(usize, 2), file_paths.items.len);
+    // Verify no trailing \r.
+    try std.testing.expectEqualStrings("file1.pdb", file_paths.items[0]);
+    try std.testing.expectEqualStrings("file2.cif", file_paths.items[1]);
+}
+
 test "hasKnownExtension: recognizes structural formats" {
     try std.testing.expect(hasKnownExtension("protein.pdb"));
     try std.testing.expect(hasKnownExtension("protein.PDB"));
@@ -386,11 +440,37 @@ test "expandDirectory: finds files with known extensions" {
 
     try expandDirectory(allocator, dir_path, &file_paths, &owned);
 
-    // Should find a.pdb, b.cif, d.ent but not c.txt.
+    // Should find a.pdb, b.cif, d.ent but not c.txt — in sorted order.
     try std.testing.expectEqual(@as(usize, 3), file_paths.items.len);
 
-    // Verify all found files have known extensions (order is sorted).
     for (file_paths.items) |p| {
         try std.testing.expect(hasKnownExtension(p));
     }
+
+    // Verify sorted order (a.pdb < b.cif < d.ent).
+    try std.testing.expect(std.mem.endsWith(u8, file_paths.items[0], "/a.pdb"));
+    try std.testing.expect(std.mem.endsWith(u8, file_paths.items[1], "/b.cif"));
+    try std.testing.expect(std.mem.endsWith(u8, file_paths.items[2], "/d.ent"));
+}
+
+test "expandDirectory: empty directory produces zero entries" {
+    const allocator = std.testing.allocator;
+
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+
+    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    defer file_paths.deinit(allocator);
+    var owned = std.ArrayListUnmanaged([]const u8){};
+    defer {
+        for (owned.items) |s| allocator.free(s);
+        owned.deinit(allocator);
+    }
+
+    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(dir_path);
+
+    try expandDirectory(allocator, dir_path, &file_paths, &owned);
+
+    try std.testing.expectEqual(@as(usize, 0), file_paths.items.len);
 }

@@ -15,7 +15,7 @@
 //!       "n_alpha_apol": 30,
 //!       "n_alpha_pol": 12,
 //!       "descriptors": { ... },
-//!       "alpha_spheres": [ {"center": [...], "radius": r, "is_apolar": bool}, ... ]
+//!       "alpha_spheres": [ {"center": [...], "radius": r, "is_apolar": bool, "neighbors": [...]}, ... ]
 //!     }
 //!   ]
 //! }
@@ -448,6 +448,30 @@ test "writeBatchLine: empty pockets" {
     const obj = reparsed.value.object;
     try std.testing.expectEqual(@as(i64, 0), obj.get("n_pockets").?.integer);
     try std.testing.expectEqual(@as(usize, 0), obj.get("pockets").?.array.items.len);
+}
+
+test "writeBatchLine: n_pockets matches pockets slice length" {
+    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    var idx0 = [_]u32{};
+    var idx1 = [_]u32{};
+    var idx2 = [_]u32{};
+    const pockets = [_]types.Pocket{
+        makePocket(&idx0),
+        makePocket(&idx1),
+        makePocket(&idx2),
+    };
+
+    try writeBatchLine(&out.writer, "multi.pdb", &pockets, &.{});
+
+    const line = std.mem.trimRight(u8, out.written(), "\n");
+    const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer reparsed.deinit();
+
+    const obj = reparsed.value.object;
+    try std.testing.expectEqual(@as(i64, 3), obj.get("n_pockets").?.integer);
+    try std.testing.expectEqual(@as(usize, 3), obj.get("pockets").?.array.items.len);
 }
 
 test "writeBatchError: produces valid JSON with file and error keys" {

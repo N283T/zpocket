@@ -9,7 +9,9 @@ const std = @import("std");
 pub const Format = enum { pdb, mmcif, json };
 
 /// Detect the input format from the file path extension.
-/// Returns .pdb for .pdb/.PDB/.ent, .mmcif for .cif/.CIF/.mmcif/.mmCIF, .json for everything else.
+/// Returns .pdb for .pdb/.PDB/.ent, .mmcif for .cif/.CIF/.mmcif/.mmCIF.
+/// Unknown extensions (including .json) fall through to .json; unrecognized
+/// formats will fail at parse time if the content is not valid JSON.
 pub fn detectFormat(path: []const u8) Format {
     const known_exts = [_]struct { ext: []const u8, fmt: Format }{
         .{ .ext = ".pdb", .fmt = .pdb },

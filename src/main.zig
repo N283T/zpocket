@@ -106,8 +106,10 @@ pub fn main() !void {
     };
 
     // Validate parameters early so the user gets a clear error message.
-    params.validate() catch {
-        cli.fatal("invalid parameters (check min-radius <= max-radius, positive counts)");
+    params.validate() catch |err| {
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "invalid parameters: {s} (check min-radius <= max-radius, positive counts)", .{@errorName(err)}) catch "invalid parameters";
+        cli.fatal(msg);
     };
 
     // Read the input file.

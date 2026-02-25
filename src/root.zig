@@ -23,7 +23,7 @@ pub const json_writer = @import("json_writer.zig");
 pub const pipeline = @import("pipeline.zig");
 pub const allocators = @import("allocators.zig");
 pub const cif_tokenizer = @import("cif_tokenizer.zig");
-// CLI modules — not part of the library API, but imported here for test coverage.
+// CLI modules — used by the executable; published here for test coverage.
 pub const cli = @import("cli.zig");
 pub const batch = @import("batch.zig");
 

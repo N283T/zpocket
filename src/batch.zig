@@ -205,12 +205,20 @@ fn formatBatchError(
     var out: std.io.Writer.Allocating = .init(result_allocator);
     zpocket.json_writer.writeBatchError(&out.writer, path, error_name) catch {
         out.deinit();
+        writeOomWarning();
         return "";
     };
     return out.toOwnedSlice() catch {
         out.deinit();
+        writeOomWarning();
         return "";
     };
+}
+
+/// Thread-safe OOM warning using direct syscall (no allocation needed).
+fn writeOomWarning() void {
+    const msg = "OOM: cannot format error JSON\n";
+    _ = std.posix.write(std.posix.STDERR_FILENO, msg) catch {};
 }
 
 /// Worker function for parallel batch processing.

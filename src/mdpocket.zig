@@ -353,12 +353,12 @@ fn formatMdError(
     var out: std.io.Writer.Allocating = .init(result_allocator);
     zpocket.json_writer.writeMdError(&out.writer, frame_idx, file_path, error_name) catch {
         out.deinit();
-        std.debug.print("OOM: cannot format error for frame {d} ({s})\n", .{ frame_idx, file_path });
+        writeOomWarning();
         return "";
     };
     return out.toOwnedSlice() catch {
         out.deinit();
-        std.debug.print("OOM: cannot format error for frame {d} ({s})\n", .{ frame_idx, file_path });
+        writeOomWarning();
         return "";
     };
 }
@@ -480,9 +480,16 @@ fn formatTrajError(
 }
 
 fn formatTrajErrorOom(out: *std.io.Writer.Allocating, info: FrameInfo) []const u8 {
+    _ = info;
     out.deinit();
-    std.debug.print("OOM: cannot format error for trajectory frame {d}\n", .{info.frame_idx});
+    writeOomWarning();
     return "";
+}
+
+/// Thread-safe OOM warning using direct syscall (no allocation needed).
+fn writeOomWarning() void {
+    const msg = "OOM: cannot format error JSON\n";
+    _ = std.posix.write(std.posix.STDERR_FILENO, msg) catch {};
 }
 
 /// Worker function for parallel trajectory mode.
@@ -690,6 +697,9 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, params: MdParams) !void {
     }
 
     // Parallel processing phase.
+    if (params.csv_path != null) {
+        cli.stderrPrint("warning: --csv with parallel mode re-runs the pipeline for CSV output; consider --threads 1 for CSV\n", .{});
+    }
     return runTrajectoryModeParallel(allocator, params, atoms, pre_read_frames.items, scale, actual_threads);
 }
 
@@ -954,6 +964,9 @@ fn runListMode(allocator: std.mem.Allocator, params: MdParams) !void {
         return runListModeSequential(allocator, params, filtered_items.items);
     }
 
+    if (params.csv_path != null) {
+        cli.stderrPrint("warning: --csv with parallel mode re-runs the pipeline for CSV output; consider --threads 1 for CSV\n", .{});
+    }
     return runListModeParallel(allocator, params, filtered_items.items, actual_threads);
 }
 

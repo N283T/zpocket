@@ -341,6 +341,43 @@ fn calcVolumeScore(residues: anytype) f64 {
     return sum / @as(f64, @floatFromInt(count));
 }
 
+/// Mean alpha sphere solvent accessibility (fpocket descriptors.c:232-235).
+/// For each sphere, compute the barycenter of its 4 neighbor atoms, then
+/// dist(sphere_center, barycenter) / sphere_radius, averaged over all spheres.
+/// Divides by total sphere count (not just radius > 0), matching fpocket.
+/// In practice all alpha spheres have radius >= min_alpha_radius (3.4 Å).
+fn calcMeanAsphSolvAccess(
+    spheres: []const types.AlphaSphere,
+    indices: []const u32,
+    atoms: types.AtomData,
+) f64 {
+    if (indices.len == 0) return 0.0;
+    var sum: f64 = 0.0;
+    for (indices) |idx| {
+        const s = &spheres[idx];
+        var bx: f64 = 0.0;
+        var by: f64 = 0.0;
+        var bz: f64 = 0.0;
+        for (s.neighbor_atoms) |ai| {
+            std.debug.assert(ai < atoms.atomCount());
+            bx += atoms.x[ai];
+            by += atoms.y[ai];
+            bz += atoms.z[ai];
+        }
+        bx *= 0.25;
+        by *= 0.25;
+        bz *= 0.25;
+        const dx = s.center[0] - bx;
+        const dy = s.center[1] - by;
+        const dz = s.center[2] - bz;
+        const dist = @sqrt(dx * dx + dy * dy + dz * dz);
+        if (s.radius > 0.0) {
+            sum += dist / s.radius;
+        }
+    }
+    return sum / @as(f64, @floatFromInt(indices.len));
+}
+
 /// Compute amino acid composition: count per AA type (0-19 index).
 fn calcAAComposition(residues: anytype) [20]u32 {
     var comp = [_]u32{0} ** 20;
@@ -385,6 +422,9 @@ pub fn calculate(
     const charge = calcCharge(residues);
     const aa_comp = calcAAComposition(residues);
 
+    // Mean alpha sphere solvent accessibility.
+    const mean_solv_acc = calcMeanAsphSolvAccess(spheres, indices, atoms);
+
     // Proportion of apolar alpha spheres.
     const n_apol = @as(f64, @floatFromInt(pocket.n_alpha_apol));
     const n_total = @as(f64, @floatFromInt(indices.len));
@@ -425,6 +465,7 @@ pub fn calculate(
         .surf_vdw14 = sasa14.surf_total,
         .aa_composition = aa_comp,
         .convex_hull_volume = ch_volume,
+        .mean_asph_solv_access = mean_solv_acc,
     };
 }
 

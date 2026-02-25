@@ -290,13 +290,9 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, params: MdParams) !void {
     defer if (csv_file) |f| f.close();
 
     var csv_buf: [16384]u8 = undefined;
-    var csv_writer_obj: std.fs.File.Writer = undefined;
-    var csv_w_ptr: ?*std.io.Writer = null;
-    if (csv_file) |cf| {
-        csv_writer_obj = cf.writer(&csv_buf);
-        csv_w_ptr = &csv_writer_obj.interface;
-        try csv_writer.writeHeader(csv_w_ptr.?);
-    }
+    var csv_writer_obj = if (csv_file) |cf| cf.writer(&csv_buf) else null;
+    const csv_w_ptr: ?*std.io.Writer = if (csv_writer_obj != null) &csv_writer_obj.?.interface else null;
+    if (csv_w_ptr) |cw| try csv_writer.writeHeader(cw);
 
     // Frame loop — dispatches to the correct reader type.
     var total_timer = std.time.Timer.start() catch null;
@@ -351,8 +347,6 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, params: MdParams) !void {
                     continue;
                 };
 
-                // Count pockets for progress (we already wrote the line; just read back from last result).
-                // We can't re-read here, so we use a placeholder message format.
                 if (frame_timer) |*ft| {
                     const elapsed_ns = ft.read();
                     const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000_000.0;
@@ -477,7 +471,7 @@ fn runListMode(allocator: std.mem.Allocator, params: MdParams) !void {
 
     if (frame_paths.items.len == 0) {
         cli.stderrPrint("error: no frame files found in list '{s}'\n", .{list_path});
-        std.process.exit(1);
+        return error.EmptyFileList;
     }
 
     // Open output writer.
@@ -506,13 +500,9 @@ fn runListMode(allocator: std.mem.Allocator, params: MdParams) !void {
     defer if (csv_file) |f| f.close();
 
     var csv_buf: [16384]u8 = undefined;
-    var csv_writer_obj: std.fs.File.Writer = undefined;
-    var csv_w_ptr: ?*std.io.Writer = null;
-    if (csv_file) |cf| {
-        csv_writer_obj = cf.writer(&csv_buf);
-        csv_w_ptr = &csv_writer_obj.interface;
-        try csv_writer.writeHeader(csv_w_ptr.?);
-    }
+    var csv_writer_obj = if (csv_file) |cf| cf.writer(&csv_buf) else null;
+    const csv_w_ptr: ?*std.io.Writer = if (csv_writer_obj != null) &csv_writer_obj.?.interface else null;
+    if (csv_w_ptr) |cw| try csv_writer.writeHeader(cw);
 
     var total_timer = std.time.Timer.start() catch null;
     var success_count: usize = 0;
@@ -521,9 +511,7 @@ fn runListMode(allocator: std.mem.Allocator, params: MdParams) !void {
     // Assign frame indices: only count files that pass the stride/start/end filter.
     // Walk all file slots and assign a monotonically increasing frame index.
     var raw_idx: u32 = 0;
-    for (frame_paths.items, 0..) |path, slot_idx| {
-        _ = slot_idx;
-
+    for (frame_paths.items) |path| {
         // Each file in the list corresponds to one raw frame index.
         const frame_idx = raw_idx;
         raw_idx += 1;
@@ -567,7 +555,7 @@ fn runListMode(allocator: std.mem.Allocator, params: MdParams) !void {
     }
 
     if (success_count == 0) {
-        std.process.exit(1);
+        return error.AllFilesFailed;
     }
 }
 

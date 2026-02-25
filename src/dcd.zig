@@ -199,7 +199,8 @@ pub const DcdReader = struct {
                 }
                 unitcell = uc;
             } else {
-                // Unknown block, skip
+                // Unknown block, skip (validate non-negative to guard against corrupted files)
+                if (uc_marker < 0) return DcdError.BadFormat;
                 self.file.seekBy(@intCast(uc_marker)) catch return DcdError.ReadError;
             }
             // Read trailing marker
@@ -222,6 +223,7 @@ pub const DcdReader = struct {
         // 5. Skip 4th dimension if present
         if ((self.charmm & DCD_IS_CHARMM) != 0 and (self.charmm & DCD_HAS_4DIMS) != 0) {
             const dim4_marker = try self.readInt32();
+            if (dim4_marker < 0) return DcdError.BadFormat;
             self.file.seekBy(@intCast(dim4_marker)) catch return DcdError.ReadError;
             _ = try self.readRawInt32();
         }

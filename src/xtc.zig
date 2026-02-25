@@ -116,10 +116,7 @@ pub const XtcReader = struct {
 
     /// Read next frame
     pub fn readFrame(self: *Self) !XtcFrame {
-        const frame_num = self.frame_count;
-        self.frame_count += 1;
-
-        // Read header
+        // Read header (detect EOF before incrementing frame count)
         const magic = self.readInt() catch return XtcError.EndOfFile;
         if (magic != XTC_MAGIC) {
             return XtcError.InvalidMagic;
@@ -129,6 +126,9 @@ pub const XtcReader = struct {
         if (natoms != self.natoms) {
             return XtcError.ReadError;
         }
+
+        const frame_num = self.frame_count;
+        self.frame_count += 1;
 
         const step = try self.readInt();
         const time = try self.readFloat();
@@ -168,14 +168,14 @@ pub const XtcReader = struct {
 
     fn readInt(self: *Self) !i32 {
         var buf: [4]u8 = undefined;
-        const n = self.file.read(&buf) catch return XtcError.ReadError;
+        const n = self.file.readAll(&buf) catch return XtcError.ReadError;
         if (n < 4) return XtcError.EndOfFile;
         return @bitCast(std.mem.readInt(u32, &buf, .big));
     }
 
     fn readFloat(self: *Self) !f32 {
         var buf: [4]u8 = undefined;
-        const n = self.file.read(&buf) catch return XtcError.ReadError;
+        const n = self.file.readAll(&buf) catch return XtcError.ReadError;
         if (n < 4) return XtcError.EndOfFile;
         return @bitCast(std.mem.readInt(u32, &buf, .big));
     }
@@ -187,7 +187,8 @@ pub const XtcReader = struct {
         const padding = (4 - (dest.len % 4)) % 4;
         if (padding > 0) {
             var pad_buf: [3]u8 = undefined;
-            _ = self.file.read(pad_buf[0..padding]) catch return XtcError.ReadError;
+            const pad_n = self.file.readAll(pad_buf[0..padding]) catch return XtcError.ReadError;
+            if (pad_n < padding) return XtcError.EndOfFile;
         }
     }
 

@@ -13,12 +13,14 @@ zig build run      # Run the executable
 zig build run -- batch file1.pdb file2.pdb          # positional files
 zig build run -- batch --dir test_data/mini_bench/   # all PDB/mmCIF in dir
 zig build run -- batch --list files.txt              # file paths from list
+zig build run -- batch --threads 4 --dir data/       # parallel with 4 threads
 
 # MD trajectory mode (JSON Lines + optional CSV)
 zig build run -- md -t traj.xtc topology.pdb               # XTC trajectory
 zig build run -- md -t traj.dcd topology.pdb --csv out.csv  # DCD + CSV output
 zig build run -- md --list frames.txt                       # PDB file list
 zig build run -- md -t traj.xtc topology.pdb --stride 10    # every 10th frame
+zig build run -- md --threads 4 --list frames.txt           # parallel with 4 threads
 ```
 
 ## Zig Version
@@ -62,3 +64,10 @@ Design principle: zpocket implements biologically correct behavior. fpocket bugs
 are fixed in verification patches, not replicated in zpocket. Exception:
 `dropSmallNpolarPockets` C-precedence bug (`||` produces 0/1) is replicated
 because it is part of fpocket's intentional (if accidental) filtering logic.
+
+## Performance
+
+- **SIMD vectorization**: Batch distance calculations in clustering and descriptors (`src/simd.zig`)
+- **Multi-threaded batch**: File-level parallelism via `--threads N` (default: auto-detect CPU count)
+- **Multi-threaded MD**: Frame-level parallelism via `--threads N` (default: auto-detect CPU count)
+- **Thread pool**: Generic `ThreadPool(Context, Result)` with atomic work-stealing (`src/thread_pool.zig`)

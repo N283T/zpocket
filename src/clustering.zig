@@ -5,6 +5,7 @@
 //! allocating a full distance matrix, keeping memory usage at O(n).
 
 const std = @import("std");
+const simd = @import("simd.zig");
 const types = @import("types.zig");
 
 // ===== Distance Helper =====
@@ -92,9 +93,38 @@ pub fn singleLinkageClustering(
     }
 
     // Build clusters: union pairs within max_distance (upper triangle only).
+    // Uses squared threshold to avoid sqrt; dist <= max ⟺ dist² <= max².
+    const threshold_sq = max_distance * max_distance;
+
     for (0..n) |i| {
-        for (i + 1..n) |j| {
-            if (sphereDistance(spheres[i], spheres[j]) <= max_distance) {
+        const ci = spheres[i].center;
+        var j: usize = i + 1;
+
+        // SIMD batch: process 4 spheres at a time.
+        while (j + 4 <= n) : (j += 4) {
+            const targets = [4][3]f64{
+                spheres[j].center,
+                spheres[j + 1].center,
+                spheres[j + 2].center,
+                spheres[j + 3].center,
+            };
+            const mask = simd.withinDistanceMask4(ci, targets, threshold_sq);
+            if (mask != 0) {
+                inline for (0..4) |k| {
+                    if (mask & (@as(u4, 1) << @intCast(k)) != 0) {
+                        merge(parent, rank, @intCast(i), @intCast(j + k));
+                    }
+                }
+            }
+        }
+
+        // Scalar tail: remaining elements that don't fill a 4-wide batch.
+        while (j < n) : (j += 1) {
+            const cj = spheres[j].center;
+            const dx = ci[0] - cj[0];
+            const dy = ci[1] - cj[1];
+            const dz = ci[2] - cj[2];
+            if (dx * dx + dy * dy + dz * dz <= threshold_sq) {
                 merge(parent, rank, @intCast(i), @intCast(j));
             }
         }

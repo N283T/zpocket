@@ -8,6 +8,11 @@ Pure Zig port of fpocket protein pocket detection.
 zig build          # Build the project
 zig build test     # Run all tests
 zig build run      # Run the executable
+
+# Batch mode (JSON Lines output)
+zig build run -- batch file1.pdb file2.pdb          # positional files
+zig build run -- batch --dir test_data/mini_bench/   # all PDB/mmCIF in dir
+zig build run -- batch --list files.txt              # file paths from list
 ```
 
 ## Zig Version

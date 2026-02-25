@@ -38,69 +38,7 @@ pub fn writePockets(
 
     try jw.beginObject();
     try jw.objectField("pockets");
-    try jw.beginArray();
-
-    for (pockets, 0..) |pocket, i| {
-        try jw.beginObject();
-
-        // rank is 1-based.
-        try jw.objectField("rank");
-        try jw.write(@as(u64, i + 1));
-
-        try jw.objectField("score");
-        try jw.write(pocket.score);
-
-        try jw.objectField("drug_score");
-        try jw.write(pocket.drug_score);
-
-        try jw.objectField("center");
-        try jw.beginArray();
-        for (pocket.center) |c| try jw.write(c);
-        try jw.endArray();
-
-        try jw.objectField("n_alpha_spheres");
-        try jw.write(@as(u64, pocket.sphere_indices.len));
-
-        try jw.objectField("n_alpha_apol");
-        try jw.write(pocket.n_alpha_apol);
-
-        try jw.objectField("n_alpha_pol");
-        try jw.write(pocket.n_alpha_pol);
-
-        // Optional descriptors block.
-        try jw.objectField("descriptors");
-        if (pocket.descriptors) |desc| {
-            try writeDescriptors(&jw, desc);
-        } else {
-            try jw.write(null);
-        }
-
-        // Alpha spheres referenced by this pocket.
-        try jw.objectField("alpha_spheres");
-        try jw.beginArray();
-        for (pocket.sphere_indices) |idx| {
-            const sp = spheres[idx];
-            try jw.beginObject();
-            try jw.objectField("center");
-            try jw.beginArray();
-            for (sp.center) |c| try jw.write(c);
-            try jw.endArray();
-            try jw.objectField("radius");
-            try jw.write(sp.radius);
-            try jw.objectField("is_apolar");
-            try jw.write(sp.is_apolar);
-            try jw.objectField("neighbors");
-            try jw.beginArray();
-            for (sp.neighbor_atoms) |n| try jw.write(@as(u64, n));
-            try jw.endArray();
-            try jw.endObject();
-        }
-        try jw.endArray();
-
-        try jw.endObject();
-    }
-
-    try jw.endArray();
+    try writePocketsArray(&jw, pockets, spheres);
     try jw.endObject();
 }
 
@@ -192,6 +130,125 @@ fn writeDescriptors(jw: *std.json.Stringify, desc: types.Descriptors) !void {
     try jw.endArray();
 
     try jw.endObject();
+}
+
+/// Write a single batch result as one JSON line (for JSON Lines output).
+///
+/// Produces: `{"file":"<path>","n_pockets":N,"pockets":[...]}\n`
+pub fn writeBatchLine(
+    writer: *std.io.Writer,
+    file_path: []const u8,
+    pockets: []const types.Pocket,
+    spheres: []const types.AlphaSphere,
+) !void {
+    var jw: std.json.Stringify = .{ .writer = writer };
+
+    try jw.beginObject();
+
+    try jw.objectField("file");
+    try jw.write(file_path);
+
+    try jw.objectField("n_pockets");
+    try jw.write(@as(u64, pockets.len));
+
+    try jw.objectField("pockets");
+    try writePocketsArray(&jw, pockets, spheres);
+
+    try jw.endObject();
+
+    // JSON Lines: each record ends with a newline.
+    try writer.writeByte('\n');
+}
+
+/// Write a batch error as one JSON line.
+///
+/// Produces: `{"file":"<path>","error":"<message>"}\n`
+pub fn writeBatchError(
+    writer: *std.io.Writer,
+    file_path: []const u8,
+    error_msg: []const u8,
+) !void {
+    var jw: std.json.Stringify = .{ .writer = writer };
+
+    try jw.beginObject();
+
+    try jw.objectField("file");
+    try jw.write(file_path);
+
+    try jw.objectField("error");
+    try jw.write(error_msg);
+
+    try jw.endObject();
+
+    try writer.writeByte('\n');
+}
+
+/// Write the pockets array content (shared by writePockets and writeBatchLine).
+fn writePocketsArray(
+    jw: *std.json.Stringify,
+    pockets: []const types.Pocket,
+    spheres: []const types.AlphaSphere,
+) !void {
+    try jw.beginArray();
+
+    for (pockets, 0..) |pocket, i| {
+        try jw.beginObject();
+
+        try jw.objectField("rank");
+        try jw.write(@as(u64, i + 1));
+
+        try jw.objectField("score");
+        try jw.write(pocket.score);
+
+        try jw.objectField("drug_score");
+        try jw.write(pocket.drug_score);
+
+        try jw.objectField("center");
+        try jw.beginArray();
+        for (pocket.center) |c| try jw.write(c);
+        try jw.endArray();
+
+        try jw.objectField("n_alpha_spheres");
+        try jw.write(@as(u64, pocket.sphere_indices.len));
+
+        try jw.objectField("n_alpha_apol");
+        try jw.write(pocket.n_alpha_apol);
+
+        try jw.objectField("n_alpha_pol");
+        try jw.write(pocket.n_alpha_pol);
+
+        try jw.objectField("descriptors");
+        if (pocket.descriptors) |desc| {
+            try writeDescriptors(jw, desc);
+        } else {
+            try jw.write(null);
+        }
+
+        try jw.objectField("alpha_spheres");
+        try jw.beginArray();
+        for (pocket.sphere_indices) |idx| {
+            const sp = spheres[idx];
+            try jw.beginObject();
+            try jw.objectField("center");
+            try jw.beginArray();
+            for (sp.center) |c| try jw.write(c);
+            try jw.endArray();
+            try jw.objectField("radius");
+            try jw.write(sp.radius);
+            try jw.objectField("is_apolar");
+            try jw.write(sp.is_apolar);
+            try jw.objectField("neighbors");
+            try jw.beginArray();
+            for (sp.neighbor_atoms) |n| try jw.write(@as(u64, n));
+            try jw.endArray();
+            try jw.endObject();
+        }
+        try jw.endArray();
+
+        try jw.endObject();
+    }
+
+    try jw.endArray();
 }
 
 // ===== Tests =====
@@ -351,4 +408,65 @@ test "writePockets: round-trip structure check" {
     const root = reparsed.value;
     const obj = root.object;
     try std.testing.expect(obj.get("pockets") != null);
+}
+
+test "writeBatchLine: produces valid JSON with file and pockets keys" {
+    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    var indices = [_]u32{};
+    const pockets = [_]types.Pocket{makePocket(&indices)};
+
+    try writeBatchLine(&out.writer, "test.pdb", &pockets, &.{});
+
+    const result = out.written();
+    // Must end with newline (JSON Lines).
+    try std.testing.expect(result.len > 0);
+    try std.testing.expect(result[result.len - 1] == '\n');
+
+    // Parse the line (without trailing newline) as JSON.
+    const line = std.mem.trimRight(u8, result, "\n");
+    const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer reparsed.deinit();
+
+    const obj = reparsed.value.object;
+    try std.testing.expectEqualStrings("test.pdb", obj.get("file").?.string);
+    try std.testing.expectEqual(@as(i64, 1), obj.get("n_pockets").?.integer);
+    try std.testing.expect(obj.get("pockets") != null);
+}
+
+test "writeBatchLine: empty pockets" {
+    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    try writeBatchLine(&out.writer, "empty.pdb", &.{}, &.{});
+
+    const line = std.mem.trimRight(u8, out.written(), "\n");
+    const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer reparsed.deinit();
+
+    const obj = reparsed.value.object;
+    try std.testing.expectEqual(@as(i64, 0), obj.get("n_pockets").?.integer);
+    try std.testing.expectEqual(@as(usize, 0), obj.get("pockets").?.array.items.len);
+}
+
+test "writeBatchError: produces valid JSON with file and error keys" {
+    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    try writeBatchError(&out.writer, "bad.pdb", "failed to parse PDB");
+
+    const result = out.written();
+    try std.testing.expect(result[result.len - 1] == '\n');
+
+    const line = std.mem.trimRight(u8, result, "\n");
+    const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer reparsed.deinit();
+
+    const obj = reparsed.value.object;
+    try std.testing.expectEqualStrings("bad.pdb", obj.get("file").?.string);
+    try std.testing.expectEqualStrings("failed to parse PDB", obj.get("error").?.string);
+    // Must NOT have pockets or n_pockets keys.
+    try std.testing.expect(obj.get("pockets") == null);
+    try std.testing.expect(obj.get("n_pockets") == null);
 }

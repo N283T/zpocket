@@ -31,6 +31,7 @@ pub const cli = @import("cli.zig");
 pub const batch = @import("batch.zig");
 pub const mdpocket = @import("mdpocket.zig");
 pub const csv_writer = @import("csv_writer.zig");
+pub const simd = @import("simd.zig");
 
 pub fn bufferedPrint() !void {
     var stdout_buffer: [1024]u8 = undefined;
@@ -71,4 +72,5 @@ test {
     _ = batch;
     _ = mdpocket;
     _ = csv_writer;
+    _ = simd;
 }

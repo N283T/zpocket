@@ -13,6 +13,12 @@ zig build run      # Run the executable
 zig build run -- batch file1.pdb file2.pdb          # positional files
 zig build run -- batch --dir test_data/mini_bench/   # all PDB/mmCIF in dir
 zig build run -- batch --list files.txt              # file paths from list
+
+# MD trajectory mode (JSON Lines + optional CSV)
+zig build run -- md -t traj.xtc topology.pdb               # XTC trajectory
+zig build run -- md -t traj.dcd topology.pdb --csv out.csv  # DCD + CSV output
+zig build run -- md --list frames.txt                       # PDB file list
+zig build run -- md -t traj.xtc topology.pdb --stride 10    # every 10th frame
 ```
 
 ## Zig Version

@@ -183,6 +183,99 @@ pub fn writeBatchError(
     try writer.writeByte('\n');
 }
 
+/// Write a single MD trajectory frame result as one JSON line.
+///
+/// Produces: `{"frame":N,"step":S,"time":T,"n_pockets":P,"pockets":[...]}\n`
+pub fn writeMdLine(
+    writer: *std.io.Writer,
+    frame_idx: u32,
+    step: i32,
+    time: f32,
+    pockets: []const types.Pocket,
+    spheres: []const types.AlphaSphere,
+) !void {
+    var jw: std.json.Stringify = .{ .writer = writer };
+
+    try jw.beginObject();
+
+    try jw.objectField("frame");
+    try jw.write(@as(u64, frame_idx));
+
+    try jw.objectField("step");
+    try jw.write(@as(i64, step));
+
+    try jw.objectField("time");
+    try jw.write(time);
+
+    try jw.objectField("n_pockets");
+    try jw.write(@as(u64, pockets.len));
+
+    try jw.objectField("pockets");
+    try writePocketsArray(&jw, pockets, spheres);
+
+    try jw.endObject();
+
+    try writer.writeByte('\n');
+}
+
+/// Write a single MD trajectory frame result (file-list mode) as one JSON line.
+///
+/// Produces: `{"frame":N,"file":"path","n_pockets":P,"pockets":[...]}\n`
+pub fn writeMdListLine(
+    writer: *std.io.Writer,
+    frame_idx: u32,
+    file_path: []const u8,
+    pockets: []const types.Pocket,
+    spheres: []const types.AlphaSphere,
+) !void {
+    var jw: std.json.Stringify = .{ .writer = writer };
+
+    try jw.beginObject();
+
+    try jw.objectField("frame");
+    try jw.write(@as(u64, frame_idx));
+
+    try jw.objectField("file");
+    try jw.write(file_path);
+
+    try jw.objectField("n_pockets");
+    try jw.write(@as(u64, pockets.len));
+
+    try jw.objectField("pockets");
+    try writePocketsArray(&jw, pockets, spheres);
+
+    try jw.endObject();
+
+    try writer.writeByte('\n');
+}
+
+/// Write an MD trajectory frame error as one JSON line.
+///
+/// Produces: `{"frame":N,"file":"path","error":"message"}\n`
+pub fn writeMdError(
+    writer: *std.io.Writer,
+    frame_idx: u32,
+    file_path: []const u8,
+    error_msg: []const u8,
+) !void {
+    var jw: std.json.Stringify = .{ .writer = writer };
+
+    try jw.beginObject();
+
+    try jw.objectField("frame");
+    try jw.write(@as(u64, frame_idx));
+
+    try jw.objectField("file");
+    try jw.write(file_path);
+
+    try jw.objectField("error");
+    try jw.write(error_msg);
+
+    try jw.endObject();
+
+    try writer.writeByte('\n');
+}
+
 /// Write the pockets array content (shared by writePockets and writeBatchLine).
 fn writePocketsArray(
     jw: *std.json.Stringify,
@@ -493,4 +586,68 @@ test "writeBatchError: produces valid JSON with file and error keys" {
     // Must NOT have pockets or n_pockets keys.
     try std.testing.expect(obj.get("pockets") == null);
     try std.testing.expect(obj.get("n_pockets") == null);
+}
+
+test "writeMdLine: produces valid JSON with frame, step, time" {
+    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    try writeMdLine(&out.writer, 3, 300, 3.0, &.{}, &.{});
+
+    const result = out.written();
+    try std.testing.expect(result.len > 0);
+    try std.testing.expect(result[result.len - 1] == '\n');
+
+    const line = std.mem.trimRight(u8, result, "\n");
+    const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer reparsed.deinit();
+
+    const obj = reparsed.value.object;
+    try std.testing.expectEqual(@as(i64, 3), obj.get("frame").?.integer);
+    try std.testing.expectEqual(@as(i64, 300), obj.get("step").?.integer);
+    try std.testing.expectEqual(@as(i64, 0), obj.get("n_pockets").?.integer);
+    try std.testing.expect(obj.get("time") != null);
+    try std.testing.expect(obj.get("pockets") != null);
+}
+
+test "writeMdListLine: produces valid JSON with frame and file" {
+    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    try writeMdListLine(&out.writer, 1, "frame_001.pdb", &.{}, &.{});
+
+    const result = out.written();
+    try std.testing.expect(result.len > 0);
+    try std.testing.expect(result[result.len - 1] == '\n');
+
+    const line = std.mem.trimRight(u8, result, "\n");
+    const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer reparsed.deinit();
+
+    const obj = reparsed.value.object;
+    try std.testing.expectEqual(@as(i64, 1), obj.get("frame").?.integer);
+    try std.testing.expectEqualStrings("frame_001.pdb", obj.get("file").?.string);
+    try std.testing.expect(obj.get("pockets") != null);
+}
+
+test "writeMdError: produces valid JSON with frame, file, and error" {
+    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    try writeMdError(&out.writer, 5, "bad.pdb", "parse error");
+
+    const result = out.written();
+    try std.testing.expect(result.len > 0);
+    try std.testing.expect(result[result.len - 1] == '\n');
+
+    const line = std.mem.trimRight(u8, result, "\n");
+    const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
+    defer reparsed.deinit();
+
+    const obj = reparsed.value.object;
+    try std.testing.expectEqual(@as(i64, 5), obj.get("frame").?.integer);
+    try std.testing.expectEqualStrings("bad.pdb", obj.get("file").?.string);
+    try std.testing.expectEqualStrings("parse error", obj.get("error").?.string);
+    // Must NOT have pockets key.
+    try std.testing.expect(obj.get("pockets") == null);
 }

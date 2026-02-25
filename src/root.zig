@@ -23,9 +23,14 @@ pub const json_writer = @import("json_writer.zig");
 pub const pipeline = @import("pipeline.zig");
 pub const allocators = @import("allocators.zig");
 pub const cif_tokenizer = @import("cif_tokenizer.zig");
+// Trajectory readers — copied from freesasa-zig.
+pub const xtc = @import("xtc.zig");
+pub const dcd = @import("dcd.zig");
 // CLI modules — used by the executable; published here for test coverage.
 pub const cli = @import("cli.zig");
 pub const batch = @import("batch.zig");
+pub const mdpocket = @import("mdpocket.zig");
+pub const csv_writer = @import("csv_writer.zig");
 
 pub fn bufferedPrint() !void {
     var stdout_buffer: [1024]u8 = undefined;
@@ -60,6 +65,10 @@ test {
     _ = pipeline;
     _ = allocators;
     _ = cif_tokenizer;
+    _ = xtc;
+    _ = dcd;
     _ = cli;
     _ = batch;
+    _ = mdpocket;
+    _ = csv_writer;
 }

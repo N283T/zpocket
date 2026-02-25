@@ -3,10 +3,13 @@
 //! Usage:
 //!   zpocket [options] <input.pdb|input.cif|input.json>
 //!   zpocket batch [options] <file1.pdb> [file2.pdb ...]
+//!   zpocket md [options] -t <trajectory> <topology.pdb>
+//!   zpocket md [options] --list <pdb_list.txt>
 //!
 //! Reads atom data from a PDB, mmCIF, or JSON file, runs the pocket-detection
 //! pipeline, and writes detected pockets as JSON to stdout (or a file via -o).
 //! The `batch` subcommand processes multiple files as JSON Lines.
+//! The `md` subcommand processes MD trajectory frames.
 
 const std = @import("std");
 const zpocket = @import("zpocket");
@@ -17,12 +20,15 @@ const version = "0.0.1";
 const usage_text =
     \\Usage: zpocket [options] <input.pdb|input.cif|input.json>
     \\       zpocket batch [options] <files...>
+    \\       zpocket md [options] -t <trajectory> <topology.pdb>
+    \\       zpocket md [options] --list <pdb_list.txt>
     \\
     \\  Detect protein pockets from atom coordinate data.
     \\  Input format is auto-detected from file extension (.pdb, .cif, .mmcif, or .json).
     \\
     \\Subcommands:
     \\  batch                   Process multiple files (JSON Lines output)
+    \\  md                      MD trajectory pocket detection
     \\
     \\Options:
     \\  -o, --output <path>     Output JSON file (default: stdout)
@@ -45,10 +51,13 @@ pub fn main() !void {
     const args = try std.process.argsAlloc(gpa);
     defer std.process.argsFree(gpa, args);
 
-    // Subcommand dispatch: check if first arg (after argv[0]) is "batch".
+    // Subcommand dispatch: check if first arg (after argv[0]) is a subcommand.
     if (args.len > 1 and cli.eql(args[1], "batch")) {
-        // Pass remaining args (after "batch") to the batch module.
         try zpocket.batch.runBatch(gpa, args[2..]);
+        return;
+    }
+    if (args.len > 1 and cli.eql(args[1], "md")) {
+        try zpocket.mdpocket.runMd(gpa, args[2..]);
         return;
     }
 

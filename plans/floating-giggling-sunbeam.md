@@ -1,182 +1,111 @@
-# Add JSON Output to fpocket Fork
+# Investigate Pre-Normalization Pocket Count Mismatch
 
 ## Context
 
-zpocket outputs JSON, but fpocket outputs `_info.txt` (human-readable, %.3f precision) and PQR files.
-To validate zpocket's descriptor values against fpocket at full float precision, we add a
-`*_pockets.json` output to our fpocket fork (`N283T/fpocket`).
+zpocket and fpocket produce identical final pocket counts (1, 4, 15, 52, 151) and matching
+descriptors, but the **pre-normalization pocket count** differs by 1-2:
 
-**Goal**: fpocket outputs `*_pockets.json` alongside existing files, matching zpocket's JSON schema,
-enabling direct `jq`/Python comparison of all descriptor values at full precision.
+| Structure | zpocket | fpocket | delta |
+|-----------|---------|---------|-------|
+| tiny      | 25      | 23      | +2    |
+| small     | 76      | 76      | 0     |
+| medium    | 312     | 311     | +1    |
 
-**Repo**: `/Users/nagaet/ghq/github.com/N283T/fpocket/`
+This affects `nas_norm` (min-max normalization), causing rank swaps at rank 16+.
+Root cause is likely different Delaunay tetrahedra from numerical precision differences
+(zpocket: native 4D Quickhull f64, fpocket: external qvoronoi via temp files).
 
----
-
-## Design
-
-Add one new file (`write_json.c` / `write_json.h`) that serializes `c_lst_pockets` to JSON.
-Call it from `write_out_fpocket()` in `fpout.c`. No flags needed — always emit JSON alongside existing output.
-
-### JSON Schema (matches zpocket)
-
-```json
-{
-  "pockets": [
-    {
-      "rank": 1,
-      "score": 0.4321...,
-      "drug_score": 0.891...,
-      "center": [x, y, z],
-      "n_alpha_spheres": 42,
-      "n_alpha_apol": 30,
-      "n_alpha_pol": 12,
-      "descriptors": {
-        "volume": 1234.567...,
-        "mean_alpha_radius": 4.5...,
-        "alpha_density": 3.2...,
-        "max_alpha_distance": 15.8...,
-        "mean_local_hyd_density": 12.3...,
-        "hydrophobicity_score": 45.6...,
-        "volume_score": 3.2...,
-        "polarity_score": 5,
-        "charge_score": -1,
-        "prop_polar_atoms": 33.2...,
-        "prop_apolar_alpha": 0.71...,
-        "flexibility": 0.45...,
-        "surf_pol_vdw22": 12.3...,
-        "surf_apol_vdw22": 45.6...,
-        "surf_vdw22": 57.9...,
-        "surf_pol_vdw14": 10.1...,
-        "surf_apol_vdw14": 40.2...,
-        "surf_vdw14": 50.3...,
-        "aa_composition": [2, 0, 1, ...]
-      }
-    }
-  ]
-}
-```
-
-All floats use `%.17g` (full double precision). Field names match zpocket's `json_writer.zig`.
+**Goal**: Identify exactly which alpha spheres differ, trace to source tetrahedra,
+and determine if the gap is fixable or inherent.
 
 ---
 
-## Files to Modify
+## Approach: Bottom-Up Comparison on tiny.pdb
 
-| File | Action | What |
-|------|--------|------|
-| `src/write_json.c` | **Create** | JSON serialization of pockets |
-| `headers/write_json.h` | **Create** | Header with `write_pockets_json()` declaration |
-| `src/fpout.c` | **Modify** | Add `#include` and call `write_pockets_json()` after line 117 |
-| `Makefile` | **Modify** | Add `$(PATH_OBJ)write_json.o` to `FPOBJ` |
+Use tiny.pdb (delta = +2, smallest test case) for investigation.
+
+### Step 1: Dump alpha spheres from zpocket
+
+Add temporary `std.debug.print` to `pipeline.zig` after `extractAlphaSpheres()` (line 102).
+For each sphere, output to stderr:
+```
+SPHERE <idx> center=<x>,<y>,<z> radius=<r> neighbors=<a0>,<a1>,<a2>,<a3> apolar=<0|1>
+```
+Sort by (center.x, center.y, center.z) for comparison.
+
+**File**: `src/pipeline.zig` — add debug block after line 104
+
+### Step 2: Dump alpha spheres from fpocket
+
+Add `fprintf(stderr, ...)` in fpocket's `fpocket.c` after `load_vvertices()` returns (line 84).
+Loop over `lvert->vertices[0..nvert]` and output same format:
+```
+SPHERE <idx> center=<x>,<y>,<z> radius=<r> neighbors=<a0>,<a1>,<a2>,<a3> apolar=<type>
+```
+
+**File**: `/Users/nagaet/ghq/github.com/Discngine/fpocket/src/fpocket.c` — add debug block after line 105
+
+### Step 3: Run both on tiny.pdb, capture output
+
+```bash
+# zpocket
+zig build run -- test_data/mini_bench/tiny.pdb 2> /tmp/zp_spheres.txt
+
+# fpocket
+cd $(ghq root)/github.com/Discngine/fpocket
+make ARCH=MACOSXARM64
+bin/fpocket -f $(zpocket_path)/test_data/mini_bench/tiny.pdb 2> /tmp/fp_spheres.txt
+```
+
+### Step 4: Compare with Python script
+
+Write `test_data/compare_spheres.py`:
+1. Parse both sphere dumps (center, radius, neighbors)
+2. Match spheres by (center, radius) with tolerance 1e-4
+3. Report:
+   - Total sphere count in each
+   - Matched spheres
+   - Spheres in zpocket only (extras)
+   - Spheres in fpocket only (missing from zpocket)
+4. For unmatched spheres, show neighbor atom indices
+
+### Step 5: Trace unmatched spheres to tetrahedra
+
+If sphere counts differ:
+- Add tetrahedron dump to zpocket (in `voronoi.zig:extractAlphaSpheres`, print each
+  tetrahedron's 4 vertex indices before filtering)
+- Find which tetrahedra produce the extra spheres
+- Check if those tetrahedra involve near-degenerate (coplanar) atoms
+
+If sphere counts match but clustering differs:
+- Dump cluster assignments from both
+- Check for sphere pairs at exactly the 2.4Å boundary
+
+### Step 6: Analyze root cause and decide fix approach
+
+Possible outcomes:
+- **Extra tetrahedra from degenerate configs**: Accept as inherent, or apply joggle/perturbation
+- **Different circumcenter precision**: Might be fixable by matching qhull's computation
+- **Clustering boundary differences**: Might be fixable with exact distance matching
 
 ---
 
-## Implementation
+## Files to Modify (temporary debug changes)
 
-### `headers/write_json.h`
-
-```c
-#ifndef WRITE_JSON_H
-#define WRITE_JSON_H
-#include "pocket.h"
-void write_pockets_json(const char *path, c_lst_pockets *pockets);
-#endif
-```
-
-### `src/write_json.c`
-
-Key function: `write_pockets_json(path, pockets)`
-
-- Open file, write `{"pockets":[`
-- Iterate pocket list (`npcur = pockets->first`)
-- For each pocket:
-  - `rank` = 1-based index
-  - `score` = `p->score`
-  - `drug_score` = `p->pdesc->drug_score`
-  - `center` = pocket barycenter (computed from alpha sphere coords, stored in `v->bary`)
-  - `n_alpha_spheres` = `p->pdesc->nb_asph`
-  - `n_alpha_apol` = `p->nAlphaApol`
-  - `n_alpha_pol` = `p->pdesc->nb_asph - p->nAlphaApol`
-  - `descriptors` = all `s_desc` fields mapped to zpocket names
-- Close `]}`
-
-Field mapping (`s_desc` → JSON key):
-
-| s_desc field | JSON key |
-|-------------|----------|
-| `volume` (or `convex_hull_volume`) | `volume` |
-| `mean_asph_ray` | `mean_alpha_radius` |
-| `as_density` | `alpha_density` |
-| `as_max_dst` | `max_alpha_distance` |
-| `mean_loc_hyd_dens` | `mean_local_hyd_density` |
-| `hydrophobicity_score` | `hydrophobicity_score` |
-| `volume_score` | `volume_score` |
-| `polarity_score` | `polarity_score` |
-| `charge_score` | `charge_score` |
-| `prop_polar_atm` | `prop_polar_atoms` |
-| `apolar_asphere_prop` | `prop_apolar_alpha` |
-| `flex` | `flexibility` |
-| `surf_pol_vdw22` | `surf_pol_vdw22` |
-| `surf_apol_vdw22` | `surf_apol_vdw22` |
-| `surf_vdw22` | `surf_vdw22` |
-| `surf_pol_vdw14` | `surf_pol_vdw14` |
-| `surf_apol_vdw14` | `surf_apol_vdw14` |
-| `surf_vdw14` | `surf_vdw14` |
-| `aa_compo[20]` | `aa_composition` |
-
-Note: fpocket uses `convex_hull_volume` (from Voronoi vertices) as the volume
-in the scoring formula. Check which field `_info.txt` reports as "Volume" —
-it's `pdesc->volume`. Use the same one.
-
-### `src/fpout.c` changes
-
-After line 117 (`write_pockets_single_pqr`), add:
-```c
-sprintf(fout, "%s_pockets.json", out_path_tmp);
-write_pockets_json(fout, pockets);
-```
-
-### `Makefile` change
-
-Add `$(PATH_OBJ)write_json.o` to `FPOBJ` list.
+| File | Change | Revert after? |
+|------|--------|---------------|
+| `src/pipeline.zig` | Add stderr sphere dump after line 104 | Yes |
+| `fpocket/src/fpocket.c` | Add stderr sphere dump after line 105 | Yes |
+| `test_data/compare_spheres.py` | New comparison script | Keep |
 
 ---
 
 ## Verification
 
-```bash
-# Build
-cd $(ghq root)/github.com/N283T/fpocket
-make ARCH=MACOSXARM64
-
-# Run on test structures
-for f in tiny small medium large huge; do
-  bin/fpocket -f $(ghq root)/github.com/N283T/zpocket/test_data/mini_bench/${f}.pdb
-done
-
-# Check JSON output exists and is valid
-jq . test_data/mini_bench/tiny_out/tiny_pockets.json
-
-# Compare with zpocket (example)
-cd $(ghq root)/github.com/N283T/zpocket
-zig build -Doptimize=ReleaseFast
-./zig-out/bin/zpocket test_data/mini_bench/tiny.pdb > /tmp/zpocket_tiny.json
-
-# Python comparison script (already at test_data/validate_descriptors.py or new)
-python3 compare_json.py fpocket_tiny.json zpocket_tiny.json
-```
+- zpocket sphere dump: `zig build run -- test_data/mini_bench/tiny.pdb 2>&1 | grep SPHERE | wc -l`
+- fpocket sphere dump: `bin/fpocket -f tiny.pdb 2>&1 | grep SPHERE | wc -l`
+- Compare: `uv run test_data/compare_spheres.py /tmp/zp_spheres.txt /tmp/fp_spheres.txt`
 
 ---
 
-## Bonus: Comparison Script
-
-After JSON output works, add a small Python script (`test_data/compare_pockets.py`) that:
-1. Loads fpocket and zpocket JSON
-2. Matches pockets by rank
-3. Prints per-field absolute/relative diff
-4. Flags fields exceeding tolerance (e.g. 1e-3 for floats)
-
----
-
-- [ ] **DONE** - Plan complete
+- [x] **DONE** - Investigation complete

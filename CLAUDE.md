@@ -33,5 +33,5 @@ zig build run      # Run the executable
 
 All pocket counts and non-volume descriptors match fpocket exactly.
 Known remaining gaps are documented in `plans/notes/2026-02-25-remaining-parity-gaps.md`:
-- Pre-normalization pocket count differs by 1-2 (Delaunay numerical differences) -> rank swaps at rank ~16+
+- Pre-normalization pocket count differs by 1-2 (cospherical point degeneracy in Delaunay — inherent, investigated) -> rank swaps at rank ~16+
 - MC Volume ~1-5% noise (different RNG, no impact on ranking)

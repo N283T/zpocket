@@ -36,40 +36,32 @@ min-max normalization of `nas_norm` (number of alpha spheres, normalized).
 - Top ~15 pockets are unaffected.
 - MC Volume noise does NOT affect ranking (volume is not in scoring formula).
 
-### Root Cause
+### Root Cause (INVESTIGATED)
 
-Delaunay triangulation numerical differences:
-- zpocket uses native Zig 4D Quickhull (f64 throughout).
-- fpocket uses external qvoronoi (qhull) via temp files.
-- Floating-point rounding order differs, producing 1-2 extra/missing tetrahedra
-  at degenerate or near-degenerate configurations.
-- Different tetrahedra -> different alpha spheres -> different clusters ->
-  different pre-normalization pocket set.
+See `plans/notes/2026-02-25-pre-norm-pocket-count-investigation.md` for full analysis.
 
-### Investigation Approach
+zpocket's Quickhull4D produces **126 more Delaunay tetrahedra** than fpocket's qvoronoi
+on tiny.pdb (673 vs 547 valid tetrahedra). These extra tetrahedra arise from
+**cospherical point configurations** — groups of 5+ atoms on a common sphere where the
+Delaunay triangulation is not unique.
 
-1. **Identify the extra pockets**: Compare zpocket's pre-normalization pocket
-   list (all clusters, before dropLowQualityPockets) with fpocket's.
-   Add temporary JSON dump of pre-filter pockets in both.
+- fpocket's qvoronoi with `Qt` flag resolves degeneracies one way (547 tetrahedra)
+- zpocket's Quickhull4D resolves them differently (673 tetrahedra, a superset)
+- 8 of the 126 extra tetrahedra produce alpha spheres passing all filters
+- These 8 extra spheres create 1-2 additional pre-normalization pockets
 
-2. **Trace to alpha spheres**: The extra pockets likely contain alpha spheres
-   from tetrahedra that only appear in one implementation. Compare alpha
-   sphere lists (center + radius) between zpocket and fpocket.
+All 96 fpocket alpha spheres match zpocket exactly (center + radius within 1e-4).
+The difference is purely additive: zpocket has everything fpocket has, plus extras.
 
-3. **Trace to tetrahedra**: Find the tetrahedra producing the extra spheres.
-   Check if they involve near-degenerate point configurations (coplanar or
-   nearly-coplanar atoms). These are the tetrahedra where qhull and Quickhull
-   make different convex hull decisions.
+### Resolution
 
-4. **Possible fixes**:
-   - Apply the same perturbation/joggle as qhull (`Qt` flag).
-   - Post-filter alpha spheres more aggressively (e.g., circumradius tolerance).
-   - Accept the difference as inherent to different Delaunay implementations.
+**Accepted as inherent.** The difference is unfixable without replacing zpocket's
+Delaunay with qhull, which would defeat the pure-Zig goal. The impact is minimal:
+only low-scoring pockets (rank 16+) are affected.
 
 ### Priority
 
-Low-medium. The difference only affects low-scoring pockets (rank 16+) that
-are biologically less interesting. Top pockets match exactly.
+Low. Documented and understood. No action needed.
 
 ---
 
@@ -117,7 +109,7 @@ None. No impact on ranking or biological interpretation.
 
 ## Summary
 
-| Gap | Impact on ranking | Priority | Effort |
+| Gap | Impact on ranking | Priority | Status |
 |-----|-------------------|----------|--------|
-| Pre-norm pocket count | Rank 16+ swaps | Low-medium | Medium (Delaunay debugging) |
-| MC Volume noise | None | None | N/A |
+| Pre-norm pocket count | Rank 16+ swaps | Low | Investigated, inherent (cospherical degeneracy) |
+| MC Volume noise | None | None | Accepted (different RNG) |

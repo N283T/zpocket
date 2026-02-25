@@ -1,8 +1,9 @@
 //! Batch processing mode for zpocket.
 //!
-//! Processes multiple PDB/mmCIF/JSON files sequentially and outputs results as
-//! JSON Lines (one JSON object per line). Fault-tolerant: a single file failure
-//! emits an error JSON line and processing continues.
+//! Processes multiple PDB/mmCIF/JSON files and outputs results as JSON Lines
+//! (one JSON object per line). Supports parallel processing via `--threads`.
+//! Fault-tolerant: a single file failure emits an error JSON line and
+//! processing continues.
 //!
 //! Usage:
 //!   zpocket batch [options] <file1.pdb> [file2.pdb ...]
@@ -13,10 +14,12 @@ const std = @import("std");
 const zpocket = @import("root.zig");
 const cli = @import("cli.zig");
 const types = @import("types.zig");
+const thread_pool_mod = @import("thread_pool.zig");
 
 pub const BatchParams = struct {
     pipeline_params: types.PipelineParams = .{},
     output_path: ?[]const u8 = null, // null = stdout
+    n_threads: u32 = 0, // 0 = auto-detect CPU count
 };
 
 const batch_usage_text =
@@ -30,6 +33,7 @@ const batch_usage_text =
     \\  --list <path>           Read file paths from a text file (one per line, # comments)
     \\  --dir <path>            Process all PDB/mmCIF files in directory (non-recursive)
     \\  -o, --output <path>     Output file (default: stdout)
+    \\  --threads <N>           Number of threads (default: auto-detect CPU count)
     \\  -m, --min-radius <f64>  Min alpha sphere radius (default: 3.4)
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
     \\  -d, --distance <f64>    Clustering distance (default: 2.4)
@@ -66,6 +70,10 @@ pub fn runBatch(allocator: std.mem.Allocator, raw_args: []const []const u8) !voi
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for -o/--output");
             params.output_path = raw_args[i];
+        } else if (cli.eql(arg, "--threads")) {
+            i += 1;
+            if (i >= raw_args.len) cli.fatal("missing argument for --threads");
+            params.n_threads = cli.parseU32(raw_args[i], "--threads");
         } else if (cli.eql(arg, "-m") or cli.eql(arg, "--min-radius")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for -m/--min-radius");
@@ -132,8 +140,139 @@ pub fn runBatch(allocator: std.mem.Allocator, raw_args: []const []const u8) !voi
     try processBatch(allocator, file_paths.items, params);
 }
 
-/// Process a list of files sequentially, writing JSON Lines output.
+// ===== Parallel Processing Types =====
+
+/// Result of processing a single file (used in parallel mode).
+const FileResult = struct {
+    json_bytes: []const u8, // serialized JSON line (owned by result allocator)
+    is_error: bool,
+    elapsed_ns: u64,
+    path: []const u8, // borrowed from file_paths
+};
+
+/// Shared context for parallel batch workers.
+const BatchContext = struct {
+    file_paths: []const []const u8,
+    pipeline_params: types.PipelineParams,
+    results: []FileResult,
+    result_allocator: std.mem.Allocator,
+};
+
+/// Process a single file and return serialized JSON bytes.
+///
+/// `work_allocator` is used for temporary allocations (file I/O, parsing, pipeline).
+/// `result_allocator` owns the returned bytes (must outlive `work_allocator`).
+fn processOneFileToBytes(
+    work_allocator: std.mem.Allocator,
+    result_allocator: std.mem.Allocator,
+    path: []const u8,
+    params: types.PipelineParams,
+) ![]const u8 {
+    // Read the input file.
+    const file_bytes = try std.fs.cwd().readFileAlloc(work_allocator, path, 256 * 1024 * 1024);
+    defer work_allocator.free(file_bytes);
+
+    // Parse atom data.
+    const format = cli.detectFormat(path);
+    var atoms = switch (format) {
+        .pdb => try zpocket.pdb_reader.parsePdbAtomData(work_allocator, file_bytes),
+        .mmcif => try zpocket.mmcif_reader.parseMmcifAtomData(work_allocator, file_bytes),
+        .json => try zpocket.json_reader.parseAtomData(work_allocator, file_bytes),
+    };
+    defer atoms.deinit();
+
+    // Run the pocket-detection pipeline.
+    var result = try zpocket.pipeline.detectPockets(work_allocator, atoms, params);
+    defer result.deinit();
+
+    // Serialize to JSON bytes using result_allocator so bytes outlive the arena.
+    var out: std.io.Writer.Allocating = .init(result_allocator);
+    errdefer out.deinit();
+
+    try zpocket.json_writer.writeBatchLine(&out.writer, path, result.pockets, result.spheres);
+
+    return try out.toOwnedSlice();
+}
+
+/// Serialize a batch error JSON line to bytes.
+fn formatBatchError(
+    result_allocator: std.mem.Allocator,
+    path: []const u8,
+    error_name: []const u8,
+) []const u8 {
+    var out: std.io.Writer.Allocating = .init(result_allocator);
+    zpocket.json_writer.writeBatchError(&out.writer, path, error_name) catch {
+        out.deinit();
+        return "";
+    };
+    return out.toOwnedSlice() catch {
+        out.deinit();
+        return "";
+    };
+}
+
+/// Worker function for parallel batch processing.
+/// Processes files in [start..end) range, storing results in ctx.results.
+fn batchWorker(ctx: BatchContext, start: usize, end: usize) void {
+    // Per-worker arena for temporary allocations (file reading, parsing, pipeline).
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+
+    for (start..end) |idx| {
+        defer _ = arena.reset(.retain_capacity);
+        var timer = std.time.Timer.start() catch null;
+        const path = ctx.file_paths[idx];
+
+        // Process file and capture JSON output as bytes.
+        const json_bytes = processOneFileToBytes(
+            arena.allocator(),
+            ctx.result_allocator,
+            path,
+            ctx.pipeline_params,
+        ) catch |err| {
+            // Write error result.
+            const err_bytes = formatBatchError(ctx.result_allocator, path, @errorName(err));
+            ctx.results[idx] = .{
+                .json_bytes = err_bytes,
+                .is_error = true,
+                .elapsed_ns = if (timer) |*t| t.read() else 0,
+                .path = path,
+            };
+            continue;
+        };
+
+        ctx.results[idx] = .{
+            .json_bytes = json_bytes,
+            .is_error = false,
+            .elapsed_ns = if (timer) |*t| t.read() else 0,
+            .path = path,
+        };
+    }
+}
+
+/// Process a list of files, writing JSON Lines output.
+/// Uses sequential processing for --threads 1, parallel otherwise.
 fn processBatch(
+    allocator: std.mem.Allocator,
+    file_paths: []const []const u8,
+    params: BatchParams,
+) !void {
+    // Determine actual thread count.
+    const actual_threads: u32 = if (params.n_threads == 0)
+        @intCast(std.Thread.getCpuCount() catch 1)
+    else
+        params.n_threads;
+
+    // Use sequential path for single thread or single file.
+    if (actual_threads == 1 or file_paths.len <= 1) {
+        return processBatchSequential(allocator, file_paths, params);
+    }
+
+    return processBatchParallel(allocator, file_paths, params, actual_threads);
+}
+
+/// Sequential batch processing (original behavior).
+fn processBatchSequential(
     allocator: std.mem.Allocator,
     file_paths: []const []const u8,
     params: BatchParams,
@@ -154,7 +293,7 @@ fn processBatch(
     const w = &writer.interface;
 
     var success_count: usize = 0;
-    var timer = std.time.Timer.start() catch null;
+    const timer = std.time.Timer.start() catch null;
 
     for (file_paths, 0..) |path, idx| {
         // Per-file timer.
@@ -187,24 +326,122 @@ fn processBatch(
     try w.flush();
 
     // Print summary.
-    if (timer) |*t| {
-        const total_ns = t.read();
+    printSummary(success_count, file_paths.len, timer);
+
+    // Exit code: 1 if all files failed, 0 otherwise.
+    if (success_count == 0) {
+        std.process.exit(1);
+    }
+}
+
+/// Parallel batch processing using thread pool.
+fn processBatchParallel(
+    allocator: std.mem.Allocator,
+    file_paths: []const []const u8,
+    params: BatchParams,
+    actual_threads: u32,
+) !void {
+    // Allocate results array indexed by file position.
+    const results = try allocator.alloc(FileResult, file_paths.len);
+    defer {
+        for (results) |r| {
+            if (r.json_bytes.len > 0) allocator.free(r.json_bytes);
+        }
+        allocator.free(results);
+    }
+
+    // Initialize results (safety: ensure no dangling pointers on partial completion).
+    for (results) |*r| {
+        r.* = .{
+            .json_bytes = "",
+            .is_error = true,
+            .elapsed_ns = 0,
+            .path = "",
+        };
+    }
+
+    const ctx = BatchContext{
+        .file_paths = file_paths,
+        .pipeline_params = params.pipeline_params,
+        .results = results,
+        .result_allocator = allocator,
+    };
+
+    const timer = std.time.Timer.start() catch null;
+
+    cli.stderrPrint("Processing {d} files with {d} threads...\n", .{ file_paths.len, actual_threads });
+
+    // Run parallel processing via thread pool (chunk_size = 1 file per work unit).
+    var pool = try thread_pool_mod.ThreadPool(BatchContext, void).init(
+        allocator,
+        actual_threads,
+        batchWorker,
+        ctx,
+        file_paths.len,
+        1, // chunk_size: 1 file per work unit
+    );
+    defer pool.deinit();
+
+    try pool.run();
+
+    // Open output writer and write results in input order.
+    const out_file: ?std.fs.File = if (params.output_path) |path|
+        std.fs.cwd().createFile(path, .{}) catch |err| {
+            cli.stderrPrint("error: cannot create output '{s}': {s}\n", .{ path, @errorName(err) });
+            return err;
+        }
+    else
+        null;
+    defer if (out_file) |f| f.close();
+
+    const raw_file = out_file orelse std.fs.File.stdout();
+    var out_buf: [65536]u8 = undefined;
+    var writer = raw_file.writer(&out_buf);
+    const w = &writer.interface;
+
+    var success_count: usize = 0;
+    for (results, 0..) |result, idx| {
+        // Write JSON bytes in input order.
+        try w.writeAll(result.json_bytes);
+
+        // Progress reporting to stderr.
+        if (!result.is_error) {
+            success_count += 1;
+            const elapsed_s = @as(f64, @floatFromInt(result.elapsed_ns)) / 1_000_000_000.0;
+            cli.stderrPrint("[{d}/{d}] {s} done ({d:.1}s)\n", .{ idx + 1, file_paths.len, result.path, elapsed_s });
+        } else {
+            cli.stderrPrint("[{d}/{d}] {s} error\n", .{ idx + 1, file_paths.len, result.path });
+        }
+    }
+
+    // Flush output.
+    try w.flush();
+
+    // Print summary.
+    printSummary(success_count, file_paths.len, timer);
+
+    // Exit code: 1 if all files failed, 0 otherwise.
+    if (success_count == 0) {
+        std.process.exit(1);
+    }
+}
+
+/// Print batch processing summary to stderr.
+fn printSummary(success_count: usize, total: usize, timer: ?std.time.Timer) void {
+    if (timer) |t| {
+        var t_mut = t;
+        const total_ns = t_mut.read();
         const total_s = @as(f64, @floatFromInt(total_ns)) / 1_000_000_000.0;
         cli.stderrPrint("Processed {d}/{d} files successfully ({d:.1}s)\n", .{
             success_count,
-            file_paths.len,
+            total,
             total_s,
         });
     } else {
         cli.stderrPrint("Processed {d}/{d} files successfully\n", .{
             success_count,
-            file_paths.len,
+            total,
         });
-    }
-
-    // Exit code: 1 if all files failed, 0 otherwise.
-    if (success_count == 0) {
-        std.process.exit(1);
     }
 }
 

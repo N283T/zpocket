@@ -8,6 +8,7 @@ const types = @import("types.zig");
 const amino_acid = @import("amino_acid.zig");
 const sasa = @import("sasa.zig");
 const convex_hull = @import("convex_hull.zig");
+const simd_mod = @import("simd.zig");
 
 // ===== Internal Helpers =====
 
@@ -60,14 +61,38 @@ fn computeBoundingBox(spheres: []const types.AlphaSphere, indices: []const u32, 
 ///
 /// fpocket checks (ray + correct)² > dist² (voronoi.c:1219), where
 /// correct = -1.6 shrinks each sphere by 1.6 Å.
+///
+/// SIMD: batches 4 spheres at a time with per-sphere thresholds,
+/// using @reduce(.Or) for early exit.
 fn isInsidePocket(
     p: [3]f64,
     spheres: []const types.AlphaSphere,
     indices: []const u32,
     correction: f64,
 ) bool {
-    for (indices) |idx| {
-        const s = &spheres[idx];
+    const n = indices.len;
+    var i: usize = 0;
+
+    // SIMD batch: 4 spheres at a time with per-sphere thresholds.
+    while (i + 4 <= n) : (i += 4) {
+        const s0 = spheres[indices[i]];
+        const s1 = spheres[indices[i + 1]];
+        const s2 = spheres[indices[i + 2]];
+        const s3 = spheres[indices[i + 3]];
+        const targets = [4][3]f64{ s0.center, s1.center, s2.center, s3.center };
+        const dist_sq = simd_mod.distanceSquaredBatch4(p, targets);
+        const dist_v: @Vector(4, f64) = dist_sq;
+        const r0 = s0.radius + correction;
+        const r1 = s1.radius + correction;
+        const r2 = s2.radius + correction;
+        const r3 = s3.radius + correction;
+        const thresholds = @Vector(4, f64){ r0 * r0, r1 * r1, r2 * r2, r3 * r3 };
+        if (@reduce(.Or, dist_v < thresholds)) return true;
+    }
+
+    // Scalar tail for remaining spheres.
+    while (i < n) : (i += 1) {
+        const s = spheres[indices[i]];
         const eff_r = s.radius + correction;
         const dx = s.center[0] - p[0];
         const dy = s.center[1] - p[1];
@@ -94,6 +119,9 @@ const PairwiseStats = struct {
 /// Compute alpha sphere density and maximum pairwise distance.
 /// density = sum_of_all_pairwise_distances / (n*(n-1)/2).
 /// max_dist = maximum Euclidean distance between any two sphere centers.
+///
+/// SIMD: batches 4 j-targets at a time using distanceSquaredBatch4,
+/// then takes sqrt per element for sum/max accumulation.
 fn calcPairwiseStats(spheres: []const types.AlphaSphere, indices: []const u32) PairwiseStats {
     const n = indices.len;
     if (n < 2) return .{ .density = 0.0, .max_dist = 0.0 };
@@ -103,7 +131,26 @@ fn calcPairwiseStats(spheres: []const types.AlphaSphere, indices: []const u32) P
 
     for (0..n) |i| {
         const ci = spheres[indices[i]].center;
-        for (i + 1..n) |j| {
+        var j: usize = i + 1;
+
+        // SIMD batch: 4 j-targets at a time.
+        while (j + 4 <= n) : (j += 4) {
+            const targets = [4][3]f64{
+                spheres[indices[j]].center,
+                spheres[indices[j + 1]].center,
+                spheres[indices[j + 2]].center,
+                spheres[indices[j + 3]].center,
+            };
+            const dist_sq = simd_mod.distanceSquaredBatch4(ci, targets);
+            inline for (0..4) |k| {
+                const d = @sqrt(dist_sq[k]);
+                sum += d;
+                if (d > max_d) max_d = d;
+            }
+        }
+
+        // Scalar tail for remaining j-indices.
+        while (j < n) : (j += 1) {
             const cj = spheres[indices[j]].center;
             const dx = ci[0] - cj[0];
             const dy = ci[1] - cj[1];
@@ -121,6 +168,9 @@ fn calcPairwiseStats(spheres: []const types.AlphaSphere, indices: []const u32) P
 /// Mean local hydrophobic density: for each apolar sphere, count how many
 /// other apolar spheres overlap (distance between centers <= sum of radii),
 /// then average over all apolar spheres.
+///
+/// SIMD: batches 4 j-targets at a time, eliminates sqrt by comparing
+/// dist_sq <= (r_i + r_j)^2 (equivalent for non-negative values).
 fn calcMeanLocalHydDensity(spheres: []const types.AlphaSphere, indices: []const u32) f64 {
     const n = indices.len;
     var total_neighbors: f64 = 0.0;
@@ -131,16 +181,42 @@ fn calcMeanLocalHydDensity(spheres: []const types.AlphaSphere, indices: []const 
         if (!si.is_apolar) continue;
 
         var neighbors: u32 = 0;
-        for (0..n) |j| {
-            if (i == j) continue;
+        var j: usize = 0;
+
+        // SIMD batch: 4 j-targets at a time.
+        while (j + 4 <= n) : (j += 4) {
+            const targets = [4][3]f64{
+                spheres[indices[j]].center,
+                spheres[indices[j + 1]].center,
+                spheres[indices[j + 2]].center,
+                spheres[indices[j + 3]].center,
+            };
+            const dist_sq = simd_mod.distanceSquaredBatch4(si.center, targets);
+            inline for (0..4) |k| {
+                const jk = j + k;
+                if (jk != i) {
+                    const sj = spheres[indices[jk]];
+                    if (sj.is_apolar) {
+                        const sum_r = si.radius + sj.radius;
+                        if (dist_sq[k] <= sum_r * sum_r) {
+                            neighbors += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Scalar tail for remaining j-indices.
+        while (j < n) : (j += 1) {
+            if (j == i) continue;
             const sj = spheres[indices[j]];
             if (!sj.is_apolar) continue;
-
             const dx = si.center[0] - sj.center[0];
             const dy = si.center[1] - sj.center[1];
             const dz = si.center[2] - sj.center[2];
-            const d = @sqrt(dx * dx + dy * dy + dz * dz);
-            if (d <= si.radius + sj.radius) {
+            const dist_sq_scalar = dx * dx + dy * dy + dz * dz;
+            const sum_r = si.radius + sj.radius;
+            if (dist_sq_scalar <= sum_r * sum_r) {
                 neighbors += 1;
             }
         }
@@ -992,4 +1068,94 @@ test "calcAtomContactStats: known atoms with mixed polarity" {
     try std.testing.expectApproxEqAbs(@as(f64, 20.0), stats.flexibility, 1e-12);
     // prop_polar_atoms = 2/3 * 100 = 66.666...%
     try std.testing.expectApproxEqAbs(@as(f64, 200.0 / 3.0), stats.prop_polar_atoms, 1e-10);
+}
+
+test "calcPairwiseStats: SIMD path with 6 spheres" {
+    // 6 spheres along x-axis at 0,1,2,3,4,5.
+    // For i=0, j starts at 1 and j+4=5 <= 6, so the SIMD batch loop is entered.
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 1, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 2, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 3, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 4, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 5, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+    const result = calcPairwiseStats(&spheres, &[_]u32{ 0, 1, 2, 3, 4, 5 });
+    // 15 pairs: (0,1)=1 (0,2)=2 (0,3)=3 (0,4)=4 (0,5)=5
+    //           (1,2)=1 (1,3)=2 (1,4)=3 (1,5)=4
+    //           (2,3)=1 (2,4)=2 (2,5)=3
+    //           (3,4)=1 (3,5)=2
+    //           (4,5)=1
+    // sum = 5+4+3+2+1 + 4+3+2+1 + 3+2+1 + 2+1 + 1 = 35
+    // density = 35 / 15 = 2.333...
+    // max_dist = 5.0
+    try std.testing.expectApproxEqAbs(@as(f64, 35.0 / 15.0), result.density, 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 5.0), result.max_dist, 1e-12);
+}
+
+test "calcMeanLocalHydDensity: SIMD path with 5 apolar spheres" {
+    // 5 apolar spheres at (0,0,0), (1,0,0), (2,0,0), (3,0,0), (4,0,0), radius=3.
+    // For sphere 0: j starts at 0, j+4=4 <= 5, so SIMD batch is entered.
+    // Each sphere overlaps its neighbors (radius sum = 6 > distance for all pairs within 6 apart).
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 1, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 2, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 3, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 4, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+    const result = calcMeanLocalHydDensity(&spheres, &[_]u32{ 0, 1, 2, 3, 4 });
+    // For each sphere: all other 4 are apolar and overlap (sum_r=6, max dist=4 < 6).
+    // Each sphere has 4 neighbors → mean = (4+4+4+4+4)/5 = 4.0
+    try std.testing.expectApproxEqAbs(@as(f64, 4.0), result, 1e-12);
+}
+
+test "isInsidePocket: SIMD path with 5 spheres" {
+    // 5 spheres ensure the SIMD batch loop (i + 4 <= n) is entered.
+    // Sphere 0 at origin with radius 5.0 (corrected: 5.0 - 1.6 = 3.4).
+    // Point (1,0,0) is inside corrected sphere 0: dist²=1 < 3.4²=11.56.
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 5.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 20, 0, 0 }, .radius = 2.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 40, 0, 0 }, .radius = 2.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 60, 0, 0 }, .radius = 2.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 80, 0, 0 }, .radius = 2.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+
+    // Point inside sphere 0 (after correction = -1.6).
+    try std.testing.expect(isInsidePocket(
+        .{ 1.0, 0.0, 0.0 },
+        &spheres,
+        &[_]u32{ 0, 1, 2, 3, 4 },
+        -1.6,
+    ));
+
+    // Point far from all spheres.
+    try std.testing.expect(!isInsidePocket(
+        .{ -50.0, 0.0, 0.0 },
+        &spheres,
+        &[_]u32{ 0, 1, 2, 3, 4 },
+        -1.6,
+    ));
+}
+
+test "isInsidePocket: SIMD path hit in batch indices 2-3" {
+    // Ensure the SIMD path correctly detects a hit in indices 2 or 3 of the 4-wide batch.
+    // Spheres 0-3 far away, sphere 4 (scalar tail) also far. Place hit at sphere 2.
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 100, 0, 0 }, .radius = 2.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 200, 0, 0 }, .radius = 2.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 0, 0, 0 }, .radius = 5.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true }, // HIT
+        .{ .center = .{ 300, 0, 0 }, .radius = 2.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 400, 0, 0 }, .radius = 2.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+
+    // Point (1,0,0) is inside sphere 2 (corrected radius = 5.0 - 1.6 = 3.4, dist = 1.0).
+    try std.testing.expect(isInsidePocket(
+        .{ 1.0, 0.0, 0.0 },
+        &spheres,
+        &[_]u32{ 0, 1, 2, 3, 4 },
+        -1.6,
+    ));
 }

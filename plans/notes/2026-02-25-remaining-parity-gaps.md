@@ -36,32 +36,33 @@ min-max normalization of `nas_norm` (number of alpha spheres, normalized).
 - Top ~15 pockets are unaffected.
 - MC Volume noise does NOT affect ranking (volume is not in scoring formula).
 
-### Root Cause (INVESTIGATED)
+### Root Cause (INVESTIGATED): fpocket stdio Buffer Flush Bug
 
 See `plans/notes/2026-02-25-pre-norm-pocket-count-investigation.md` for full analysis.
 
-zpocket's Quickhull4D produces **126 more Delaunay tetrahedra** than fpocket's qvoronoi
-on tiny.pdb (673 vs 547 valid tetrahedra). These extra tetrahedra arise from
-**cospherical point configurations** — groups of 5+ atoms on a common sphere where the
-Delaunay triangulation is not unique.
+fpocket's `load_vvertices()` in `voronoi.c` has a stdio buffer flush bug:
+`run_qvoronoi()` writes output to `FILE* ftmp`, but `fill_vvertices()` re-opens the
+same file path to read it **before** `fclose(ftmp)` flushes the buffer. This causes
+~126 lines (~126 Delaunay facets) to be missing from the output.
 
-- fpocket's qvoronoi with `Qt` flag resolves degeneracies one way (547 tetrahedra)
-- zpocket's Quickhull4D resolves them differently (673 tetrahedra, a superset)
-- 8 of the 126 extra tetrahedra produce alpha spheres passing all filters
-- These 8 extra spheres create 1-2 additional pre-normalization pockets
+**zpocket is correct.** Standalone `qdelaunay Qt` and `qvoronoi p i Pp Qz Qt` both
+produce 673 tetrahedra on tiny.pdb, matching zpocket's Quickhull4D exactly.
+fpocket only reads 547 due to the unflushed buffer.
 
-All 96 fpocket alpha spheres match zpocket exactly (center + radius within 1e-4).
-The difference is purely additive: zpocket has everything fpocket has, plus extras.
+- 8 of the 126 missing tetrahedra produce alpha spheres passing all filters
+- These 8 missing spheres cause fpocket to have fewer pre-normalization pockets
+- Adding `fflush(ftmp)` after `run_qvoronoi()` in fpocket would fix the bug
 
 ### Resolution
 
-**Accepted as inherent.** The difference is unfixable without replacing zpocket's
-Delaunay with qhull, which would defeat the pure-Zig goal. The impact is minimal:
-only low-scoring pockets (rank 16+) are affected.
+**zpocket is correct; fpocket has a bug.** No changes needed in zpocket.
+A one-line fix (`fflush(ftmp)`) in fpocket's `voronoi.c` would eliminate the
+difference. This could be submitted as a PR to fpocket.
 
 ### Priority
 
-Low. Documented and understood. No action needed.
+Low. Documented and understood. The difference only affects low-scoring pockets
+(rank 16+) and disappears after final filtering.
 
 ---
 
@@ -111,5 +112,5 @@ None. No impact on ranking or biological interpretation.
 
 | Gap | Impact on ranking | Priority | Status |
 |-----|-------------------|----------|--------|
-| Pre-norm pocket count | Rank 16+ swaps | Low | Investigated, inherent (cospherical degeneracy) |
+| Pre-norm pocket count | Rank 16+ swaps | Low | Investigated: fpocket buffer flush bug, zpocket is correct |
 | MC Volume noise | None | None | Accepted (different RNG) |

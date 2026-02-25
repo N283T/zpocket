@@ -38,38 +38,28 @@ min-max normalization of `nas_norm` (number of alpha spheres, normalized).
 
 ### Root Cause
 
-Delaunay triangulation numerical differences:
-- zpocket uses native Zig 4D Quickhull (f64 throughout).
-- fpocket uses external qvoronoi (qhull) via temp files.
-- Floating-point rounding order differs, producing 1-2 extra/missing tetrahedra
-  at degenerate or near-degenerate configurations.
-- Different tetrahedra -> different alpha spheres -> different clusters ->
-  different pre-normalization pocket set.
+**fpocket stdio buffer flush bug** (not Delaunay numerical differences).
 
-### Investigation Approach
+fpocket's `voronoi.c:load_vvertices()` calls `run_qvoronoi()` which writes
+to `FILE *ftmp`, then `fill_vvertices()` re-opens the same file by path
+before `fclose(ftmp)` flushes the stdio buffer. This loses ~126 Delaunay
+facets (the tail of qvoronoi's output still sitting in the write buffer).
 
-1. **Identify the extra pockets**: Compare zpocket's pre-normalization pocket
-   list (all clusters, before dropLowQualityPockets) with fpocket's.
-   Add temporary JSON dump of pre-filter pockets in both.
+- Standalone `qdelaunay Qt` produces 673 tetrahedra on tiny.pdb
+- zpocket's 4D Quickhull produces 673 tetrahedra (exact match)
+- fpocket only reads 547 tetrahedra (126 missing due to unflushed buffer)
+- Fix: add `fflush(ftmp)` after `run_qvoronoi()` (1 line)
 
-2. **Trace to alpha spheres**: The extra pockets likely contain alpha spheres
-   from tetrahedra that only appear in one implementation. Compare alpha
-   sphere lists (center + radius) between zpocket and fpocket.
+See `fpocket-issue-fflush-bug.md` for full write-up.
 
-3. **Trace to tetrahedra**: Find the tetrahedra producing the extra spheres.
-   Check if they involve near-degenerate point configurations (coplanar or
-   nearly-coplanar atoms). These are the tetrahedra where qhull and Quickhull
-   make different convex hull decisions.
-
-4. **Possible fixes**:
-   - Apply the same perturbation/joggle as qhull (`Qt` flag).
-   - Post-filter alpha spheres more aggressively (e.g., circumradius tolerance).
-   - Accept the difference as inherent to different Delaunay implementations.
+Additionally, a **second bug** (`nvert<=1` guard missing in descriptors.c)
+causes `as_density_norm = nan` and `as_max_dst_norm` to be offset.
+See `fpocket-verification-guide.md` for details.
 
 ### Priority
 
-Low-medium. The difference only affects low-scoring pockets (rank 16+) that
-are biologically less interesting. Top pockets match exactly.
+None for zpocket. Both issues are fpocket bugs. zpocket matches standalone
+qhull exactly and handles edge cases correctly.
 
 ---
 

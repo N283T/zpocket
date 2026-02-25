@@ -52,22 +52,16 @@ pub const BfactorStats = struct {
 /// Compute global B-factor statistics from atom data.
 ///
 /// fpocket accumulates `pdb->avg_bfactor += atom->bfactor` in float,
-/// then divides by (natoms - num_h_atoms) as float. We replicate this
-/// f32 accumulation to match borderline filter results.
-///
-/// fpocket bug (replicated): min_bfactor is initialized to 0.0 and only
-/// updated if `atom->bfactor < min_bfactor`. Since B-factors are typically
-/// non-negative, min stays at 0.0. This inflates bf_range_quarter =
-/// (max - 0) / 4, making the sdbf > bf_range_quarter condition harder to
-/// satisfy, so fewer spheres are rejected by the B-factor filter.
+/// then divides by (natoms - num_h_atoms) as float. We use f32
+/// accumulation to match fpocket's C float precision on borderline
+/// filter decisions.
 pub fn computeBfactorStats(bfactors: []const f64) BfactorStats {
     if (bfactors.len == 0) return .{ .avg = 0.0, .min = 0.0, .max = 0.0 };
 
+    const first: f32 = @floatCast(bfactors[0]);
     var sum: f32 = 0.0;
-    // fpocket initializes min/max to 0.0, not to first element's value.
-    // This causes min to stay at 0.0 when all bfactors are positive.
-    var lo: f32 = 0.0;
-    var hi: f32 = 0.0;
+    var lo: f32 = first;
+    var hi: f32 = first;
     for (bfactors) |bf| {
         const bf32: f32 = @floatCast(bf);
         sum += bf32;

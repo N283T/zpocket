@@ -4,77 +4,47 @@ Date: 2026-02-25
 
 ## Status
 
-Pocket counts match exactly across all 5 mini_bench structures (1, 4, 15, 52, 151)
-and all 10 fpocket mdpocket test structures (14, 18, 20, 23, 21, 18, 18, 17, 15, 18).
-All non-volume descriptors match within 0.001 on rank-aligned pockets.
-Top ~15 pockets rank identically on all structures.
+With fpocket verification patches applied (3 bug fixes), pocket counts match
+exactly across all 15 test structures:
 
-Two remaining issues are documented below.
+- 5 mini_bench: 1, 4, 15, 52, 151
+- 10 mdpocket test: 14, 18, 20, 22, 21, 18, 18, 17, 14, 18
+
+All non-volume descriptors match within 0.001 on rank-aligned pockets.
+
+Note: counts differ from unpatched fpocket on structures affected by the
+min_bfactor bug (e.g. 3pa4: patched=22, unpatched=23; 5opu: patched=14,
+unpatched=17). The patched values are biologically correct.
+
+One remaining gap is documented below.
 
 ---
 
-## 1. Pre-Normalization Pocket Count Mismatch
+## 1. fpocket Bugs Fixed in Verification Patches
 
-### Symptom
-
-The number of pockets BEFORE the drop-low-quality filter differs slightly:
-
-| Structure | zpocket | fpocket | delta |
-|-----------|---------|---------|-------|
-| tiny      | 25      | 23      | +2    |
-| small     | 76      | 76      | 0     |
-| medium    | 312     | 311     | +1    |
-| large     | ?       | ?       | ~1-2  |
-
-Final (post-filter) counts match exactly, but the pre-filter set affects
-min-max normalization of `nas_norm` (number of alpha spheres, normalized).
-
-### Impact on Ranking
-
-- `nas_norm` is used in `pocketScore` with coefficient 0.48461469.
-- A different min/max changes normalization by O(0.001) for low-scoring pockets.
-- Causes rank swaps starting around rank 16 on large.pdb (score diff ~0.003).
-- Top ~15 pockets are unaffected.
-- MC Volume noise does NOT affect ranking (volume is not in scoring formula).
-
-### Root Cause: fpocket Bugs (Not Delaunay Differences)
-
-Two fpocket bugs contribute to the mismatch:
+Three fpocket bugs were identified and fixed. See `fpocket-verification-patches-README.md`
+for details and `fpocket-verification.patch` to apply.
 
 **Bug #1: stdio buffer flush** (`voronoi.c`)
 
 fpocket's `load_vvertices()` calls `run_qvoronoi()` which writes to
 `FILE *ftmp`, then `fill_vvertices()` re-opens the same file by path
 before `fclose(ftmp)` flushes the stdio buffer. This loses ~126 Delaunay
-facets (the tail of qvoronoi's output still in the write buffer).
-
-- Standalone `qdelaunay Qt` produces 673 tetrahedra on tiny.pdb
-- zpocket's 4D Quickhull produces 673 tetrahedra (exact match)
-- fpocket only reads 547 tetrahedra (126 missing due to unflushed buffer)
-- Fix: add `fflush(ftmp)` after `run_qvoronoi()` (1 line)
-
-See `fpocket-issue-fflush-bug.md` for full write-up.
+facets. Fix: add `fflush(ftmp)` after `run_qvoronoi()`.
 
 **Bug #2: missing `nvert<=1` guard** (`descriptors.c`)
 
 For 1-sphere pockets, `as_density = 0/0 = nan` and `as_max_dst = -1`
-(sentinel). These poison normalization min/max in `set_normalized_descriptors()`.
+(sentinel). These poison normalization min/max for ALL pockets.
+Fix: extend `nvert==0` guard to `nvert<=1`.
 
-- `as_density_norm = nan` for all pockets (nan poisons all comparisons)
-- `as_max_dst_norm` ~2.5% off (sentinel -1 stretches range)
+**Bug #3: min_bfactor = 0.0 initialization** (`rpdb.c`)
 
-See `fpocket-verification-guide.md` for full trace.
+`min_bfactor` initialized to 0.0, never updated for positive B-factors.
+Inflates `bf_range_quarter = (max - 0) / 4` in the B-factor heterogeneity
+filter, making it too permissive. Fix: initialize to `FLT_MAX`.
 
-### Resolution
-
-**zpocket is correct; fpocket has bugs.** No changes needed in zpocket.
-Verification patches: `fpocket-verification.patch` (2 fixes, can be applied
-with `git am`).
-
-### Priority
-
-None for zpocket. Both issues are fpocket bugs. zpocket matches standalone
-qhull exactly and handles edge cases correctly.
+zpocket implements the correct behavior for all three.
 
 ---
 
@@ -102,10 +72,6 @@ Different random number generators:
 Algorithm is identical: -1.6 correction, 100 reps x 300 samples, averaged.
 Expected value matches; actual values differ due to different random sequences.
 
-Statistical analysis: for 30,000 total samples and typical fill ratio p~0.1-0.2,
-the standard error of comparing two independent MC estimates is ~2-4% (1 sigma).
-Observed differences are within 2 sigma.
-
 ### Priority
 
 None. No impact on ranking or biological interpretation.
@@ -116,5 +82,5 @@ None. No impact on ranking or biological interpretation.
 
 | Gap | Impact on ranking | Priority | Status |
 |-----|-------------------|----------|--------|
-| Pre-norm pocket count | Rank 16+ swaps | None | fpocket bugs (fflush + nvert<=1), zpocket correct |
+| fpocket bugs (3) | Rank 16+ swaps (unpatched) | None | Fixed in verification patches; zpocket correct |
 | MC Volume noise | None | None | Accepted (different RNG) |

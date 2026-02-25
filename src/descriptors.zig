@@ -29,6 +29,7 @@ const BoundingBox = struct {
 /// including the if/else-if pattern where updating min in one dimension skips the max
 /// check for that same vertex.
 fn computeBoundingBox(spheres: []const types.AlphaSphere, indices: []const u32, correction: f64) BoundingBox {
+    std.debug.assert(indices.len > 0);
     var bb: BoundingBox = undefined;
 
     for (indices, 0..) |idx, i| {

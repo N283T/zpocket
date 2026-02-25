@@ -151,9 +151,7 @@ pub fn calcPocketSasa(
 
         var nnexposed: u32 = 0;
 
-        var pt_idx: u32 = 0;
         for (pts) |pt| {
-            defer pt_idx += 1;
             // fpocket: tx = cura->x + curpts[3*k] * (cura->radius + M_PROBE_SIZE);
             // M_PROBE_SIZE is double 1.4, so:
             //   (cura->radius + M_PROBE_SIZE) → float + double = double

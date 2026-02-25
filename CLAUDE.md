@@ -70,4 +70,12 @@ because it is part of fpocket's intentional (if accidental) filtering logic.
 - **SIMD vectorization**: Batch distance calculations in clustering and descriptors (`src/simd.zig`)
 - **Multi-threaded batch**: File-level parallelism via `--threads N` (default: auto-detect CPU count)
 - **Multi-threaded MD**: Frame-level parallelism via `--threads N` (default: auto-detect CPU count)
-- **Thread pool**: Generic `ThreadPool(Context, Result)` with atomic work-stealing (`src/thread_pool.zig`)
+- **Thread pool**: Generic `ThreadPool(Context, Result)` with atomic chunk claiming (`src/thread_pool.zig`)
+
+## Tools
+
+- **zigdoc**: CLI for Zig standard library documentation lookup. Installed at `~/.local/bin/zigdoc`.
+  - Usage: `zigdoc std.Thread.spawn`, `zigdoc std.mem.Allocator`
+  - Source: `$(ghq root)/github.com/rockorager/zigdoc`
+  - Build: `cd $(ghq root)/github.com/rockorager/zigdoc && zig build -Doptimize=ReleaseFast --prefix ~/.local`
+  - Skills `/reference-zig` and `/improve-zig` use zigdoc internally

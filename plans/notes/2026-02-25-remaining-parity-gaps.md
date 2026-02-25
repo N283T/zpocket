@@ -36,33 +36,44 @@ min-max normalization of `nas_norm` (number of alpha spheres, normalized).
 - Top ~15 pockets are unaffected.
 - MC Volume noise does NOT affect ranking (volume is not in scoring formula).
 
-### Root Cause (INVESTIGATED): fpocket stdio Buffer Flush Bug
+### Root Cause: fpocket Bugs (Not Delaunay Differences)
 
-See `plans/notes/2026-02-25-pre-norm-pocket-count-investigation.md` for full analysis.
+Two fpocket bugs contribute to the mismatch:
 
-fpocket's `load_vvertices()` in `voronoi.c` has a stdio buffer flush bug:
-`run_qvoronoi()` writes output to `FILE* ftmp`, but `fill_vvertices()` re-opens the
-same file path to read it **before** `fclose(ftmp)` flushes the buffer. This causes
-~126 lines (~126 Delaunay facets) to be missing from the output.
+**Bug #1: stdio buffer flush** (`voronoi.c`)
 
-**zpocket is correct.** Standalone `qdelaunay Qt` and `qvoronoi p i Pp Qz Qt` both
-produce 673 tetrahedra on tiny.pdb, matching zpocket's Quickhull4D exactly.
-fpocket only reads 547 due to the unflushed buffer.
+fpocket's `load_vvertices()` calls `run_qvoronoi()` which writes to
+`FILE *ftmp`, then `fill_vvertices()` re-opens the same file by path
+before `fclose(ftmp)` flushes the stdio buffer. This loses ~126 Delaunay
+facets (the tail of qvoronoi's output still in the write buffer).
 
-- 8 of the 126 missing tetrahedra produce alpha spheres passing all filters
-- These 8 missing spheres cause fpocket to have fewer pre-normalization pockets
-- Adding `fflush(ftmp)` after `run_qvoronoi()` in fpocket would fix the bug
+- Standalone `qdelaunay Qt` produces 673 tetrahedra on tiny.pdb
+- zpocket's 4D Quickhull produces 673 tetrahedra (exact match)
+- fpocket only reads 547 tetrahedra (126 missing due to unflushed buffer)
+- Fix: add `fflush(ftmp)` after `run_qvoronoi()` (1 line)
+
+See `fpocket-issue-fflush-bug.md` for full write-up.
+
+**Bug #2: missing `nvert<=1` guard** (`descriptors.c`)
+
+For 1-sphere pockets, `as_density = 0/0 = nan` and `as_max_dst = -1`
+(sentinel). These poison normalization min/max in `set_normalized_descriptors()`.
+
+- `as_density_norm = nan` for all pockets (nan poisons all comparisons)
+- `as_max_dst_norm` ~2.5% off (sentinel -1 stretches range)
+
+See `fpocket-verification-guide.md` for full trace.
 
 ### Resolution
 
-**zpocket is correct; fpocket has a bug.** No changes needed in zpocket.
-A one-line fix (`fflush(ftmp)`) in fpocket's `voronoi.c` would eliminate the
-difference. This could be submitted as a PR to fpocket.
+**zpocket is correct; fpocket has bugs.** No changes needed in zpocket.
+Verification patches: `fpocket-verification.patch` (2 fixes, can be applied
+with `git am`).
 
 ### Priority
 
-Low. Documented and understood. The difference only affects low-scoring pockets
-(rank 16+) and disappears after final filtering.
+None for zpocket. Both issues are fpocket bugs. zpocket matches standalone
+qhull exactly and handles edge cases correctly.
 
 ---
 
@@ -94,14 +105,6 @@ Statistical analysis: for 30,000 total samples and typical fill ratio p~0.1-0.2,
 the standard error of comparing two independent MC estimates is ~2-4% (1 sigma).
 Observed differences are within 2 sigma.
 
-### Possible Improvements
-
-- Not worth fixing for parity (different RNG, same expected value).
-- Could increase `mc_iterations` for lower variance (e.g., 3000 -> ~0.5% SE),
-  but this is 10x slower and fpocket uses 300.
-- Could replicate C `rand()` with same seed, but fpocket's seed is `time(NULL)`
-  so exact matching is impossible anyway.
-
 ### Priority
 
 None. No impact on ranking or biological interpretation.
@@ -112,5 +115,5 @@ None. No impact on ranking or biological interpretation.
 
 | Gap | Impact on ranking | Priority | Status |
 |-----|-------------------|----------|--------|
-| Pre-norm pocket count | Rank 16+ swaps | Low | Investigated: fpocket buffer flush bug, zpocket is correct |
+| Pre-norm pocket count | Rank 16+ swaps | None | fpocket bugs (fflush + nvert<=1), zpocket correct |
 | MC Volume noise | None | None | Accepted (different RNG) |

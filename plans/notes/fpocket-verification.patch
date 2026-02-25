@@ -1,0 +1,80 @@
+From ae3477b1b8eedf8ce4431aff77543614620a268b Mon Sep 17 00:00:00 2001
+From: N283T <w255508b@yokohama-cu.ac.jp>
+Date: Wed, 25 Feb 2026 16:28:45 +0900
+Subject: [PATCH 1/2] fix: flush qvoronoi output buffer before reading results
+
+In load_vvertices(), run_qvoronoi() writes output to FILE *ftmp, but
+fill_vvertices() re-opens the same file by path to read it. Since
+fclose(ftmp) happens after the read, data remaining in stdio's write
+buffer is silently lost.
+
+On a small protein (AlphaFold AF-P0DSH8-F1, 122 heavy atoms), this
+causes ~126 Delaunay facets to be missing from the output file, reducing
+the number of detected Voronoi vertices from 104 to 96.
+
+The input file (fvoro) already has the correct fflush+rewind pattern on
+line 134-135. Apply the same fflush to the output file (ftmp).
+---
+ src/voronoi.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/voronoi.c b/src/voronoi.c
+index 2e36864..77d9c54 100644
+--- a/src/voronoi.c
++++ b/src/voronoi.c
+@@ -136,6 +136,7 @@ s_lst_vvertice *load_vvertices(s_pdb *pdb, s_fparams *params, float xshift, floa
+
+         // int status = system("qvoronoi p i Pp Fn < voro_tmp.dat > voro.tmp") ;
+         run_qvoronoi(fvoro, ftmp);
++        fflush(ftmp);
+         int status = M_VORONOI_SUCCESS;
+
+         if (status == M_VORONOI_SUCCESS)
+--
+2.52.0
+
+
+From 9bfb0b241aabf037ae3afa1b144ba21c3b858289 Mon Sep 17 00:00:00 2001
+From: N283T <w255508b@yokohama-cu.ac.jp>
+Date: Wed, 25 Feb 2026 17:18:01 +0900
+Subject: [PATCH 2/2] fix: guard single-vertex pockets against nan density and
+ sentinel max_dst
+
+For pockets with nvert==1, set_descriptors() computed:
+- as_density = 0.0 / 0.0 = nan (no pairwise distances, denominator is 0)
+- as_max_dst = -1.0 (initial sentinel, loop never executes)
+
+These values poisoned set_normalized_descriptors():
+- density_M = density_m = nan -> all comparisons false -> as_density_norm = nan
+- as_max_dst_m = -1 -> stretches normalization range
+
+Extend the existing nvert==0 guard to nvert<=1. For nvert==1, preserve
+valid per-sphere values (masph_sacc, mean_asph_ray, apolar_asphere_prop)
+while zeroing the pairwise metrics (as_density, as_max_dst).
+---
+ src/descriptors.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/src/descriptors.c b/src/descriptors.c
+index 2ee2815..6c9adc2 100644
+--- a/src/descriptors.c
++++ b/src/descriptors.c
+@@ -257,11 +257,12 @@ void set_descriptors(s_atm **atoms, int natoms, s_vvertice **tvert, int nvert,
+ 	desc->as_density = as_density / ((nvert*nvert - nvert) * 0.5) ;
+
+ 	desc->as_max_r = as_max_r ;
+-        if (nvert==0){
+-            desc->apolar_asphere_prop=0.0;
+-            desc->masph_sacc=0.0;
+-            desc->mean_asph_ray=0.0;
++        if (nvert<=1){
++            desc->apolar_asphere_prop= (nvert==0) ? 0.0 : desc->apolar_asphere_prop;
++            desc->masph_sacc= (nvert==0) ? 0.0 : desc->masph_sacc;
++            desc->mean_asph_ray= (nvert==0) ? 0.0 : desc->mean_asph_ray;
+             desc->as_density=0.0;
++            desc->as_max_dst=0.0;
+         }
+
+ }
+--
+2.52.0

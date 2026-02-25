@@ -165,6 +165,27 @@ fn writeDescriptors(jw: *std.json.Stringify, desc: types.Descriptors) !void {
     try jw.objectField("surf_vdw14");
     try jw.write(desc.surf_vdw14);
 
+    try jw.objectField("mean_asph_solv_access");
+    try jw.write(desc.mean_asph_solv_access);
+
+    try jw.objectField("nas_norm");
+    try jw.write(desc.nas_norm);
+
+    try jw.objectField("prop_asapol_norm");
+    try jw.write(desc.prop_asapol_norm);
+
+    try jw.objectField("mean_loc_hyd_dens_norm");
+    try jw.write(desc.mean_loc_hyd_dens_norm);
+
+    try jw.objectField("as_density_norm");
+    try jw.write(desc.as_density_norm);
+
+    try jw.objectField("as_max_dst_norm");
+    try jw.write(desc.as_max_dst_norm);
+
+    try jw.objectField("polarity_score_norm");
+    try jw.write(desc.polarity_score_norm);
+
     try jw.objectField("aa_composition");
     try jw.beginArray();
     for (desc.aa_composition) |count| try jw.write(count);

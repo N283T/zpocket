@@ -188,6 +188,21 @@ pub const Descriptors = struct {
     /// Used in scoring formula (fpocket pscoring.c:245).
     /// 0.0 when fewer than 10 alpha spheres (fpocket convention).
     convex_hull_volume: f64 = 0.0,
+    /// Mean alpha sphere solvent accessibility: for each sphere,
+    /// dist(center, barycenter_of_4_neighbor_atoms) / radius, averaged.
+    mean_asph_solv_access: f64 = 0.0,
+    /// Normalized number of alpha spheres (min-max across pockets).
+    nas_norm: f64 = 0.0,
+    /// Normalized proportion of apolar alpha spheres (min-max across pockets).
+    prop_asapol_norm: f64 = 0.0,
+    /// Normalized mean local hydrophobic density (min-max across pockets).
+    mean_loc_hyd_dens_norm: f64 = 0.0,
+    /// Normalized alpha sphere density (min-max across pockets).
+    as_density_norm: f64 = 0.0,
+    /// Normalized maximum alpha sphere distance (min-max across pockets).
+    as_max_dst_norm: f64 = 0.0,
+    /// Normalized polarity score (min-max across pockets).
+    polarity_score_norm: f64 = 0.0,
 };
 
 /// A detected protein pocket, referencing alpha spheres by index.

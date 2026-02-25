@@ -20,6 +20,12 @@ pub const NormParams = struct {
     prop_asapol_norm: f64,
     /// Normalized mean local hydrophobic density (mean_local_hyd_density).
     mean_loc_hyd_dens_norm: f64,
+    /// Normalized alpha sphere density (min-max across pockets).
+    as_density_norm: f64,
+    /// Normalized maximum alpha sphere distance (min-max across pockets).
+    as_max_dst_norm: f64,
+    /// Normalized polarity score (min-max across pockets).
+    polarity_score_norm: f64,
 };
 
 // ===== Internal Helpers =====
@@ -58,10 +64,14 @@ pub fn normalizeDescriptors(
         const raw_hyd = if (pockets[0].descriptors) |d| d.mean_local_hyd_density else 0.0;
         // NOTE: Result is intentionally NOT clamped to [0,1] — matches fpocket behavior.
         // For structures with low hydrophobic density, this can be negative.
+        // fpocket pocket.c:777-783: single-pocket case sets all three extra norms to 0.0.
         result[0] = NormParams{
             .nas_norm = 0.0,
             .prop_asapol_norm = 0.0,
             .mean_loc_hyd_dens_norm = (raw_hyd - hyd_pop_min) / (hyd_pop_max - hyd_pop_min),
+            .as_density_norm = 0.0,
+            .as_max_dst_norm = 0.0,
+            .polarity_score_norm = 0.0,
         };
         return result;
     }
@@ -73,15 +83,27 @@ pub fn normalizeDescriptors(
     defer allocator.free(prop_vals);
     const hyd_vals = try allocator.alloc(f64, n);
     defer allocator.free(hyd_vals);
+    const density_vals = try allocator.alloc(f64, n);
+    defer allocator.free(density_vals);
+    const max_dst_vals = try allocator.alloc(f64, n);
+    defer allocator.free(max_dst_vals);
+    const polarity_vals = try allocator.alloc(f64, n);
+    defer allocator.free(polarity_vals);
 
     for (pockets, 0..) |p, i| {
         nas_vals[i] = @as(f64, @floatFromInt(p.sphere_indices.len));
         if (p.descriptors) |d| {
             prop_vals[i] = d.prop_apolar_alpha;
             hyd_vals[i] = d.mean_local_hyd_density;
+            density_vals[i] = d.alpha_density;
+            max_dst_vals[i] = d.max_alpha_distance;
+            polarity_vals[i] = @as(f64, @floatFromInt(d.polarity_score));
         } else {
             prop_vals[i] = 0.0;
             hyd_vals[i] = 0.0;
+            density_vals[i] = 0.0;
+            max_dst_vals[i] = 0.0;
+            polarity_vals[i] = 0.0;
         }
     }
 
@@ -92,6 +114,12 @@ pub fn normalizeDescriptors(
     var prop_max = prop_vals[0];
     var hyd_min = hyd_vals[0];
     var hyd_max = hyd_vals[0];
+    var density_min = density_vals[0];
+    var density_max = density_vals[0];
+    var max_dst_min = max_dst_vals[0];
+    var max_dst_max = max_dst_vals[0];
+    var polarity_min = polarity_vals[0];
+    var polarity_max = polarity_vals[0];
 
     for (1..n) |i| {
         nas_min = @min(nas_min, nas_vals[i]);
@@ -100,6 +128,12 @@ pub fn normalizeDescriptors(
         prop_max = @max(prop_max, prop_vals[i]);
         hyd_min = @min(hyd_min, hyd_vals[i]);
         hyd_max = @max(hyd_max, hyd_vals[i]);
+        density_min = @min(density_min, density_vals[i]);
+        density_max = @max(density_max, density_vals[i]);
+        max_dst_min = @min(max_dst_min, max_dst_vals[i]);
+        max_dst_max = @max(max_dst_max, max_dst_vals[i]);
+        polarity_min = @min(polarity_min, polarity_vals[i]);
+        polarity_max = @max(polarity_max, polarity_vals[i]);
     }
 
     // --- Normalize ---
@@ -108,6 +142,9 @@ pub fn normalizeDescriptors(
             .nas_norm = minMaxNorm(nas_vals[i], nas_min, nas_max),
             .prop_asapol_norm = minMaxNorm(prop_vals[i], prop_min, prop_max),
             .mean_loc_hyd_dens_norm = minMaxNorm(hyd_vals[i], hyd_min, hyd_max),
+            .as_density_norm = minMaxNorm(density_vals[i], density_min, density_max),
+            .as_max_dst_norm = minMaxNorm(max_dst_vals[i], max_dst_min, max_dst_max),
+            .polarity_score_norm = minMaxNorm(polarity_vals[i], polarity_min, polarity_max),
         };
     }
 
@@ -170,6 +207,13 @@ pub fn scorePockets(
         if (p.descriptors) |d| {
             p.score = pocketScore(d, norms[i]);
             p.drug_score = drugScore(d, norms[i]);
+            // Store normalized values back into descriptors for JSON output.
+            p.descriptors.?.nas_norm = norms[i].nas_norm;
+            p.descriptors.?.prop_asapol_norm = norms[i].prop_asapol_norm;
+            p.descriptors.?.mean_loc_hyd_dens_norm = norms[i].mean_loc_hyd_dens_norm;
+            p.descriptors.?.as_density_norm = norms[i].as_density_norm;
+            p.descriptors.?.as_max_dst_norm = norms[i].as_max_dst_norm;
+            p.descriptors.?.polarity_score_norm = norms[i].polarity_score_norm;
         } else {
             p.score = 0.0;
             p.drug_score = 0.0;
@@ -300,6 +344,9 @@ test "drug score is always in [0, 1]" {
             .nas_norm = 0.5,
             .prop_asapol_norm = 0.5,
             .mean_loc_hyd_dens_norm = c.hyd,
+            .as_density_norm = 0.0,
+            .as_max_dst_norm = 0.0,
+            .polarity_score_norm = 0.0,
         };
         const d = types.Descriptors{
             .volume = 0.0,
@@ -340,6 +387,9 @@ test "drug score: known inputs produce known output" {
         .nas_norm = 0.5,
         .prop_asapol_norm = 0.5,
         .mean_loc_hyd_dens_norm = 0.8,
+        .as_density_norm = 0.0,
+        .as_max_dst_norm = 0.0,
+        .polarity_score_norm = 0.0,
     };
     const d = types.Descriptors{
         .volume = 0.0,
@@ -380,6 +430,9 @@ test "pocket score: known inputs produce known output" {
         .nas_norm = 0.6,
         .prop_asapol_norm = 0.3,
         .mean_loc_hyd_dens_norm = 0.5,
+        .as_density_norm = 0.0,
+        .as_max_dst_norm = 0.0,
+        .polarity_score_norm = 0.0,
     };
     const d = types.Descriptors{
         .volume = 0.0,
@@ -503,7 +556,7 @@ test "ranking: SASA terms affect pocket order" {
 }
 
 test "pocket score: all-zero inputs produce intercept only" {
-    const norms = NormParams{ .nas_norm = 0.0, .prop_asapol_norm = 0.0, .mean_loc_hyd_dens_norm = 0.0 };
+    const norms = NormParams{ .nas_norm = 0.0, .prop_asapol_norm = 0.0, .mean_loc_hyd_dens_norm = 0.0, .as_density_norm = 0.0, .as_max_dst_norm = 0.0, .polarity_score_norm = 0.0 };
     const d = types.Descriptors{
         .volume = 0.0, .mean_alpha_radius = 0.0, .alpha_density = 0.0,
         .max_alpha_distance = 0.0, .mean_local_hyd_density = 0.0,

@@ -34,21 +34,35 @@ pub const SasaResult = struct {
 
 // ===== Test Point Generation =====
 
-/// Generate M_NSPIRAL evenly-distributed points on the unit sphere
-/// using a Fibonacci (golden section) spiral.
-/// Computed at comptime for zero runtime cost.
-fn getPointsOnSphere() [M_NSPIRAL][3]f64 {
+/// Generate M_NSPIRAL points on the unit sphere, matching fpocket's
+/// `get_points_on_sphere()` in asa.c. fpocket uses `float` (f32) storage
+/// with mixed float/double intermediate arithmetic. We replicate this
+/// exactly to ensure identical self-burial patterns.
+fn getPointsOnSphere() [M_NSPIRAL][3]f32 {
     @setEvalBranchQuota(10_000);
-    var pts: [M_NSPIRAL][3]f64 = undefined;
-    const inc = std.math.pi * (3.0 - @sqrt(5.0));
-    const off = 2.0 / @as(f64, @floatFromInt(M_NSPIRAL));
+    var pts: [M_NSPIRAL][3]f32 = undefined;
+    // fpocket: float inc = M_PI * (3.0 - sqrt(5.0));  (double → float)
+    const inc: f32 = @floatCast(std.math.pi * (3.0 - @sqrt(5.0)));
+    // fpocket: float off = 2.0 / (float)nop;
+    const off: f32 = 2.0 / @as(f32, @floatFromInt(M_NSPIRAL));
 
     for (0..M_NSPIRAL) |k| {
-        const kf: f64 = @floatFromInt(k);
-        const y = kf * off - 1.0 + (off / 2.0);
-        const r = @sqrt(@max(0.0, 1.0 - y * y));
-        const phi = kf * inc;
-        pts[k] = .{ @cos(phi) * r, y, @sin(phi) * r };
+        const kf: f32 = @floatFromInt(k);
+        // fpocket: y = ((float)k) * off - 1.0 + (off / 2.0);
+        // In C: kf*off is float, -1.0 promotes to double, +off/2.0 in double, stored as float.
+        const y: f32 = @floatCast(@as(f64, kf * off) - 1.0 + (@as(f64, off) / 2.0));
+        // fpocket: r = sqrt(1.0 - y*y); y*y is float*float (rounded to f32), then promoted to
+        // double for the subtraction. NOT double*double — clang compiles as fmul.s then fcvt.
+        const yy: f32 = y * y;
+        const r: f32 = @floatCast(@sqrt(1.0 - @as(f64, yy)));
+        // fpocket: phi = k * inc; (int * float = float)
+        const phi: f32 = @as(f32, @floatFromInt(k)) * inc;
+        // fpocket: cos(phi)*r and sin(phi)*r — cos/sin promote to double, *r promotes r, stored as float.
+        pts[k] = .{
+            @floatCast(@cos(@as(f64, phi)) * @as(f64, r)),
+            y,
+            @floatCast(@sin(@as(f64, phi)) * @as(f64, r)),
+        };
     }
     return pts;
 }
@@ -117,30 +131,50 @@ pub fn calcPocketSasa(
     defer allocator.free(sa_list);
 
     // Step 3: SASA loop over unique atoms.
-    var surf_pol: f64 = 0.0;
-    var surf_apol: f64 = 0.0;
+    // fpocket uses float (f32) for atom data and sphere points, but C's
+    // implicit promotion with double constants (M_PROBE_SIZE = 1.4, M_PI)
+    // means many intermediate computations are done in double before being
+    // stored as float. We replicate these promotions exactly.
+    //
+    // probe_radius stays f64 to match C's `M_PROBE_SIZE` (double literal 1.4).
+
+    // Accumulate in f32 to match fpocket's `desc->surf_*` (float).
+    var surf_pol_f32: f32 = 0.0;
+    var surf_apol_f32: f32 = 0.0;
 
     for (unique_atoms) |atom_idx| {
-        const ax = atoms.x[atom_idx];
-        const ay = atoms.y[atom_idx];
-        const az = atoms.z[atom_idx];
-        const expanded_r = atoms.vdw_radius[atom_idx] + probe_radius;
+        // fpocket: cura->x, cura->radius are float.
+        const ax: f32 = @floatCast(atoms.x[atom_idx]);
+        const ay: f32 = @floatCast(atoms.y[atom_idx]);
+        const az: f32 = @floatCast(atoms.z[atom_idx]);
+        const radius_f32: f32 = @floatCast(atoms.vdw_radius[atom_idx]);
 
         var nnexposed: u32 = 0;
 
+        var pt_idx: u32 = 0;
         for (pts) |pt| {
-            const tx = ax + pt[0] * expanded_r;
-            const ty = ay + pt[1] * expanded_r;
-            const tz = az + pt[2] * expanded_r;
+            defer pt_idx += 1;
+            // fpocket: tx = cura->x + curpts[3*k] * (cura->radius + M_PROBE_SIZE);
+            // M_PROBE_SIZE is double 1.4, so:
+            //   (cura->radius + M_PROBE_SIZE) → float + double = double
+            //   curpts[3*k] * double → float * double = double
+            //   cura->x + double → float + double = double
+            //   tx = double → stored as float
+            // fpocket: tx = cura->x + curpts[3*k] * (cura->radius + M_PROBE_SIZE)
+            // Clang -O2 on ARM64 contracts this to fmadd d0, pt, expanded, cura_x
+            // (FMA in double: pt * expanded + cura_x without rounding intermediate product).
+            // Replicate with @mulAdd to match rounding behavior on boundary cases.
+            const expanded: f64 = @as(f64, radius_f32) + probe_radius;
+            const tx: f32 = @floatCast(@mulAdd(f64, @as(f64, pt[0]), expanded, @as(f64, ax)));
+            const ty: f32 = @floatCast(@mulAdd(f64, @as(f64, pt[1]), expanded, @as(f64, ay)));
+            const tz: f32 = @floatCast(@mulAdd(f64, @as(f64, pt[2]), expanded, @as(f64, az)));
 
-            // vrefburried check (fpocket asa.c:305-312):
-            // Start assuming point is NOT in pocket (vrefburried = true).
-            // If it falls inside any alpha sphere where atom_idx is a Delaunay
-            // neighbor, mark it as pocket-facing (vrefburried = false).
+            // vrefburried check (fpocket asa.c:305-312).
+            // ddist(tx,ty,tz, tvert->x, tvert->y, tvert->z) uses all float args.
+            // Comparison: ddist_result <= tvert->ray * tvert->ray (float <= float).
             var vrefburried: bool = true;
             for (indices) |sphere_idx| {
                 const s = &spheres[sphere_idx];
-                // Check if atom_idx is a neighbor of this sphere.
                 var is_neighbor = false;
                 for (s.neighbor_atoms) |n| {
                     if (n == atom_idx) {
@@ -149,31 +183,51 @@ pub fn calcPocketSasa(
                     }
                 }
                 if (is_neighbor) {
-                    const dx = tx - s.center[0];
-                    const dy = ty - s.center[1];
-                    const dz = tz - s.center[2];
-                    const dsq = dx * dx + dy * dy + dz * dz;
-                    if (dsq <= s.radius * s.radius) {
+                    const sx: f32 = @floatCast(s.center[0]);
+                    const sy: f32 = @floatCast(s.center[1]);
+                    const sz: f32 = @floatCast(s.center[2]);
+                    const sray: f32 = @floatCast(s.radius);
+                    // ddist: all float arithmetic (FMA to match clang ARM64)
+                    const dx = tx - sx;
+                    const dy = ty - sy;
+                    const dz = tz - sz;
+                    const dsq = @mulAdd(f32, dz, dz, @mulAdd(f32, dx, dx, dy * dy));
+                    if (dsq <= sray * sray) {
                         vrefburried = false;
                         break;
                     }
                 }
             }
 
-            // Skip points not facing the pocket cavity.
             if (vrefburried) continue;
 
             // Burial check (fpocket asa.c:314-327):
-            // Test point must not be inside any surrounding atom's expanded sphere.
+            // fpocket does NOT skip self-atom here. The `a != cura` check always
+            // evaluates true because `cura` (from get_unique_atoms_DEPRECATED /
+            // Delaunay pdb) and `a` (from pdb_w_lig) are different pointers to
+            // the same atom in separate allocations. We replicate this behavior.
+            //
+            // ddist(tx,ty,tz, a->x,a->y,a->z) → all float → returns float dsq.
+            // Comparison: dsq < (a->radius + M_PROBE_SIZE)² where M_PROBE_SIZE
+            // is double, so the right side is computed in double, and dsq is
+            // promoted to double for the comparison.
             var burried = false;
             for (sa_list) |sa_idx| {
-                if (sa_idx == atom_idx) continue;
-                const sa_expanded = atoms.vdw_radius[sa_idx] + probe_radius;
-                const dx = tx - atoms.x[sa_idx];
-                const dy = ty - atoms.y[sa_idx];
-                const dz = tz - atoms.z[sa_idx];
-                const dsq = dx * dx + dy * dy + dz * dz;
-                if (dsq < sa_expanded * sa_expanded) {
+                // ddist returns float (f32).
+                const sa_x: f32 = @floatCast(atoms.x[sa_idx]);
+                const sa_y: f32 = @floatCast(atoms.y[sa_idx]);
+                const sa_z: f32 = @floatCast(atoms.z[sa_idx]);
+                const dx = tx - sa_x;
+                const dy = ty - sa_y;
+                const dz = tz - sa_z;
+                // fpocket's ddist() compiles to: fmul s1,ydif,ydif; fmadd s0,xdif,xdif,s1; fmadd s0,zdif,zdif,s0
+                // Replicate with @mulAdd to match FMA rounding on ARM64 boundary cases.
+                const dsq: f32 = @mulAdd(f32, dz, dz, @mulAdd(f32, dx, dx, dy * dy));
+                // (a->radius + M_PROBE_SIZE) is float + double = double.
+                // double * double = double. dsq is promoted to double for <.
+                const sa_r: f32 = @floatCast(atoms.vdw_radius[sa_idx]);
+                const sa_expanded_f64: f64 = @as(f64, sa_r) + probe_radius;
+                if (@as(f64, dsq) < sa_expanded_f64 * sa_expanded_f64) {
                     burried = true;
                     break;
                 }
@@ -182,21 +236,24 @@ pub fn calcPocketSasa(
             if (!burried) nnexposed += 1;
         }
 
-        // Area contribution: (4π r² / N_points) × exposed_count
-        const area = (4.0 * std.math.pi * expanded_r * expanded_r /
-            @as(f64, @floatFromInt(M_NSPIRAL))) * @as(f64, @floatFromInt(nnexposed));
+        // fpocket: area = (4*M_PI*(cura->radius+M_PROBE_SIZE)*(cura->radius+M_PROBE_SIZE)
+        //                   /(float)M_NSPIRAL) * nnburried;
+        // All in double (M_PI is double), stored as float.
+        const expanded_f64: f64 = @as(f64, radius_f32) + probe_radius;
+        const area: f32 = @floatCast((4.0 * std.math.pi * expanded_f64 * expanded_f64 /
+            @as(f64, @as(f32, @floatFromInt(M_NSPIRAL)))) * @as(f64, @floatFromInt(nnexposed)));
 
         if (atoms.is_polar[atom_idx]) {
-            surf_pol += area;
+            surf_pol_f32 += area;
         } else {
-            surf_apol += area;
+            surf_apol_f32 += area;
         }
     }
 
     return .{
-        .surf_pol = surf_pol,
-        .surf_apol = surf_apol,
-        .surf_total = surf_pol + surf_apol,
+        .surf_pol = @as(f64, surf_pol_f32),
+        .surf_apol = @as(f64, surf_apol_f32),
+        .surf_total = @as(f64, surf_pol_f32) + @as(f64, surf_apol_f32),
     };
 }
 
@@ -204,6 +261,10 @@ pub fn calcPocketSasa(
 
 /// Collect surrounding atoms: all heavy atoms within (sphere.radius + M_PADDING)
 /// of any pocket alpha sphere center. Matches fpocket's get_surrounding_atoms_idx().
+///
+/// fpocket: ddist(a->x,...,tvert->x,...) returns float. The comparison is
+/// `ddist_f32 < (tvert->ray + M_PADDING)²` where M_PADDING=1.0 (double),
+/// so the right side is double and ddist is promoted to double.
 fn collectSurroundingAtoms(
     allocator: std.mem.Allocator,
     spheres: []const types.AlphaSphere,
@@ -217,18 +278,27 @@ fn collectSurroundingAtoms(
         // Skip hydrogen atoms (element 1).
         if (atoms.element[ai] == 1) continue;
 
-        const ax = atoms.x[ai];
-        const ay = atoms.y[ai];
-        const az = atoms.z[ai];
+        // fpocket atom coords are float.
+        const ax: f32 = @floatCast(atoms.x[ai]);
+        const ay: f32 = @floatCast(atoms.y[ai]);
+        const az: f32 = @floatCast(atoms.z[ai]);
 
         for (indices) |idx| {
             const s = &spheres[idx];
-            const dx = ax - s.center[0];
-            const dy = ay - s.center[1];
-            const dz = az - s.center[2];
-            const dsq = dx * dx + dy * dy + dz * dz;
-            const threshold = s.radius + M_PADDING;
-            if (dsq < threshold * threshold) {
+            // fpocket: ddist(a->x,a->y,a->z, tvert->x,tvert->y,tvert->z) → float.
+            const sx: f32 = @floatCast(s.center[0]);
+            const sy: f32 = @floatCast(s.center[1]);
+            const sz: f32 = @floatCast(s.center[2]);
+            const dx = ax - sx;
+            const dy = ay - sy;
+            const dz = az - sz;
+            // FMA to match clang ARM64's ddist inlining pattern.
+            const dsq: f32 = @mulAdd(f32, dz, dz, @mulAdd(f32, dx, dx, dy * dy));
+            // fpocket: (tvert->ray + M_PADDING) → float + double(1.0) = double.
+            // Comparison: (double)dsq < double * double.
+            const sray: f32 = @floatCast(s.radius);
+            const threshold: f64 = @as(f64, sray) + M_PADDING;
+            if (@as(f64, dsq) < threshold * threshold) {
                 try surrounding.put(@intCast(ai), {});
                 break; // atom already added, move to next
             }
@@ -252,10 +322,13 @@ fn collectSurroundingAtoms(
 test "getPointsOnSphere: 100 points on unit sphere" {
     const pts = comptime getPointsOnSphere();
 
-    // All points should have magnitude ≈ 1.0 (on unit sphere).
+    // Points are f32 (matching fpocket's float). Magnitudes should be ≈ 1.0
+    // within f32 precision (~6e-8 tolerance).
     for (pts) |p| {
-        const mag = @sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
-        try std.testing.expectApproxEqAbs(@as(f64, 1.0), mag, 1e-12);
+        const mag = @sqrt(@as(f64, p[0]) * @as(f64, p[0]) +
+            @as(f64, p[1]) * @as(f64, p[1]) +
+            @as(f64, p[2]) * @as(f64, p[2]));
+        try std.testing.expectApproxEqAbs(@as(f64, 1.0), mag, 1e-6);
     }
 }
 

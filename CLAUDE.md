@@ -16,7 +16,10 @@ zig build run      # Run the executable
 
 ## Reference Projects
 
-- fpocket: `$(ghq root)/github.com/Discngine/fpocket/`
+- fpocket (upstream): `$(ghq root)/github.com/Discngine/fpocket/`
+  - Fork of `Discngine/fpocket` with `upstream` remote tracking original
+  - Keep clean (no local modifications); apply `plans/notes/fpocket-verification.patch` when verifying
+  - Build: `make ARCH=MACOSXARM64`
 - zsasa: `../freesasa-zig/`
 
 ## Code Style
@@ -32,6 +35,12 @@ zig build run      # Run the executable
 ## Parity Status
 
 All pocket counts and non-volume descriptors match fpocket exactly.
+Normalized descriptors also match (5/7 exact, 2/7 affected by fpocket bugs).
 Known remaining gaps are documented in `plans/notes/2026-02-25-remaining-parity-gaps.md`:
-- Pre-normalization pocket count differs by 1-2 (Delaunay numerical differences) -> rank swaps at rank ~16+
+- Pre-normalization pocket count differs by 1-2 (fpocket stdio buffer flush bug loses ~126 Delaunay facets; zpocket matches standalone qhull exactly) -> rank swaps at rank ~16+
 - MC Volume ~1-5% noise (different RNG, no impact on ranking)
+- `as_density_norm`: fpocket=nan due to missing nvert<=1 guard (0/0); zpocket correct
+- `as_max_dst_norm`: ~2.5% off due to fpocket sentinel -1 from 1-sphere pocket
+
+fpocket verification patches: `plans/notes/fpocket-verification.patch`
+Verification guide: `plans/notes/fpocket-verification-guide.md`

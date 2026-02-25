@@ -36,40 +36,44 @@ min-max normalization of `nas_norm` (number of alpha spheres, normalized).
 - Top ~15 pockets are unaffected.
 - MC Volume noise does NOT affect ranking (volume is not in scoring formula).
 
-### Root Cause
+### Root Cause: fpocket Bugs (Not Delaunay Differences)
 
-Delaunay triangulation numerical differences:
-- zpocket uses native Zig 4D Quickhull (f64 throughout).
-- fpocket uses external qvoronoi (qhull) via temp files.
-- Floating-point rounding order differs, producing 1-2 extra/missing tetrahedra
-  at degenerate or near-degenerate configurations.
-- Different tetrahedra -> different alpha spheres -> different clusters ->
-  different pre-normalization pocket set.
+Two fpocket bugs contribute to the mismatch:
 
-### Investigation Approach
+**Bug #1: stdio buffer flush** (`voronoi.c`)
 
-1. **Identify the extra pockets**: Compare zpocket's pre-normalization pocket
-   list (all clusters, before dropLowQualityPockets) with fpocket's.
-   Add temporary JSON dump of pre-filter pockets in both.
+fpocket's `load_vvertices()` calls `run_qvoronoi()` which writes to
+`FILE *ftmp`, then `fill_vvertices()` re-opens the same file by path
+before `fclose(ftmp)` flushes the stdio buffer. This loses ~126 Delaunay
+facets (the tail of qvoronoi's output still in the write buffer).
 
-2. **Trace to alpha spheres**: The extra pockets likely contain alpha spheres
-   from tetrahedra that only appear in one implementation. Compare alpha
-   sphere lists (center + radius) between zpocket and fpocket.
+- Standalone `qdelaunay Qt` produces 673 tetrahedra on tiny.pdb
+- zpocket's 4D Quickhull produces 673 tetrahedra (exact match)
+- fpocket only reads 547 tetrahedra (126 missing due to unflushed buffer)
+- Fix: add `fflush(ftmp)` after `run_qvoronoi()` (1 line)
 
-3. **Trace to tetrahedra**: Find the tetrahedra producing the extra spheres.
-   Check if they involve near-degenerate point configurations (coplanar or
-   nearly-coplanar atoms). These are the tetrahedra where qhull and Quickhull
-   make different convex hull decisions.
+See `fpocket-issue-fflush-bug.md` for full write-up.
 
-4. **Possible fixes**:
-   - Apply the same perturbation/joggle as qhull (`Qt` flag).
-   - Post-filter alpha spheres more aggressively (e.g., circumradius tolerance).
-   - Accept the difference as inherent to different Delaunay implementations.
+**Bug #2: missing `nvert<=1` guard** (`descriptors.c`)
+
+For 1-sphere pockets, `as_density = 0/0 = nan` and `as_max_dst = -1`
+(sentinel). These poison normalization min/max in `set_normalized_descriptors()`.
+
+- `as_density_norm = nan` for all pockets (nan poisons all comparisons)
+- `as_max_dst_norm` ~2.5% off (sentinel -1 stretches range)
+
+See `fpocket-verification-guide.md` for full trace.
+
+### Resolution
+
+**zpocket is correct; fpocket has bugs.** No changes needed in zpocket.
+Verification patches: `fpocket-verification.patch` (2 fixes, can be applied
+with `git am`).
 
 ### Priority
 
-Low-medium. The difference only affects low-scoring pockets (rank 16+) that
-are biologically less interesting. Top pockets match exactly.
+None for zpocket. Both issues are fpocket bugs. zpocket matches standalone
+qhull exactly and handles edge cases correctly.
 
 ---
 
@@ -101,14 +105,6 @@ Statistical analysis: for 30,000 total samples and typical fill ratio p~0.1-0.2,
 the standard error of comparing two independent MC estimates is ~2-4% (1 sigma).
 Observed differences are within 2 sigma.
 
-### Possible Improvements
-
-- Not worth fixing for parity (different RNG, same expected value).
-- Could increase `mc_iterations` for lower variance (e.g., 3000 -> ~0.5% SE),
-  but this is 10x slower and fpocket uses 300.
-- Could replicate C `rand()` with same seed, but fpocket's seed is `time(NULL)`
-  so exact matching is impossible anyway.
-
 ### Priority
 
 None. No impact on ranking or biological interpretation.
@@ -117,7 +113,7 @@ None. No impact on ranking or biological interpretation.
 
 ## Summary
 
-| Gap | Impact on ranking | Priority | Effort |
+| Gap | Impact on ranking | Priority | Status |
 |-----|-------------------|----------|--------|
-| Pre-norm pocket count | Rank 16+ swaps | Low-medium | Medium (Delaunay debugging) |
-| MC Volume noise | None | None | N/A |
+| Pre-norm pocket count | Rank 16+ swaps | None | fpocket bugs (fflush + nvert<=1), zpocket correct |
+| MC Volume noise | None | None | Accepted (different RNG) |

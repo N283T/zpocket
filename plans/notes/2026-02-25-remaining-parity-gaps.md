@@ -4,7 +4,8 @@ Date: 2026-02-25
 
 ## Status
 
-Pocket counts match exactly across all 5 benchmarks (1, 4, 15, 52, 151).
+Pocket counts match exactly across all 5 mini_bench structures (1, 4, 15, 52, 151)
+and all 10 fpocket mdpocket test structures (14, 18, 20, 23, 21, 18, 18, 17, 15, 18).
 All non-volume descriptors match within 0.001 on rank-aligned pockets.
 Top ~15 pockets rank identically on all structures.
 

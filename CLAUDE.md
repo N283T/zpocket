@@ -45,13 +45,22 @@ zig build run -- md -t traj.xtc topology.pdb --stride 10    # every 10th frame
 
 ## Parity Status
 
-All pocket counts and non-volume descriptors match fpocket exactly.
-Normalized descriptors also match (5/7 exact, 2/7 affected by fpocket bugs).
-Known remaining gaps are documented in `plans/notes/2026-02-25-remaining-parity-gaps.md`:
+Pocket counts match fpocket exactly across all 15 test structures:
+- 5 mini_bench: 1, 4, 15, 52, 151
+- 10 fpocket mdpocket test: 14, 18, 20, 23, 21, 18, 18, 17, 15, 18
+
+All non-volume descriptors match within 0.001 on rank-aligned pockets.
+Normalized descriptors match (5/7 exact, 2/7 affected by fpocket bugs).
+
+Known remaining gaps (documented in `plans/notes/2026-02-25-remaining-parity-gaps.md`):
 - Pre-normalization pocket count differs by 1-2 (fpocket stdio buffer flush bug loses ~126 Delaunay facets; zpocket matches standalone qhull exactly) -> rank swaps at rank ~16+
 - MC Volume ~1-5% noise (different RNG, no impact on ranking)
 - `as_density_norm`: fpocket=nan due to missing nvert<=1 guard (0/0); zpocket correct
 - `as_max_dst_norm`: ~2.5% off due to fpocket sentinel -1 from 1-sphere pocket
+
+fpocket bugs replicated for compatibility:
+- `min_bfactor = 0.0` initialization (rpdb.c): inflates bf_range_quarter, fewer bfactor rejections
+- `dropSmallNpolarPockets` C-precedence bug: `||` produces 0/1 in comparison
 
 fpocket verification patches: `plans/notes/fpocket-verification.patch`
 Verification guide: `plans/notes/fpocket-verification-guide.md`

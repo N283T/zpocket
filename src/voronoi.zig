@@ -39,25 +39,42 @@ inline fn vecDist(a: [3]f64, b: Vec3) f64 {
 
 /// Pre-computed B-factor statistics for the entire structure.
 /// Passed to extractAlphaSpheres to avoid recomputation per tetrahedron.
+///
+/// Uses f32 to match fpocket, which stores avg_bfactor/min_bfactor/max_bfactor
+/// as C `float` in s_pdb and accumulates the sum in float. The f32 precision
+/// is critical for matching borderline B-factor filter decisions.
 pub const BfactorStats = struct {
-    avg: f64,
-    min: f64,
-    max: f64,
+    avg: f32,
+    min: f32,
+    max: f32,
 };
 
 /// Compute global B-factor statistics from atom data.
+///
+/// fpocket accumulates `pdb->avg_bfactor += atom->bfactor` in float,
+/// then divides by (natoms - num_h_atoms) as float. We replicate this
+/// f32 accumulation to match borderline filter results.
+///
+/// fpocket bug (replicated): min_bfactor is initialized to 0.0 and only
+/// updated if `atom->bfactor < min_bfactor`. Since B-factors are typically
+/// non-negative, min stays at 0.0. This inflates bf_range_quarter =
+/// (max - 0) / 4, making the sdbf > bf_range_quarter condition harder to
+/// satisfy, so fewer spheres are rejected by the B-factor filter.
 pub fn computeBfactorStats(bfactors: []const f64) BfactorStats {
     if (bfactors.len == 0) return .{ .avg = 0.0, .min = 0.0, .max = 0.0 };
 
-    var sum: f64 = 0.0;
-    var lo: f64 = bfactors[0];
-    var hi: f64 = bfactors[0];
+    var sum: f32 = 0.0;
+    // fpocket initializes min/max to 0.0, not to first element's value.
+    // This causes min to stay at 0.0 when all bfactors are positive.
+    var lo: f32 = 0.0;
+    var hi: f32 = 0.0;
     for (bfactors) |bf| {
-        sum += bf;
-        if (bf < lo) lo = bf;
-        if (bf > hi) hi = bf;
+        const bf32: f32 = @floatCast(bf);
+        sum += bf32;
+        if (bf32 < lo) lo = bf32;
+        if (bf32 > hi) hi = bf32;
     }
-    return .{ .avg = sum / @as(f64, @floatFromInt(bfactors.len)), .min = lo, .max = hi };
+    return .{ .avg = sum / @as(f32, @floatFromInt(bfactors.len)), .min = lo, .max = hi };
 }
 
 /// Extract alpha spheres from a Delaunay triangulation result.
@@ -106,7 +123,6 @@ pub fn extractAlphaSpheres(
         // Compute circumsphere; skip degenerate tetrahedra.
         const cs = geometry.circumsphere(pa, pb, pc, pd) catch |err| switch (err) {
             error.DegenerateTetrahedron => {
-
                 continue;
             },
         };
@@ -143,7 +159,6 @@ pub fn extractAlphaSpheres(
             @abs(dist0 - dist2) >= prec_tolerance or
             @abs(dist0 - dist3) >= prec_tolerance)
         {
-
             continue;
         }
 
@@ -159,22 +174,25 @@ pub fn extractAlphaSpheres(
         if (radius < params.min_alpha_radius - prec_tolerance or
             radius > params.max_alpha_radius + prec_tolerance)
         {
-
             continue;
         }
 
         // ------------------------------------------------------------ //
         // Barycenter of the 4 neighbor atoms and mean B-factor.
+        //
+        // fpocket computes these entirely in C float (f32).
+        // We must match that precision to avoid borderline filter
+        // differences.
         // ------------------------------------------------------------ //
-        var baryx: f64 = 0.0;
-        var baryy: f64 = 0.0;
-        var baryz: f64 = 0.0;
-        var barybf: f64 = 0.0;
+        var baryx: f32 = 0.0;
+        var baryy: f32 = 0.0;
+        var baryz: f32 = 0.0;
+        var barybf: f32 = 0.0;
         for (vi) |idx| {
-            baryx += points[idx][0];
-            baryy += points[idx][1];
-            baryz += points[idx][2];
-            barybf += bfactors[idx];
+            baryx += @as(f32, @floatCast(points[idx][0]));
+            baryy += @as(f32, @floatCast(points[idx][1]));
+            baryz += @as(f32, @floatCast(points[idx][2]));
+            barybf += @as(f32, @floatCast(bfactors[idx]));
         }
         baryx *= 0.25;
         baryy *= 0.25;
@@ -185,23 +203,27 @@ pub fn extractAlphaSpheres(
         // B-factor filter (fpocket testVvertice line 1068-1076).
         //
         // Compute local B-factor standard deviation (sample, N-1=3).
+        // fpocket computes sdbf accumulation in float, then calls
+        // sqrt(double) and stores result as float.
         // Drop if:
         //   (sdbf > avg_bfactor  OR  sdbf > (max_bf - min_bf)/4)
         //   AND  (avg_bfactor > 0  AND  barybf / avg_bfactor > 1.4)
         // ------------------------------------------------------------ //
         if (bf_stats.avg > 0.0) {
-            var sdbf_sq: f64 = 0.0;
+            var sdbf_sq: f32 = 0.0;
             for (vi) |idx| {
-                const diff = bfactors[idx] - barybf;
+                const bf: f32 = @floatCast(bfactors[idx]);
+                const diff: f32 = bf - barybf;
                 sdbf_sq += diff * diff;
             }
-            const sdbf = math.sqrt(sdbf_sq / 3.0);
-            const bf_range_quarter = (bf_stats.max - bf_stats.min) / 4.0;
+            // C: sdbf = sqrt(sdbf/3) — float/int→float, sqrt(double)→double, assign→float
+            const sdbf: f32 = @floatCast(math.sqrt(@as(f64, sdbf_sq / @as(f32, 3.0))));
+            const avg_bf = bf_stats.avg;
+            const bf_range_quarter = (bf_stats.max - bf_stats.min) / @as(f32, 4.0);
 
-            if ((sdbf > bf_stats.avg or sdbf > bf_range_quarter) and
-                (barybf / bf_stats.avg > 1.4))
+            if ((sdbf > avg_bf or sdbf > bf_range_quarter) and
+                (avg_bf > 0.0 and barybf / avg_bf > 1.4))
             {
-
                 continue;
             }
         }
@@ -209,16 +231,18 @@ pub fn extractAlphaSpheres(
         // ------------------------------------------------------------ //
         // Barycenter distance filter (fpocket testVvertice line 1078).
         //
-        // Drop if the sphere center is far from the atom barycenter AND
-        // the sphere is large (surface-exposed, not cavity-like).
+        // fpocket uses its dist() function which computes entirely in
+        // float: float diffs, float multiply, float add, sqrt→float.
         // ------------------------------------------------------------ //
         {
-            const dx = baryx - center[0];
-            const dy = baryy - center[1];
-            const dz = baryz - center[2];
-            const bary_dist = math.sqrt(dx * dx + dy * dy + dz * dz);
+            const cx: f32 = @floatCast(center[0]);
+            const cy: f32 = @floatCast(center[1]);
+            const cz: f32 = @floatCast(center[2]);
+            const dx: f32 = baryx - cx;
+            const dy: f32 = baryy - cy;
+            const dz: f32 = baryz - cz;
+            const bary_dist: f32 = @floatCast(math.sqrt(@as(f64, dx * dx + dy * dy + dz * dz)));
             if (bary_dist > 1.0 and radius > (params.max_alpha_radius - 1.5)) {
-
                 continue;
             }
         }

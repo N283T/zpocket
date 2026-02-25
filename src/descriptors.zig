@@ -7,6 +7,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const amino_acid = @import("amino_acid.zig");
 const sasa = @import("sasa.zig");
+const convex_hull = @import("convex_hull.zig");
 
 // ===== Internal Helpers =====
 
@@ -22,36 +23,55 @@ const BoundingBox = struct {
     }
 };
 
-/// Compute bounding box that encompasses all sphere centers ± their radii.
-fn computeBoundingBox(spheres: []const types.AlphaSphere, indices: []const u32) BoundingBox {
-    var bb = BoundingBox{
-        .min = .{ std.math.inf(f64), std.math.inf(f64), std.math.inf(f64) },
-        .max = .{ -std.math.inf(f64), -std.math.inf(f64), -std.math.inf(f64) },
-    };
-    for (indices) |idx| {
+/// Compute bounding box that encompasses all sphere centers ± (radius + correction).
+///
+/// Replicates fpocket's bounding box logic in get_verts_volume_ptr (voronoi.c:1166-1197),
+/// including the if/else-if pattern where updating min in one dimension skips the max
+/// check for that same vertex.
+fn computeBoundingBox(spheres: []const types.AlphaSphere, indices: []const u32, correction: f64) BoundingBox {
+    var bb: BoundingBox = undefined;
+
+    for (indices, 0..) |idx, i| {
         const s = &spheres[idx];
-        for (0..3) |d| {
-            bb.min[d] = @min(bb.min[d], s.center[d] - s.radius);
-            bb.max[d] = @max(bb.max[d], s.center[d] + s.radius);
+        if (i == 0) {
+            for (0..3) |d| {
+                bb.min[d] = s.center[d] - s.radius + correction;
+                bb.max[d] = s.center[d] + s.radius + correction;
+            }
+        } else {
+            for (0..3) |d| {
+                const lo = s.center[d] - s.radius + correction;
+                if (bb.min[d] > lo) {
+                    bb.min[d] = lo;
+                } else {
+                    const hi = s.center[d] + s.radius + correction;
+                    if (bb.max[d] < hi) {
+                        bb.max[d] = hi;
+                    }
+                }
+            }
         }
     }
     return bb;
 }
 
-/// Return true if point p is inside any sphere in the pocket.
+/// Return true if point p is inside any corrected sphere in the pocket.
+///
+/// fpocket checks (ray + correct)² > dist² (voronoi.c:1219), where
+/// correct = -1.6 shrinks each sphere by 1.6 Å.
 fn isInsidePocket(
     p: [3]f64,
     spheres: []const types.AlphaSphere,
     indices: []const u32,
+    correction: f64,
 ) bool {
     for (indices) |idx| {
         const s = &spheres[idx];
-        var dist2: f64 = 0;
-        for (0..3) |d| {
-            const diff = p[d] - s.center[d];
-            dist2 += diff * diff;
-        }
-        if (dist2 <= s.radius * s.radius) return true;
+        const eff_r = s.radius + correction;
+        const dx = s.center[0] - p[0];
+        const dy = s.center[1] - p[1];
+        const dz = s.center[2] - p[2];
+        if (eff_r * eff_r > dx * dx + dy * dy + dz * dz) return true;
     }
     return false;
 }
@@ -177,7 +197,12 @@ fn calcAtomContactStats(
 }
 
 /// Estimate pocket volume via Monte Carlo sampling.
-/// Uses a fixed PRNG seed for reproducibility.
+///
+/// Matches fpocket's get_verts_volume_ptr (voronoi.c:1150-1233):
+///   - Each alpha sphere radius is shrunk by 1.6 Å (correct = -1.6) for both
+///     the bounding box and point-in-sphere check.
+///   - Averages 100 repetitions of mc_iterations samples each.
+///   - Uses a fixed PRNG seed for reproducibility (fpocket uses time-seeded rand()).
 fn calcVolumeMC(
     spheres: []const types.AlphaSphere,
     indices: []const u32,
@@ -185,28 +210,34 @@ fn calcVolumeMC(
 ) f64 {
     if (indices.len == 0) return 0.0;
 
-    const bb = computeBoundingBox(spheres, indices);
+    // fpocket shrinks each alpha sphere radius by 1.6 Å for volume estimation.
+    const correction: f64 = -1.6;
+
+    const bb = computeBoundingBox(spheres, indices, correction);
     const bb_vol = bb.volume();
     if (bb_vol <= 0.0) return 0.0;
 
-    // 300 samples per iteration gives ~5% relative error for typical pocket volumes.
-    const samples_per_iteration: u64 = 300;
-    const n_samples: u64 = @as(u64, mc_iterations) * samples_per_iteration;
+    // fpocket averages 100 repetitions (nreps=100 in voronoi.c:1161).
+    const nreps: u32 = 100;
 
     var prng = std.Random.DefaultPrng.init(42);
     const rng = prng.random();
 
-    var inside: u64 = 0;
-    for (0..n_samples) |_| {
-        const p = [3]f64{
-            bb.min[0] + rng.float(f64) * (bb.max[0] - bb.min[0]),
-            bb.min[1] + rng.float(f64) * (bb.max[1] - bb.min[1]),
-            bb.min[2] + rng.float(f64) * (bb.max[2] - bb.min[2]),
-        };
-        if (isInsidePocket(p, spheres, indices)) inside += 1;
+    var sum_volume: f64 = 0.0;
+    for (0..nreps) |_| {
+        var nb_in: u32 = 0;
+        for (0..mc_iterations) |_| {
+            const p = [3]f64{
+                bb.min[0] + rng.float(f64) * (bb.max[0] - bb.min[0]),
+                bb.min[1] + rng.float(f64) * (bb.max[1] - bb.min[1]),
+                bb.min[2] + rng.float(f64) * (bb.max[2] - bb.min[2]),
+            };
+            if (isInsidePocket(p, spheres, indices, correction)) nb_in += 1;
+        }
+        sum_volume += @as(f64, @floatFromInt(nb_in)) / @as(f64, @floatFromInt(mc_iterations)) * bb_vol;
     }
 
-    return (@as(f64, @floatFromInt(inside)) / @as(f64, @floatFromInt(n_samples))) * bb_vol;
+    return sum_volume / @as(f64, @floatFromInt(nreps));
 }
 
 /// A unique residue key: (chain_id char, residue_num).
@@ -358,6 +389,15 @@ pub fn calculate(
     const n_total = @as(f64, @floatFromInt(indices.len));
     const prop_apolar = if (n_total > 0.0) n_apol / n_total else 0.0;
 
+    // Convex hull volume of alpha sphere centers (fpocket voronoi.c:1235-1291).
+    // Collects centers into a temporary buffer and delegates to convex_hull module.
+    const centers = try allocator.alloc([3]f64, indices.len);
+    defer allocator.free(centers);
+    for (indices, 0..) |idx, ci| {
+        centers[ci] = spheres[idx].center;
+    }
+    const ch_volume = try convex_hull.convexHullVolume(allocator, centers);
+
     // SASA with 1.4 Å probe (fpocket M_PROBE_SIZE).
     const sasa14 = try sasa.calcPocketSasa(allocator, spheres, indices, atoms, 1.4);
     // SASA with 2.2 Å probe (fpocket M_PROBE_SIZE2).
@@ -383,6 +423,7 @@ pub fn calculate(
         .surf_apol_vdw14 = sasa14.surf_apol,
         .surf_vdw14 = sasa14.surf_total,
         .aa_composition = aa_comp,
+        .convex_hull_volume = ch_volume,
     };
 }
 
@@ -446,16 +487,18 @@ test "mean_alpha_radius: three spheres" {
     try std.testing.expectApproxEqAbs(@as(f64, 5.0), mean, 1e-12);
 }
 
-test "volume MC: single sphere at origin" {
-    // Expected volume ≈ (4/3)π r³ for r = 5.0 Å → ≈ 523.6 Å³
+test "volume MC: single sphere at origin (corrected radius)" {
+    // With -1.6 correction, effective radius = 5.0 - 1.6 = 3.4 Å.
+    // Expected volume ≈ (4/3)π (3.4)³ ≈ 164.6 Å³
     const r: f64 = 5.0;
     const spheres = [_]types.AlphaSphere{
         .{ .center = .{ 0, 0, 0 }, .radius = r, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
     };
     const vol = calcVolumeMC(&spheres, &[_]u32{0}, 300);
-    const expected = (4.0 / 3.0) * std.math.pi * r * r * r;
-    // Allow 20 % tolerance for Monte Carlo variance.
-    const tol = expected * 0.20;
+    const eff_r: f64 = 5.0 - 1.6;
+    const expected = (4.0 / 3.0) * std.math.pi * eff_r * eff_r * eff_r;
+    // Allow 15 % tolerance for Monte Carlo variance (100 reps × 300 samples).
+    const tol = expected * 0.15;
     try std.testing.expect(vol >= expected - tol);
     try std.testing.expect(vol <= expected + tol);
 }

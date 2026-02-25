@@ -64,7 +64,8 @@ pub fn normalizeDescriptors(
         const raw_hyd = if (pockets[0].descriptors) |d| d.mean_local_hyd_density else 0.0;
         // NOTE: Result is intentionally NOT clamped to [0,1] — matches fpocket behavior.
         // For structures with low hydrophobic density, this can be negative.
-        // fpocket pocket.c:777-783: single-pocket case sets all three extra norms to 0.0.
+        // fpocket pocket.c:777-783: single-pocket case sets all norms to 0.0
+        // except mean_loc_hyd_dens_norm which uses PDB-wide population defaults.
         result[0] = NormParams{
             .nas_norm = 0.0,
             .prop_asapol_norm = 0.0,
@@ -556,7 +557,14 @@ test "ranking: SASA terms affect pocket order" {
 }
 
 test "pocket score: all-zero inputs produce intercept only" {
-    const norms = NormParams{ .nas_norm = 0.0, .prop_asapol_norm = 0.0, .mean_loc_hyd_dens_norm = 0.0, .as_density_norm = 0.0, .as_max_dst_norm = 0.0, .polarity_score_norm = 0.0 };
+    const norms = NormParams{
+        .nas_norm = 0.0,
+        .prop_asapol_norm = 0.0,
+        .mean_loc_hyd_dens_norm = 0.0,
+        .as_density_norm = 0.0,
+        .as_max_dst_norm = 0.0,
+        .polarity_score_norm = 0.0,
+    };
     const d = types.Descriptors{
         .volume = 0.0, .mean_alpha_radius = 0.0, .alpha_density = 0.0,
         .max_alpha_distance = 0.0, .mean_local_hyd_density = 0.0,

@@ -344,6 +344,8 @@ fn calcVolumeScore(residues: anytype) f64 {
 /// Mean alpha sphere solvent accessibility (fpocket descriptors.c:232-235).
 /// For each sphere, compute the barycenter of its 4 neighbor atoms, then
 /// dist(sphere_center, barycenter) / sphere_radius, averaged over all spheres.
+/// Divides by total sphere count (not just radius > 0), matching fpocket.
+/// In practice all alpha spheres have radius >= min_alpha_radius (3.4 Å).
 fn calcMeanAsphSolvAccess(
     spheres: []const types.AlphaSphere,
     indices: []const u32,
@@ -357,6 +359,7 @@ fn calcMeanAsphSolvAccess(
         var by: f64 = 0.0;
         var bz: f64 = 0.0;
         for (s.neighbor_atoms) |ai| {
+            std.debug.assert(ai < atoms.atomCount());
             bx += atoms.x[ai];
             by += atoms.y[ai];
             bz += atoms.z[ai];

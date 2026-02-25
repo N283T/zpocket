@@ -184,6 +184,10 @@ pub const Descriptors = struct {
     surf_vdw14: f64,
     /// Amino acid composition: counts for the 20 standard residues.
     aa_composition: [20]u32,
+    /// Volume of the convex hull of alpha sphere centers (cubic Angstroms).
+    /// Used in scoring formula (fpocket pscoring.c:245).
+    /// 0.0 when fewer than 10 alpha spheres (fpocket convention).
+    convex_hull_volume: f64 = 0.0,
 };
 
 /// A detected protein pocket, referencing alpha spheres by index.

@@ -120,13 +120,13 @@ pub fn normalizeDescriptors(
 /// `score_pocket()` computes the PLS score first but immediately overwrites
 /// it with this newer model, so only this formula matters for ranking.
 ///
-/// Uses raw (unnormalized) as_density, convex_hull_volume (= Descriptors.volume),
+/// Uses raw (unnormalized) as_density, convex_hull_volume,
 /// surf_pol_vdw14, and surf_apol_vdw14.  Only nas_norm is normalized.
 pub fn pocketScore(d: types.Descriptors, norms: NormParams) f64 {
     return -0.03783394
         + 0.48461469 * norms.nas_norm
         + 0.09093926 * d.alpha_density
-        + 0.0004155899 * d.volume
+        + 0.0004155899 * d.convex_hull_volume
         - 0.003995233 * d.surf_pol_vdw14
         - 0.004072336 * d.surf_apol_vdw14;
 }
@@ -145,19 +145,23 @@ pub fn drugScore(d: types.Descriptors, norms: NormParams) f64 {
     return 1.0 / (1.0 + @exp(-z));
 }
 
-/// Score all pockets and sort them by pocket_score descending in place.
+/// Normalize descriptors and compute scores for all pockets.
 ///
-/// For each pocket:
-/// 1. normalizeDescriptors is called across all pockets.
-/// 2. pocketScore and drugScore are computed and stored in the pocket.
-/// 3. Pockets are sorted by pocket_score (score) descending.
+/// fpocket computes scores on the full pocket set (before filtering), so this
+/// must be called before dropLowQualityPockets.  Sorting is done separately
+/// by rankPockets after filtering.
 ///
 /// Pockets whose `descriptors` field is null receive zero scores.
-pub fn scoreAndRank(
+pub fn scorePockets(
     allocator: std.mem.Allocator,
     pockets: []types.Pocket,
 ) !void {
     if (pockets.len == 0) return;
+
+    // --- Normalize flexibility in-place (fpocket pocket.c:756,781) ---
+    // fpocket overwrites desc->flex with min-max normalized value.
+    // Single-pocket: flex = 0.0.
+    normalizeFlexibility(pockets);
 
     const norms = try normalizeDescriptors(allocator, pockets);
     defer allocator.free(norms);
@@ -171,17 +175,70 @@ pub fn scoreAndRank(
             p.drug_score = 0.0;
         }
     }
+}
 
-    // Sort descending by pocket_score (score), matching fpocket's compare_pockets_score().
+/// Normalize flexibility (B-factor average) in-place across all pockets.
+/// Matches fpocket's set_normalized_descriptors (pocket.c:756,781):
+///   - Multi-pocket: flex = (flex - flex_min) / (flex_max - flex_min)
+///   - Single-pocket: flex = 0.0
+fn normalizeFlexibility(pockets: []types.Pocket) void {
+    if (pockets.len == 0) return;
+
+    if (pockets.len == 1) {
+        if (pockets[0].descriptors) |*d| {
+            d.flexibility = 0.0;
+        }
+        return;
+    }
+
+    // Find min/max flexibility across all pockets.
+    var flex_min: f64 = std.math.inf(f64);
+    var flex_max: f64 = -std.math.inf(f64);
+    for (pockets) |p| {
+        if (p.descriptors) |d| {
+            flex_min = @min(flex_min, d.flexibility);
+            flex_max = @max(flex_max, d.flexibility);
+        }
+    }
+
+    const range = flex_max - flex_min;
+    if (range == 0.0) {
+        // All same value — fpocket leaves flex unchanged when range == 0.
+        return;
+    }
+
+    for (pockets) |*p| {
+        if (p.descriptors) |*d| {
+            d.flexibility = (d.flexibility - flex_min) / range;
+        }
+    }
+}
+
+/// Sort pockets by pocket_score descending.
+///
+/// fpocket sorts after dropSmallNpolarPockets, so this should be called
+/// after filtering.
+pub fn rankPockets(pockets: []types.Pocket) void {
     std.sort.block(types.Pocket, pockets, {}, struct {
         fn lessThan(_: void, lhs: types.Pocket, rhs: types.Pocket) bool {
-            // Descending: lhs comes before rhs when lhs.score > rhs.score.
-            // NaN-safe: treat NaN as -inf so it sorts to the end.
             const l = if (std.math.isNan(lhs.score)) -std.math.inf(f64) else lhs.score;
             const r = if (std.math.isNan(rhs.score)) -std.math.inf(f64) else rhs.score;
             return l > r;
         }
     }.lessThan);
+}
+
+/// Score all pockets and sort them by pocket_score descending in place.
+///
+/// Convenience wrapper that calls scorePockets + rankPockets.
+/// Note: for fpocket-matching behavior, use scorePockets before filtering
+/// and rankPockets after filtering instead.
+pub fn scoreAndRank(
+    allocator: std.mem.Allocator,
+    pockets: []types.Pocket,
+) !void {
+    try scorePockets(allocator, pockets);
+    rankPockets(pockets);
 }
 
 // ===== Tests =====
@@ -325,7 +382,7 @@ test "pocket score: known inputs produce known output" {
         .mean_loc_hyd_dens_norm = 0.5,
     };
     const d = types.Descriptors{
-        .volume = 500.0,
+        .volume = 0.0,
         .mean_alpha_radius = 0.0,
         .alpha_density = 1.5,
         .max_alpha_distance = 0.0,
@@ -344,6 +401,7 @@ test "pocket score: known inputs produce known output" {
         .surf_apol_vdw14 = 20.0,
         .surf_vdw14 = 50.0,
         .aa_composition = [_]u32{0} ** 20,
+        .convex_hull_volume = 500.0,
     };
 
     const expected = -0.03783394

@@ -47,14 +47,14 @@ zig build run -- md --threads 4 --list frames.txt           # parallel with 4 th
 
 ## Parity Status
 
-Pocket counts match patched fpocket exactly across all 15 test structures:
+Pocket counts, scores, and all descriptors match patched fpocket across all 15 test structures:
 - 5 mini_bench: 1, 4, 15, 52, 151
 - 10 fpocket mdpocket test: 14, 18, 20, 22, 21, 18, 18, 17, 14, 18
 
-All non-volume descriptors match within 0.001 on rank-aligned pockets.
-Normalized descriptors match (5/7 exact, 2/7 affected by fpocket bugs fixed in patches).
+All descriptors match within ±0.001 (fprintf rounding only) on rank-aligned pockets.
+Scores match exactly (3 decimal places). Normalized descriptors all match with patched fpocket.
 
-Only remaining gap: MC Volume ~1-5% noise (different RNG, no impact on ranking).
+Only known difference: MC Volume ~1-5% (different RNG seed, not used in scoring).
 
 fpocket verification patches (3 bug fixes): `plans/notes/fpocket-verification.patch`
 Patch README (philosophy + details): `plans/notes/fpocket-verification-patches-README.md`

@@ -53,6 +53,7 @@ pub const PipelineResult = struct {
 pub fn detectPockets(
     allocator: std.mem.Allocator,
     atoms: types.AtomData,
+    sasa_atoms: types.AtomData,
     params: types.PipelineParams,
 ) !PipelineResult {
     // Validate parameters before starting the pipeline.
@@ -155,6 +156,7 @@ pub fn detectPockets(
             p.*,
             spheres,
             atoms,
+            sasa_atoms,
             params,
         );
     }
@@ -284,7 +286,7 @@ test "detectPockets: empty input (0 atoms) — empty result, no crash" {
     };
     defer atoms.deinit();
 
-    var result = try detectPockets(allocator, atoms, params);
+    var result = try detectPockets(allocator, atoms, atoms, params);
     defer result.deinit();
 
     try std.testing.expectEqual(@as(usize, 0), result.pockets.len);
@@ -302,7 +304,7 @@ test "detectPockets: 3 atoms (fewer than 4) — empty result, no crash" {
     var atoms = try makeAtomData(allocator, &xs, &ys, &zs);
     defer atoms.deinit();
 
-    var result = try detectPockets(allocator, atoms, params);
+    var result = try detectPockets(allocator, atoms, atoms, params);
     defer result.deinit();
 
     // Fewer than 4 atoms means no tetrahedra → no alpha spheres → empty pockets.
@@ -330,7 +332,7 @@ test "detectPockets: basic structure — pipeline completes without error" {
     var atoms = try makeAtomData(allocator, &xs, &ys, &zs);
     defer atoms.deinit();
 
-    var result = try detectPockets(allocator, atoms, params);
+    var result = try detectPockets(allocator, atoms, atoms, params);
     defer result.deinit();
 
     // The result must be valid: every pocket references valid sphere indices.

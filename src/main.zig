@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const zpocket = @import("zpocket");
+const types = zpocket.types;
 const cli = zpocket.cli;
 
 const version = "0.0.1";
@@ -146,8 +147,20 @@ pub fn main() !void {
     };
     defer atoms.deinit();
 
+    // Parse HETATM-inclusive atom data for SASA burial check (fpocket pdb_w_lig).
+    // For PDB files, HETATM atoms (non-water) are used as surrounding atoms
+    // in SASA computation. For other formats, fall back to the same atom set.
+    var sasa_atoms_owned: ?types.AtomData = if (format == .pdb) blk: {
+        break :blk zpocket.pdb_reader.parsePdbAtomDataEx(gpa, file_bytes, true) catch |err| {
+            cli.stderrPrint("error: failed to parse HETATM atoms: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+    } else null;
+    defer if (sasa_atoms_owned) |*sa| sa.deinit();
+    const sasa_atoms = if (sasa_atoms_owned) |sa| sa else atoms;
+
     // Run the pocket-detection pipeline.
-    var result = zpocket.pipeline.detectPockets(gpa, atoms, params) catch |err| {
+    var result = zpocket.pipeline.detectPockets(gpa, atoms, sasa_atoms, params) catch |err| {
         cli.stderrPrint("error: pipeline failed: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };

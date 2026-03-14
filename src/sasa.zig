@@ -87,6 +87,7 @@ pub fn calcPocketSasa(
     spheres: []const types.AlphaSphere,
     indices: []const u32,
     atoms: types.AtomData,
+    sasa_atoms: types.AtomData,
     probe_radius: f64,
 ) !SasaResult {
     if (indices.len == 0) return .{ .surf_pol = 0.0, .surf_apol = 0.0, .surf_total = 0.0 };
@@ -127,7 +128,8 @@ pub fn calcPocketSasa(
 
     // Step 2: Collect surrounding atoms (within sphere.radius + M_PADDING of any sphere).
     // fpocket: get_surrounding_atoms_idx()
-    const sa_list = try collectSurroundingAtoms(allocator, spheres, indices, atoms);
+    // fpocket uses pdb_w_lig (ATOM + non-water HETATM) for surrounding atoms.
+    const sa_list = try collectSurroundingAtoms(allocator, spheres, indices, sasa_atoms);
     defer allocator.free(sa_list);
 
     // Step 3: SASA loop over unique atoms.
@@ -200,10 +202,11 @@ pub fn calcPocketSasa(
             if (vrefburried) continue;
 
             // Burial check (fpocket asa.c:314-327):
-            // fpocket does NOT skip self-atom here. The `a != cura` check always
-            // evaluates true because `cura` (from get_unique_atoms_DEPRECATED /
-            // Delaunay pdb) and `a` (from pdb_w_lig) are different pointers to
-            // the same atom in separate allocations. We replicate this behavior.
+            // fpocket has `if(a!=cura)` to skip self-atom. However, cura
+            // comes from pdb->latoms (detection PDB) while a comes from
+            // pdb_w_lig->latoms (HETATM-inclusive PDB) — separate
+            // allocations, so the pointer comparison never matches and the
+            // skip never fires. We omit it for clarity.
             //
             // ddist(tx,ty,tz, a->x,a->y,a->z) → all float → returns float dsq.
             // Comparison: dsq < (a->radius + M_PROBE_SIZE)² where M_PROBE_SIZE
@@ -212,9 +215,10 @@ pub fn calcPocketSasa(
             var burried = false;
             for (sa_list) |sa_idx| {
                 // ddist returns float (f32).
-                const sa_x: f32 = @floatCast(atoms.x[sa_idx]);
-                const sa_y: f32 = @floatCast(atoms.y[sa_idx]);
-                const sa_z: f32 = @floatCast(atoms.z[sa_idx]);
+                // sa_list indices reference sasa_atoms (ATOM + HETATM).
+                const sa_x: f32 = @floatCast(sasa_atoms.x[sa_idx]);
+                const sa_y: f32 = @floatCast(sasa_atoms.y[sa_idx]);
+                const sa_z: f32 = @floatCast(sasa_atoms.z[sa_idx]);
                 const dx = tx - sa_x;
                 const dy = ty - sa_y;
                 const dz = tz - sa_z;
@@ -223,7 +227,7 @@ pub fn calcPocketSasa(
                 const dsq: f32 = @mulAdd(f32, dz, dz, @mulAdd(f32, dx, dx, dy * dy));
                 // (a->radius + M_PROBE_SIZE) is float + double = double.
                 // double * double = double. dsq is promoted to double for <.
-                const sa_r: f32 = @floatCast(atoms.vdw_radius[sa_idx]);
+                const sa_r: f32 = @floatCast(sasa_atoms.vdw_radius[sa_idx]);
                 const sa_expanded_f64: f64 = @as(f64, sa_r) + probe_radius;
                 if (@as(f64, dsq) < sa_expanded_f64 * sa_expanded_f64) {
                     burried = true;
@@ -290,8 +294,8 @@ fn collectSurroundingAtoms(
             const dx = ax - sx;
             const dy = ay - sy;
             const dz = az - sz;
-            // FMA to match clang ARM64's ddist inlining pattern.
-            const dsq: f32 = @mulAdd(f32, dz, dz, @mulAdd(f32, dx, dx, dy * dy));
+            // fpocket ddist(): plain float multiply+add.
+            const dsq: f32 = (dx * dx) + (dy * dy) + (dz * dz);
             // fpocket: (tvert->ray + M_PADDING) → float + double(1.0) = double.
             // Comparison: (double)dsq < double * double.
             const sray: f32 = @floatCast(s.radius);
@@ -336,7 +340,7 @@ test "calcPocketSasa: empty pocket returns zeros" {
     const atoms = makeSasaTestAtoms(allocator, 1) catch unreachable;
     defer @constCast(&atoms).deinit();
 
-    const result = try calcPocketSasa(allocator, &.{}, &.{}, atoms, 1.4);
+    const result = try calcPocketSasa(allocator, &.{}, &.{}, atoms, atoms, 1.4);
     try std.testing.expectEqual(@as(f64, 0.0), result.surf_pol);
     try std.testing.expectEqual(@as(f64, 0.0), result.surf_apol);
     try std.testing.expectEqual(@as(f64, 0.0), result.surf_total);
@@ -365,7 +369,7 @@ test "calcPocketSasa: single atom with large sphere has nonzero SASA" {
     }};
     const indices = [_]u32{0};
 
-    const result = try calcPocketSasa(allocator, &spheres, &indices, atoms_mut, 1.4);
+    const result = try calcPocketSasa(allocator, &spheres, &indices, atoms_mut, atoms_mut, 1.4);
 
     // With a large sphere covering the atom, many test points should be exposed.
     try std.testing.expect(result.surf_apol > 0.0);
@@ -397,7 +401,7 @@ test "calcPocketSasa: vrefburried filters points outside alpha spheres" {
     }};
     const indices = [_]u32{0};
 
-    const result = try calcPocketSasa(allocator, &spheres, &indices, atoms_mut, 1.4);
+    const result = try calcPocketSasa(allocator, &spheres, &indices, atoms_mut, atoms_mut, 1.4);
 
     // Full sphere area = 4π(1.7+1.4)² ≈ 120.8 Å². With vrefburried,
     // only a small fraction of points should be exposed.
@@ -423,7 +427,7 @@ test "calcPocketSasa: polar atom accumulates surf_pol only" {
     }};
     const indices = [_]u32{0};
 
-    const result = try calcPocketSasa(allocator, &spheres, &indices, atoms_mut, 1.4);
+    const result = try calcPocketSasa(allocator, &spheres, &indices, atoms_mut, atoms_mut, 1.4);
 
     try std.testing.expect(result.surf_pol > 0.0);
     try std.testing.expect(result.surf_apol == 0.0);
@@ -455,7 +459,7 @@ test "calcPocketSasa: burial check reduces SASA for nearby atoms" {
     }};
     const indices = [_]u32{0};
 
-    const result_pair = try calcPocketSasa(allocator, &spheres, &indices, atoms_mut, 1.4);
+    const result_pair = try calcPocketSasa(allocator, &spheres, &indices, atoms_mut, atoms_mut, 1.4);
 
     // Now compute SASA for a single isolated atom with its own sphere.
     var atoms_single = try makeSasaTestAtoms(allocator, 1);
@@ -466,7 +470,7 @@ test "calcPocketSasa: burial check reduces SASA for nearby atoms" {
         .neighbor_atoms = .{ 0, 0, 0, 0 },
         .is_apolar = true,
     }};
-    const result_single = try calcPocketSasa(allocator, &spheres_single, &indices, atoms_single, 1.4);
+    const result_single = try calcPocketSasa(allocator, &spheres_single, &indices, atoms_single, atoms_single, 1.4);
 
     // The pair SASA should be less than 2x the single-atom SASA due to burial.
     try std.testing.expect(result_pair.surf_total < 2.0 * result_single.surf_total);

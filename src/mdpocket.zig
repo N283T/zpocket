@@ -13,7 +13,7 @@ const zpocket = @import("root.zig");
 const cli = @import("cli.zig");
 const types = @import("types.zig");
 const csv_writer = @import("csv_writer.zig");
-const xtc = @import("xtc.zig");
+const xtc = @import("zxdrfile").xtc;
 const dcd = @import("dcd.zig");
 const thread_pool_mod = @import("thread_pool.zig");
 

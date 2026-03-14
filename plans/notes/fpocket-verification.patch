@@ -1,60 +1,27 @@
-From d645dfb7fc4657d5d25f2ce8e61bbc6ff814e304 Mon Sep 17 00:00:00 2001
-From: N283T <w255508b@yokohama-cu.ac.jp>
-Date: Wed, 25 Feb 2026 21:20:54 +0900
-Subject: [PATCH 1/3] fix: flush qvoronoi output buffer before reading results
-
-In load_vvertices(), run_qvoronoi() writes output to FILE *ftmp, but
-fill_vvertices() re-opens the same file by path to read it. Since
-fclose(ftmp) happens after the read, data remaining in stdio's write
-buffer is silently lost.
-
-On a small protein (AlphaFold AF-P0DSH8-F1, 122 heavy atoms), this
-causes ~126 Delaunay facets to be missing from the output file, reducing
-the number of detected Voronoi vertices from 104 to 96.
-
-The input file (fvoro) already has the correct fflush+rewind pattern on
-line 134-135. Apply the same fflush to the output file (ftmp).
----
- src/voronoi.c | 1 +
- 1 file changed, 1 insertion(+)
-
-diff --git a/src/voronoi.c b/src/voronoi.c
-index 2e36864..77d9c54 100644
---- a/src/voronoi.c
-+++ b/src/voronoi.c
-@@ -136,6 +136,7 @@ s_lst_vvertice *load_vvertices(s_pdb *pdb, s_fparams *params, float xshift, floa
+diff --git a/headers/fpout.h b/headers/fpout.h
+index 9a5889e..b88e131 100644
+--- a/headers/fpout.h
++++ b/headers/fpout.h
+@@ -34,6 +34,7 @@ void write_out_fpocket_info_file(c_lst_pockets *pockets,  char *output_file_name
+ void write_descriptors_DB(c_lst_pockets *pockets, FILE *f);
+ void write_out_fpocket_DB(c_lst_pockets *pockets, s_pdb *pdb, char *input_name);
+ void write_out_fpocket_info_file(c_lst_pockets *pockets, char *output_file_name);
++void write_out_fpocket_json(c_lst_pockets *pockets, char *output_file_name);
  
-         // int status = system("qvoronoi p i Pp Fn < voro_tmp.dat > voro.tmp") ;
-         run_qvoronoi(fvoro, ftmp);
-+        fflush(ftmp);
-         int status = M_VORONOI_SUCCESS;
  
-         if (status == M_VORONOI_SUCCESS)
--- 
-2.52.0
-
-
-From 081ed87e290e44fe1905ccf597094fc1556bc835 Mon Sep 17 00:00:00 2001
-From: N283T <w255508b@yokohama-cu.ac.jp>
-Date: Wed, 25 Feb 2026 21:21:11 +0900
-Subject: [PATCH 2/3] fix: guard single-vertex pockets against nan density and
- sentinel max_dst
-
-For pockets with nvert==1, set_descriptors() computed:
-- as_density = 0.0 / 0.0 = nan (no pairwise distances, denominator is 0)
-- as_max_dst = -1.0 (initial sentinel, loop never executes)
-
-These values poisoned set_normalized_descriptors():
-- density_M = density_m = nan -> all comparisons false -> as_density_norm = nan
-- as_max_dst_m = -1 -> stretches normalization range
-
-Extend the existing nvert==0 guard to nvert<=1. For nvert==1, preserve
-valid per-sphere values (masph_sacc, mean_asph_ray, apolar_asphere_prop)
-while zeroing the pairwise metrics (as_density, as_max_dst).
----
- src/descriptors.c | 9 +++++----
- 1 file changed, 5 insertions(+), 4 deletions(-)
-
+ 
+diff --git a/headers/rpdb.h b/headers/rpdb.h
+index 3334771..109e704 100644
+--- a/headers/rpdb.h
++++ b/headers/rpdb.h
+@@ -14,6 +14,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <float.h>
+ 
+ #include "atom.h"
+ #include "pertable.h"
 diff --git a/src/descriptors.c b/src/descriptors.c
 index 2ee2815..6c9adc2 100644
 --- a/src/descriptors.c
@@ -76,43 +43,90 @@ index 2ee2815..6c9adc2 100644
          }
          
  }
--- 
-2.52.0
-
-
-From a2a82101e828bde0ad18cdacd0d9515d5c8f016f Mon Sep 17 00:00:00 2001
-From: N283T <w255508b@yokohama-cu.ac.jp>
-Date: Wed, 25 Feb 2026 21:21:51 +0900
-Subject: [PATCH 3/3] fix: initialize min/max_bfactor to FLT_MAX/-FLT_MAX
- instead of 0.0
-
-min_bfactor was initialized to 0.0 and only updated when
-atom->bfactor < min_bfactor. Since B-factors are typically non-negative,
-min_bfactor remained 0.0 for all structures with positive B-factors.
-
-This inflated bf_range_quarter = (max - min) / 4 used in testVvertice's
-B-factor heterogeneity filter, making the threshold too permissive and
-allowing alpha spheres that should have been rejected.
-
-Similarly initialize max_bfactor to -FLT_MAX for correctness, though
-this was not a problem in practice (first positive B-factor updates it).
----
- headers/rpdb.h | 1 +
- src/rpdb.c     | 6 +++---
- 2 files changed, 4 insertions(+), 3 deletions(-)
-
-diff --git a/headers/rpdb.h b/headers/rpdb.h
-index 3334771..109e704 100644
---- a/headers/rpdb.h
-+++ b/headers/rpdb.h
-@@ -14,6 +14,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
- #include <stdio.h>
- #include <stdlib.h>
- #include <string.h>
-+#include <float.h>
+diff --git a/src/fpout.c b/src/fpout.c
+index 26f501c..6ac4a6b 100644
+--- a/src/fpout.c
++++ b/src/fpout.c
+@@ -112,6 +112,11 @@ void write_out_fpocket(c_lst_pockets *pockets, s_pdb *pdb, char *pdbname)
+       sprintf(info_out_path, "%s_info.txt", out_path_tmp);
+       write_out_fpocket_info_file(pockets, info_out_path);
  
- #include "atom.h"
- #include "pertable.h"
++      /* Writing JSON output for machine-readable verification */
++      char json_out_path[350] = "";
++      sprintf(json_out_path, "%s_pockets.json", out_path_tmp);
++      write_out_fpocket_json(pockets, json_out_path);
++
+       /* Writing pockets as a single pqr */
+       sprintf(fout, "%s_pockets.pqr", out_path_tmp);
+       write_pockets_single_pqr(fout, pockets);
+@@ -302,3 +307,67 @@ void write_descriptors_DB(c_lst_pockets *pockets, FILE *f)
+       r++;
+    }
+ }
++
++/**
++   ## FUNCTION:
++	write_out_fpocket_json
++
++   ## SPECIFICATION:
++        Write pocket descriptors as JSON for machine-readable verification.
++        Full float precision to avoid fprintf rounding artifacts.
++
++   ## PARAMETRES:
++ *  @ c_lst_pockets *pockets : All pockets found and kept.
++ *  @ char *output_file_name : The filename of the output file
++
++   ## RETURN:
++	void
++*/
++void write_out_fpocket_json(c_lst_pockets *pockets, char *output_file_name)
++{
++   FILE *f = fopen(output_file_name, "w");
++   if (!f) return;
++
++   fprintf(f, "{\"pockets\":[\n");
++
++   node_pocket *pcur = pockets ? pockets->first : NULL;
++   int rank = 1;
++
++   while (pcur) {
++      s_desc *d = pcur->pocket->pdesc;
++      if (rank > 1) fprintf(f, ",\n");
++      fprintf(f, "  {\"rank\":%d,\"score\":%.10g,\"drug_score\":%.10g,\"n_alpha_spheres\":%d,\n",
++              rank, pcur->pocket->score, d->drug_score, d->nb_asph);
++      fprintf(f, "   \"descriptors\":{\n");
++      fprintf(f, "    \"volume\":%.10g,\"convex_hull_volume\":%.10g,\n", d->volume, d->convex_hull_volume);
++      fprintf(f, "    \"surf_vdw14\":%.10g,\"surf_pol_vdw14\":%.10g,\"surf_apol_vdw14\":%.10g,\n",
++              d->surf_vdw14, d->surf_pol_vdw14, d->surf_apol_vdw14);
++      fprintf(f, "    \"surf_vdw22\":%.10g,\"surf_pol_vdw22\":%.10g,\"surf_apol_vdw22\":%.10g,\n",
++              d->surf_vdw22, d->surf_pol_vdw22, d->surf_apol_vdw22);
++      fprintf(f, "    \"mean_alpha_radius\":%.10g,\"mean_local_hyd_density\":%.10g,\n",
++              d->mean_asph_ray, d->mean_loc_hyd_dens);
++      fprintf(f, "    \"mean_asph_solv_access\":%.10g,\"prop_apolar_alpha\":%.10g,\n",
++              d->masph_sacc, d->apolar_asphere_prop);
++      fprintf(f, "    \"alpha_density\":%.10g,\"max_alpha_distance\":%.10g,\n",
++              d->as_density, d->as_max_dst);
++      fprintf(f, "    \"hydrophobicity_score\":%.10g,\"volume_score\":%.10g,\n",
++              d->hydrophobicity_score, d->volume_score);
++      fprintf(f, "    \"polarity_score\":%d,\"charge_score\":%d,\n",
++              d->polarity_score, d->charge_score);
++      fprintf(f, "    \"prop_polar_atoms\":%.10g,\"flexibility\":%.10g,\n",
++              d->prop_polar_atm, d->flex);
++      fprintf(f, "    \"n_abpa\":%d,\n", d->n_abpa);
++      /* Normalized descriptors */
++      fprintf(f, "    \"nas_norm\":%.10g,\"polarity_score_norm\":%.10g,\n",
++              d->nas_norm, d->polarity_score_norm);
++      fprintf(f, "    \"mean_loc_hyd_dens_norm\":%.10g,\"prop_asapol_norm\":%.10g,\n",
++              d->mean_loc_hyd_dens_norm, d->prop_asapol_norm);
++      fprintf(f, "    \"as_density_norm\":%.10g,\"as_max_dst_norm\":%.10g\n",
++              d->as_density_norm, d->as_max_dst_norm);
++      fprintf(f, "   }}");
++      pcur = pcur->next;
++      rank++;
++   }
++   fprintf(f, "\n]}\n");
++   fclose(f);
++}
 diff --git a/src/rpdb.c b/src/rpdb.c
 index 2341e60..0217249 100644
 --- a/src/rpdb.c
@@ -137,6 +151,15 @@ index 2341e60..0217249 100644
      }
      int num_h_atoms = get_number_of_h_atoms(pdb);
      pdb->natoms_h = num_h_atoms;
--- 
-2.52.0
-
+diff --git a/src/voronoi.c b/src/voronoi.c
+index 2e36864..77d9c54 100644
+--- a/src/voronoi.c
++++ b/src/voronoi.c
+@@ -136,6 +136,7 @@ s_lst_vvertice *load_vvertices(s_pdb *pdb, s_fparams *params, float xshift, floa
+ 
+         // int status = system("qvoronoi p i Pp Fn < voro_tmp.dat > voro.tmp") ;
+         run_qvoronoi(fvoro, ftmp);
++        fflush(ftmp);
+         int status = M_VORONOI_SUCCESS;
+ 
+         if (status == M_VORONOI_SUCCESS)

@@ -26,7 +26,7 @@ Make zpocket's descriptor values and scoring match fpocket's output exactly
 
 ## Task 1: scoring uses wrong volume field
 
-**Status**: Not started
+**Status**: DONE
 **Impact**: HIGH — score formula input differs by ~100x
 **Files**: `src/scoring.zig`
 
@@ -76,7 +76,7 @@ For tiny.pdb: MC volume = 216, convex_hull_volume = 2.29
 
 ## Task 2: Pipeline ordering (normalize before drop)
 
-**Status**: Not started
+**Status**: DONE
 **Impact**: HIGH — normalized descriptors differ, changing score and rank
 **Files**: `src/pipeline.zig`, `src/scoring.zig`
 
@@ -110,7 +110,7 @@ normalized/scored values, so reordering is safe.
 
 ## Task 3: flexibility normalization
 
-**Status**: Not started
+**Status**: DONE
 **Impact**: MEDIUM — flexibility value in JSON is wrong, but flex is not used in score formula
 **Files**: `src/scoring.zig` or `src/descriptors.zig`
 
@@ -212,4 +212,4 @@ since ranking may differ until all scoring issues are fixed.
 
 ---
 
-- [ ] **DONE** - Phase complete
+- [x] **DONE** - Phase complete

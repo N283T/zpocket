@@ -184,7 +184,7 @@ fn processOneFileToBytes(
     defer atoms.deinit();
 
     // Run the pocket-detection pipeline.
-    var result = try zpocket.pipeline.detectPockets(work_allocator, atoms, params);
+    var result = try zpocket.pipeline.detectPockets(work_allocator, atoms, atoms, params);
     defer result.deinit();
 
     // Serialize to JSON bytes using result_allocator so bytes outlive the arena.
@@ -476,7 +476,7 @@ fn processOneFile(
     defer atoms.deinit();
 
     // Run the pocket-detection pipeline.
-    var result = try zpocket.pipeline.detectPockets(allocator, atoms, params);
+    var result = try zpocket.pipeline.detectPockets(allocator, atoms, atoms, params);
     defer result.deinit();
 
     // Write one JSON Lines record.

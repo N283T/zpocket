@@ -66,7 +66,7 @@ pub fn main() !void {
 
     // Warm-up run (not timed).
     {
-        var result = try zpocket.pipeline.detectPockets(gpa, atoms, params);
+        var result = try zpocket.pipeline.detectPockets(gpa, atoms, atoms, params);
         result.deinit();
     }
 
@@ -79,7 +79,7 @@ pub fn main() !void {
 
     for (0..iterations) |_| {
         const start = std.time.nanoTimestamp();
-        var result = try zpocket.pipeline.detectPockets(gpa, atoms, params);
+        var result = try zpocket.pipeline.detectPockets(gpa, atoms, atoms, params);
         const end = std.time.nanoTimestamp();
 
         pocket_count = result.pockets.len;

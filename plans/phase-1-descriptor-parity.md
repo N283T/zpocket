@@ -138,45 +138,36 @@ of overwriting the field).
 
 ---
 
-## Task 4: SASA ~2x discrepancy
+## Task 4: SASA HETATM surrounding atoms
 
-**Status**: Not started — needs investigation
+**Status**: DONE
 **Impact**: HIGH — surf_pol_vdw14 and surf_apol_vdw14 feed directly into score formula
-**Files**: `src/sasa.zig`
+**Files**: `src/sasa.zig`, `src/pdb_reader.zig`, `src/descriptors.zig`, `src/pipeline.zig`, `src/main.zig`
 
-### Problem
+### Root Cause
 
-| Field | fpocket | zpocket | ratio |
-|-------|---------|---------|-------|
-| surf_pol_vdw14 | 37.5 | 73.9 | 1.97 |
-| surf_apol_vdw14 | 29.0 | 53.1 | 1.83 |
-| surf_vdw14 | 66.5 | 127.1 | 1.91 |
-| surf_pol_vdw22 | 52.2 | 71.3 | 1.37 |
-| surf_apol_vdw22 | 22.9 | 40.1 | 1.75 |
-| surf_vdw22 | 75.1 | 111.4 | 1.48 |
+fpocket uses TWO PDB copies:
+- `pdb` (M_DONT_KEEP_LIG): ATOM records only — for pocket detection
+- `pdb_w_lig` (M_KEEP_LIG): ATOM + non-water HETATM — for SASA burial check
 
-Both use identical algorithm: Fibonacci spiral 100 points, vrefburried, burial check.
+zpocket was using ATOM-only atoms for both detection and SASA, missing nearby
+HETATM atoms (ligands, cofactors, ions) that can bury test points.
 
-### Hypotheses (to investigate)
+### Fix
 
-1. **f32 vs f64 precision**: fpocket stores coordinates as `float` (f32). The
-   distance comparisons (`ddist`) in the burial/vrefburried checks may give
-   different results with f64 precision, changing exposed point counts.
+1. `pdb_reader.zig`: Added `parsePdbAtomDataEx(allocator, bytes, include_hetatm)`
+   - When `include_hetatm=true`, parses both ATOM and HETATM records (waters skipped)
+2. `sasa.zig`: Added `sasa_atoms` parameter to `calcPocketSasa`
+   - Surrounding atoms collected from `sasa_atoms` (HETATM-inclusive)
+   - Unique atoms still from pocket's alpha sphere neighbors
+3. `descriptors.zig`, `pipeline.zig`: Threaded `sasa_atoms` parameter through
+4. `main.zig`: For PDB files, creates HETATM-inclusive AtomData for SASA
 
-2. **Surrounding atoms set differs**: `collectSurroundingAtoms` threshold
-   `dsq < (radius + 1.0)²` — with f32 truncated coordinates vs f64, different
-   atoms may be included/excluded.
+### Verification
 
-3. **Unique atoms set differs**: fpocket's `get_unique_atoms_DEPRECATED` uses
-   pointer comparison (`atom_in_list`). zpocket uses atom index. If atom
-   deduplication differs, different atoms get SASA calculated.
-
-### Investigation plan
-
-- Add debug output to fpocket: print n_unique_atoms and n_surrounding_atoms per pocket
-- Compare with zpocket's counts
-- If counts match, the difference is in per-point burial decisions (f32 vs f64)
-- If counts differ, trace the atom collection logic
+All 15 structures match fpocket within ±0.001 (fprintf rounding only):
+- mini_bench: tiny, small, medium, large (exact), huge (3 × 0.001 rounding)
+- mdpocket_bench: all 10 structures match (2yex had 1 × 0.001 rounding)
 
 ---
 

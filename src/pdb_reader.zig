@@ -28,6 +28,21 @@ pub fn parsePdbAtomData(
     allocator: std.mem.Allocator,
     pdb_bytes: []const u8,
 ) (ParseError || std.mem.Allocator.Error)!types.AtomData {
+    return parsePdbAtomDataEx(allocator, pdb_bytes, false);
+}
+
+/// Parse atom data from PDB-format bytes, optionally including HETATM records.
+///
+/// When `include_hetatm` is true, HETATM records are included (except waters:
+/// HOH, WAT, TIP). This matches fpocket's `M_KEEP_LIG` mode where HETATM
+/// atoms are used as surrounding atoms in SASA burial checks.
+///
+/// The caller owns the returned `AtomData` and must call `deinit()` on it.
+pub fn parsePdbAtomDataEx(
+    allocator: std.mem.Allocator,
+    pdb_bytes: []const u8,
+    include_hetatm: bool,
+) (ParseError || std.mem.Allocator.Error)!types.AtomData {
     const estimated_atoms = pdb_bytes.len / 80;
 
     var x_list = std.ArrayListUnmanaged(f64){};
@@ -76,8 +91,10 @@ pub fn parsePdbAtomData(
             break;
         }
 
-        // Only process ATOM records (skip HETATM)
-        if (!std.mem.startsWith(u8, line, "ATOM  ")) continue;
+        // Process ATOM records; optionally include HETATM.
+        const is_atom = std.mem.startsWith(u8, line, "ATOM  ");
+        const is_hetatm = include_hetatm and std.mem.startsWith(u8, line, "HETATM");
+        if (!is_atom and !is_hetatm) continue;
 
         // Minimum length for coordinates (column 54, 0-indexed)
         if (line.len < 54) continue;

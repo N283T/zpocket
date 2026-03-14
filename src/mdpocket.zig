@@ -229,7 +229,7 @@ fn processTrajectoryFrame(
     w: *std.io.Writer,
     csv_w_ptr: ?*std.io.Writer,
 ) !void {
-    var result = try zpocket.pipeline.detectPockets(allocator, atoms, pp);
+    var result = try zpocket.pipeline.detectPockets(allocator, atoms, atoms, pp);
     defer result.deinit();
 
     try zpocket.json_writer.writeMdLine(
@@ -332,7 +332,7 @@ fn processListFrameToBytes(
     };
     defer atoms.deinit();
 
-    var result = try zpocket.pipeline.detectPockets(work_allocator, atoms, pp);
+    var result = try zpocket.pipeline.detectPockets(work_allocator, atoms, atoms, pp);
     defer result.deinit();
 
     var out: std.io.Writer.Allocating = .init(result_allocator);
@@ -449,7 +449,7 @@ fn processTrajFrameToBytes(
 
     updateCoordinates(atoms.x, atoms.y, atoms.z, coords, scale);
 
-    var result = try zpocket.pipeline.detectPockets(work_allocator, atoms, pp);
+    var result = try zpocket.pipeline.detectPockets(work_allocator, atoms, atoms, pp);
     defer result.deinit();
 
     var out: std.io.Writer.Allocating = .init(result_allocator);
@@ -881,7 +881,7 @@ fn runTrajectoryModeParallel(
                 };
                 defer csv_atoms.deinit();
                 updateCoordinates(csv_atoms.x, csv_atoms.y, csv_atoms.z, frame.coords, scale);
-                var csv_result = zpocket.pipeline.detectPockets(arena.allocator(), csv_atoms, params.pipeline_params) catch |err| {
+                var csv_result = zpocket.pipeline.detectPockets(arena.allocator(), csv_atoms, csv_atoms, params.pipeline_params) catch |err| {
                     cli.stderrPrint("[frame {d}] CSV skipped: pipeline failed ({s})\n", .{ result.frame_idx, @errorName(err) });
                     continue;
                 };
@@ -1151,7 +1151,7 @@ fn runListModeParallel(
                     },
                 };
                 defer csv_atoms.deinit();
-                var csv_result = zpocket.pipeline.detectPockets(arena.allocator(), csv_atoms, params.pipeline_params) catch |err| {
+                var csv_result = zpocket.pipeline.detectPockets(arena.allocator(), csv_atoms, csv_atoms, params.pipeline_params) catch |err| {
                     cli.stderrPrint("[frame {d}] CSV skipped: pipeline failed ({s})\n", .{ result.frame_idx, @errorName(err) });
                     continue;
                 };
@@ -1196,7 +1196,7 @@ fn processListFrame(
     };
     defer atoms.deinit();
 
-    var result = try zpocket.pipeline.detectPockets(allocator, atoms, pp);
+    var result = try zpocket.pipeline.detectPockets(allocator, atoms, atoms, pp);
     defer result.deinit();
 
     try zpocket.json_writer.writeMdListLine(w, frame_idx, path, result.pockets, result.spheres);

@@ -476,6 +476,7 @@ pub fn calculate(
     pocket: types.Pocket,
     spheres: []const types.AlphaSphere,
     atoms: types.AtomData,
+    sasa_atoms: types.AtomData,
     params: types.PipelineParams,
 ) !types.Descriptors {
     const indices = pocket.sphere_indices;
@@ -516,9 +517,11 @@ pub fn calculate(
     const ch_volume = try convex_hull.convexHullVolume(allocator, centers);
 
     // SASA with 1.4 Å probe (fpocket M_PROBE_SIZE).
-    const sasa14 = try sasa.calcPocketSasa(allocator, spheres, indices, atoms, 1.4);
+    // fpocket uses pdb_w_lig (ATOM + non-water HETATM) for surrounding atoms
+    // in burial check, so we use sasa_atoms which includes HETATM.
+    const sasa14 = try sasa.calcPocketSasa(allocator, spheres, indices, atoms, sasa_atoms, 1.4);
     // SASA with 2.2 Å probe (fpocket M_PROBE_SIZE2).
-    const sasa22 = try sasa.calcPocketSasa(allocator, spheres, indices, atoms, 2.2);
+    const sasa22 = try sasa.calcPocketSasa(allocator, spheres, indices, atoms, sasa_atoms, 2.2);
 
     return types.Descriptors{
         .volume = volume,
@@ -840,7 +843,7 @@ test "empty pocket: all zeros" {
     };
 
     const params = types.PipelineParams{};
-    const desc = try calculate(allocator, pocket, &.{}, atoms, params);
+    const desc = try calculate(allocator, pocket, &.{}, atoms, atoms, params);
 
     try std.testing.expectEqual(@as(f64, 0.0), desc.volume);
     try std.testing.expectEqual(@as(f64, 0.0), desc.mean_alpha_radius);
@@ -902,7 +905,7 @@ test "calculate: full integration with known atoms" {
     };
 
     const params = types.PipelineParams{};
-    const desc = try calculate(allocator, pocket, &spheres, atoms, params);
+    const desc = try calculate(allocator, pocket, &spheres, atoms, atoms, params);
 
     // mean radius = (4 + 5) / 2 = 4.5
     try std.testing.expectApproxEqAbs(@as(f64, 4.5), desc.mean_alpha_radius, 1e-12);
@@ -1012,7 +1015,7 @@ test "volume_score: ALA (2.0) and ARG (7.0) average to 4.5" {
         .n_alpha_apol = 0, .n_alpha_pol = 2, .descriptors = null,
     };
 
-    const desc = try calculate(allocator, pocket_val, &spheres, atoms, params);
+    const desc = try calculate(allocator, pocket_val, &spheres, atoms, atoms, params);
     // ALA=2.0, ARG=7.0 → average = 4.5
     try std.testing.expectApproxEqAbs(@as(f64, 4.5), desc.volume_score, 1e-10);
 }

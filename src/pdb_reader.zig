@@ -4,7 +4,7 @@
 //! Adapted from zsasa's pdb_parser.zig for zpocket's data model.
 //!
 //! Behavior:
-//! - ATOM records only (HETATM skipped)
+//! - ATOM records by default; HETATM included via parsePdbAtomDataEx
 //! - First model only (stops at ENDMDL)
 //! - Alt loc filter: column 16 must be ' ' or 'A'
 //! - Skips hydrogens (element H or deuterium D)
@@ -447,6 +447,24 @@ test "parsePdbAtomData: HETATM filtering" {
 
     // HETATM records should be skipped
     try std.testing.expectEqual(@as(usize, 1), data.atomCount());
+}
+
+test "parsePdbAtomDataEx: include_hetatm includes non-water HETATM" {
+    const allocator = std.testing.allocator;
+    const pdb =
+        \\ATOM      1  N   ALA A   1      11.104   6.134  -6.504  1.00 11.68           N
+        \\HETATM  100  O   HOH A 101       5.000   5.000   5.000  1.00 20.00           O
+        \\HETATM  101  C1  LIG A 201       8.000   8.000   8.000  1.00 15.00           C
+        \\END
+    ;
+
+    var data = try parsePdbAtomDataEx(allocator, pdb, true);
+    defer data.deinit();
+
+    // Should include ATOM(1) + LIG HETATM(1), skip HOH water
+    try std.testing.expectEqual(@as(usize, 2), data.atomCount());
+    try std.testing.expectEqualStrings("ALA", data.residue_name[0].slice());
+    try std.testing.expectEqualStrings("LIG", data.residue_name[1].slice());
 }
 
 test "parsePdbAtomData: alt loc filtering" {

@@ -202,10 +202,11 @@ pub fn calcPocketSasa(
             if (vrefburried) continue;
 
             // Burial check (fpocket asa.c:314-327):
-            // fpocket skips self-atom: `if(a!=cura)`. Both cura (from
-            // get_unique_atoms_DEPRECATED via Voronoi neigh pointers) and a
-            // (from pdb->latoms_p[sa[j]]) point into the same pdb->latoms
-            // array, so the pointer comparison is an index equality check.
+            // fpocket has `if(a!=cura)` to skip self-atom. However, cura
+            // comes from pdb->latoms (detection PDB) while a comes from
+            // pdb_w_lig->latoms (HETATM-inclusive PDB) — separate
+            // allocations, so the pointer comparison never matches and the
+            // skip never fires. We omit it for clarity.
             //
             // ddist(tx,ty,tz, a->x,a->y,a->z) → all float → returns float dsq.
             // Comparison: dsq < (a->radius + M_PROBE_SIZE)² where M_PROBE_SIZE

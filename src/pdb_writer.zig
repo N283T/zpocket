@@ -39,6 +39,8 @@ fn writeAtomRecord(
     x: f64,
     y: f64,
     z: f64,
+    occ: f32,
+    bfactor: f32,
 ) !void {
     // Serial: if >= 100000 use hex (fpocket behavior)
     var serial_buf: [6]u8 = undefined;
@@ -100,8 +102,9 @@ fn writeAtomRecord(
 
     // Match fpocket C format: %-6s%5s %4s%c%-4s%s%4s%c   %8.3f%8.3f%8.3f%6.2f%6.2f          %2s%2s
     // chain is 1 char (%s with single-char string), but we use a char directly.
+    // fpocket writes abpa_prob as occupancy, a0 as bfactor (both %6.2f).
     try w.print(
-        "ATOM  {s} {s} {s}{c}{s}    {d:8.3}{d:8.3}{d:8.3}  0.00  0.00          {s} 0\n",
+        "ATOM  {s} {s} {s}{c}{s}    {d:8.3}{d:8.3}{d:8.3}{d:6.2}{d:6.2}          {s} 0\n",
         .{
             serial_str,
             &name_buf,
@@ -109,6 +112,8 @@ fn writeAtomRecord(
             chain_id,
             rseq_str,
             x, y, z,
+            @as(f64, occ),
+            @as(f64, bfactor),
             &elem_buf,
         },
     );
@@ -169,12 +174,15 @@ pub fn writePdb(
     atoms: types.AtomData,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
+    atom_sasa: []const types.AtomSasa,
     use_stp: bool,
 ) !void {
     const res_name: *const [3]u8 = if (use_stp) "STP" else "01 ";
 
     // --- Section 1: protein ATOM records ---
     const n_atoms = atoms.atomCount();
+    // atom_sasa must be empty (tests) or match atom count (production).
+    std.debug.assert(atom_sasa.len == 0 or atom_sasa.len == n_atoms);
     for (0..n_atoms) |i| {
         const serial: u32 = @intCast(i + 1);
         const chain_id: u8 = if (atoms.chain_id[i].len > 0)
@@ -182,6 +190,11 @@ pub fn writePdb(
         else
             ' ';
 
+        // fpocket writes abpa_prob as occupancy, a0 (1.4Å SASA) as bfactor.
+        // Only ABPA atoms get non-zero values; others stay 0.00.
+        const sasa_data = if (i < atom_sasa.len) atom_sasa[i] else types.AtomSasa{};
+        const occ: f32 = if (sasa_data.abpa) sasa_data.abpa_prob else 0.0;
+        const bf: f32 = if (sasa_data.abpa) sasa_data.a0 else 0.0;
         try writeAtomRecord(
             writer,
             serial,
@@ -192,6 +205,8 @@ pub fn writePdb(
             atoms.x[i],
             atoms.y[i],
             atoms.z[i],
+            occ,
+            bf,
         );
     }
 
@@ -250,7 +265,7 @@ test "empty atoms and pockets produces no output" {
         .allocator = allocator,
     };
 
-    try writePdb(&aw.writer, atoms, &.{}, &.{}, false);
+    try writePdb(&aw.writer, atoms, &.{}, &.{}, &.{}, false);
     const out = aw.written();
     try std.testing.expectEqual(@as(usize, 0), out.len);
 }
@@ -288,7 +303,7 @@ test "protein atoms only — ATOM records written, no HETATM" {
         .allocator = allocator,
     };
 
-    try writePdb(&aw.writer, atoms, &.{}, &.{}, false);
+    try writePdb(&aw.writer, atoms, &.{}, &.{}, &.{}, false);
     const out = aw.written();
 
     try std.testing.expect(std.mem.startsWith(u8, out, "ATOM  "));
@@ -359,7 +374,7 @@ test "protein atoms + alpha spheres — HETATM records with STP and 01 res names
     {
         var aw = std.io.Writer.Allocating.init(allocator);
         defer aw.deinit();
-        try writePdb(&aw.writer, atoms, &pockets, &spheres, true);
+        try writePdb(&aw.writer, atoms, &pockets, &spheres, &.{}, true);
         const out = aw.written();
         try std.testing.expect(std.mem.indexOf(u8, out, "HETATM") != null);
         try std.testing.expect(std.mem.indexOf(u8, out, "STP") != null);
@@ -375,7 +390,7 @@ test "protein atoms + alpha spheres — HETATM records with STP and 01 res names
     {
         var aw = std.io.Writer.Allocating.init(allocator);
         defer aw.deinit();
-        try writePdb(&aw.writer, atoms, &pockets, &spheres, false);
+        try writePdb(&aw.writer, atoms, &pockets, &spheres, &.{}, false);
         const out = aw.written();
         try std.testing.expect(std.mem.indexOf(u8, out, "01 ") != null);
         try std.testing.expect(std.mem.indexOf(u8, out, "STP") == null);

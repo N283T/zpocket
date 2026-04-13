@@ -32,6 +32,16 @@ pub const SasaResult = struct {
     surf_total: f64,
 };
 
+/// Combined SASA result for both 1.4 Å and 2.2 Å probes, including per-atom data.
+pub const FullSasaResult = struct {
+    /// SASA with 1.4 Å probe.
+    sasa14: SasaResult,
+    /// SASA with 2.2 Å probe.
+    sasa22: SasaResult,
+    /// Number of Alpha Binding Pocket Atoms.
+    n_abpa: u32,
+};
+
 // ===== Test Point Generation =====
 
 /// Generate M_NSPIRAL points on the unit sphere, matching fpocket's
@@ -257,6 +267,226 @@ pub fn calcPocketSasa(
         .surf_apol = @as(f64, surf_apol_f32),
         .surf_total = @as(f64, surf_pol_f32) + @as(f64, surf_apol_f32),
     };
+}
+
+/// Combined SASA calculation for both 1.4 Å and 2.2 Å probes.
+///
+/// Computes per-atom a0 (1.4 Å area), dA (2.2 Å area - 1.4 Å area), and ABPA flag.
+/// Updates `atom_sasa` in place for atoms contacted by this pocket.
+/// Matches fpocket's `set_ASA()` in asa.c which processes both probes in one function.
+///
+/// ABPA condition (fpocket asa.c:390-392): polar atom where
+///   area22 < area14 && area14 <= 10.0 && area22 >= 0.0
+pub fn calcPocketSasaFull(
+    allocator: std.mem.Allocator,
+    spheres: []const types.AlphaSphere,
+    indices: []const u32,
+    atoms: types.AtomData,
+    sasa_atoms: types.AtomData,
+    atom_sasa: []types.AtomSasa,
+) !FullSasaResult {
+    if (indices.len == 0) return .{
+        .sasa14 = .{ .surf_pol = 0.0, .surf_apol = 0.0, .surf_total = 0.0 },
+        .sasa22 = .{ .surf_pol = 0.0, .surf_apol = 0.0, .surf_total = 0.0 },
+        .n_abpa = 0,
+    };
+
+    const pts = comptime getPointsOnSphere();
+
+    // Step 1: Collect unique atoms.
+    // Validate indices — out-of-bounds is a programming error in the pipeline.
+    if (std.debug.runtime_safety) {
+        for (indices) |idx| std.debug.assert(idx < spheres.len);
+    }
+
+    var unique_set = std.AutoHashMap(u32, void).init(allocator);
+    defer unique_set.deinit();
+    for (indices) |idx| {
+        for (spheres[idx].neighbor_atoms) |atom_idx| {
+            std.debug.assert(atom_idx < atoms.atomCount());
+            try unique_set.put(atom_idx, {});
+        }
+    }
+
+    const unique_atoms = try allocator.alloc(u32, unique_set.count());
+    defer allocator.free(unique_atoms);
+    {
+        var iter = unique_set.keyIterator();
+        var i: usize = 0;
+        while (iter.next()) |key| {
+            unique_atoms[i] = key.*;
+            i += 1;
+        }
+    }
+    std.mem.sort(u32, unique_atoms, {}, std.sort.asc(u32));
+
+    // Step 2: Collect surrounding atoms.
+    const sa_list = try collectSurroundingAtoms(allocator, spheres, indices, sasa_atoms);
+    defer allocator.free(sa_list);
+
+    // Step 3: Per-atom area and ABPA prob storage for 1.4 Å pass.
+    const area14_buf = try allocator.alloc(f32, unique_atoms.len);
+    defer allocator.free(area14_buf);
+    const prob_buf = try allocator.alloc(f32, unique_atoms.len);
+    defer allocator.free(prob_buf);
+
+    // --- Pass 1: 1.4 Å probe ---
+    var surf14_pol: f32 = 0.0;
+    var surf14_apol: f32 = 0.0;
+
+    for (unique_atoms, 0..) |atom_idx, ui| {
+        const result = calcAtomSasa(atoms, sasa_atoms, spheres, indices, sa_list, &pts, atom_idx, 1.4);
+        area14_buf[ui] = result.area;
+        prob_buf[ui] = result.abpa_prob;
+        if (atoms.is_polar[atom_idx]) {
+            surf14_pol += result.area;
+        } else {
+            surf14_apol += result.area;
+        }
+    }
+
+    // --- Pass 2: 2.2 Å probe + ABPA determination ---
+    var surf22_pol: f32 = 0.0;
+    var surf22_apol: f32 = 0.0;
+    var n_abpa: u32 = 0;
+
+    for (unique_atoms, 0..) |atom_idx, ui| {
+        const result = calcAtomSasa(atoms, sasa_atoms, spheres, indices, sa_list, &pts, atom_idx, 2.2);
+        if (!atoms.is_polar[atom_idx]) {
+            surf22_apol += result.area;
+        } else {
+            // ABPA check: polar atom where SASA decreased within threshold.
+            // fpocket asa.c:390: if(area < abpatmp[i] && abpatmp[i] <= 10.0 && area >= 0.0)
+            if (result.area < area14_buf[ui] and area14_buf[ui] <= 10.0 and result.area >= 0.0) {
+                n_abpa += 1;
+                if (atom_idx < atom_sasa.len) {
+                    atom_sasa[atom_idx] = .{
+                        .a0 = area14_buf[ui],
+                        .abpa_prob = prob_buf[ui],
+                        .abpa = true,
+                    };
+                }
+            }
+            surf22_pol += result.area;
+        }
+    }
+
+    return .{
+        .sasa14 = .{
+            .surf_pol = @as(f64, surf14_pol),
+            .surf_apol = @as(f64, surf14_apol),
+            .surf_total = @as(f64, surf14_pol) + @as(f64, surf14_apol),
+        },
+        .sasa22 = .{
+            .surf_pol = @as(f64, surf22_pol),
+            .surf_apol = @as(f64, surf22_apol),
+            .surf_total = @as(f64, surf22_pol) + @as(f64, surf22_apol),
+        },
+        .n_abpa = n_abpa,
+    };
+}
+
+/// Result of per-atom SASA calculation.
+const AtomSasaCalc = struct {
+    area: f32,
+    /// Proportion of apolar surrounding atoms that bury test points (fpocket abpa_sourrounding_prob).
+    abpa_prob: f32,
+};
+
+/// Compute SASA for a single atom with a given probe radius.
+/// Also tracks the polarity of burying atoms for ABPA probability.
+fn calcAtomSasa(
+    atoms: types.AtomData,
+    sasa_atoms: types.AtomData,
+    spheres: []const types.AlphaSphere,
+    indices: []const u32,
+    sa_list: []const u32,
+    pts: *const [M_NSPIRAL][3]f32,
+    atom_idx: u32,
+    probe_radius: f64,
+) AtomSasaCalc {
+    const ax: f32 = @floatCast(atoms.x[atom_idx]);
+    const ay: f32 = @floatCast(atoms.y[atom_idx]);
+    const az: f32 = @floatCast(atoms.z[atom_idx]);
+    const radius_f32: f32 = @floatCast(atoms.vdw_radius[atom_idx]);
+
+    var nnexposed: u32 = 0;
+    // Track polarity of burying atoms for ABPA probability.
+    // fpocket asa.c:319-320: counts apolar/polar surrounding atoms that bury test points.
+    var n_apol_burying: f32 = 0.0;
+    var n_pol_burying: f32 = 0.0;
+
+    for (pts) |pt| {
+        const expanded: f64 = @as(f64, radius_f32) + probe_radius;
+        const tx: f32 = @floatCast(@mulAdd(f64, @as(f64, pt[0]), expanded, @as(f64, ax)));
+        const ty: f32 = @floatCast(@mulAdd(f64, @as(f64, pt[1]), expanded, @as(f64, ay)));
+        const tz: f32 = @floatCast(@mulAdd(f64, @as(f64, pt[2]), expanded, @as(f64, az)));
+
+        // vrefburried check
+        var vrefburried: bool = true;
+        for (indices) |sphere_idx| {
+            const s = &spheres[sphere_idx];
+            var is_neighbor = false;
+            for (s.neighbor_atoms) |n| {
+                if (n == atom_idx) {
+                    is_neighbor = true;
+                    break;
+                }
+            }
+            if (is_neighbor) {
+                const sx: f32 = @floatCast(s.center[0]);
+                const sy: f32 = @floatCast(s.center[1]);
+                const sz: f32 = @floatCast(s.center[2]);
+                const sray: f32 = @floatCast(s.radius);
+                const dx = tx - sx;
+                const dy = ty - sy;
+                const dz = tz - sz;
+                const dsq = @mulAdd(f32, dz, dz, @mulAdd(f32, dx, dx, dy * dy));
+                if (dsq <= sray * sray) {
+                    vrefburried = false;
+                    break;
+                }
+            }
+        }
+
+        if (vrefburried) continue;
+
+        // Burial check — also track polarity of the burying atom.
+        var burried = false;
+        for (sa_list) |sa_idx| {
+            const sa_x: f32 = @floatCast(sasa_atoms.x[sa_idx]);
+            const sa_y: f32 = @floatCast(sasa_atoms.y[sa_idx]);
+            const sa_z: f32 = @floatCast(sasa_atoms.z[sa_idx]);
+            const dx2 = tx - sa_x;
+            const dy2 = ty - sa_y;
+            const dz2 = tz - sa_z;
+            const dsq2: f32 = @mulAdd(f32, dz2, dz2, @mulAdd(f32, dx2, dx2, dy2 * dy2));
+            const sa_r: f32 = @floatCast(sasa_atoms.vdw_radius[sa_idx]);
+            const sa_expanded_f64: f64 = @as(f64, sa_r) + probe_radius;
+            if (@as(f64, dsq2) < sa_expanded_f64 * sa_expanded_f64) {
+                burried = true;
+                // fpocket asa.c:319: if(a->electroneg<2.8) n_abpa_apol_sourrounding++
+                if (!sasa_atoms.is_polar[sa_idx]) {
+                    n_apol_burying += 1;
+                } else {
+                    n_pol_burying += 1;
+                }
+                break;
+            }
+        }
+
+        if (!burried) nnexposed += 1;
+    }
+
+    const expanded_f64: f64 = @as(f64, radius_f32) + probe_radius;
+    const area: f32 = @floatCast((4.0 * std.math.pi * expanded_f64 * expanded_f64 /
+        @as(f64, @as(f32, @floatFromInt(M_NSPIRAL)))) * @as(f64, @floatFromInt(nnexposed)));
+
+    // fpocket asa.c:337: abpa_sourrounding_prob = n_apol / (n_apol + n_pol)
+    const total_burying = n_apol_burying + n_pol_burying;
+    const abpa_prob: f32 = if (total_burying > 0.0) n_apol_burying / total_burying else 0.0;
+
+    return .{ .area = area, .abpa_prob = abpa_prob };
 }
 
 // ===== Internal Helpers =====

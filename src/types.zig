@@ -143,6 +143,18 @@ pub const AlphaSphere = struct {
     is_apolar: bool,
 };
 
+/// Per-atom SASA values for PDB output (fpocket's a0/dA/abpa fields).
+/// Indexed by global atom index. Only populated for atoms contacted by pockets.
+pub const AtomSasa = struct {
+    /// SASA with 1.4 Å probe (written as bfactor in PDB output).
+    a0: f32 = 0.0,
+    /// Proportion of apolar atoms among those burying this atom's test points.
+    /// Written as occupancy in PDB output (fpocket's abpa_sourrounding_prob).
+    abpa_prob: f32 = 0.0,
+    /// Alpha Binding Pocket Atom flag (polar atom where SASA decreased within threshold).
+    abpa: bool = false,
+};
+
 /// Descriptors characterizing a detected pocket.
 /// Mirrors the descriptor set computed by fpocket.
 pub const Descriptors = struct {
@@ -203,6 +215,8 @@ pub const Descriptors = struct {
     as_max_dst_norm: f64 = 0.0,
     /// Normalized polarity score (min-max across pockets).
     polarity_score_norm: f64 = 0.0,
+    /// Number of Alpha Binding Pocket Atoms (polar atoms with decreased SASA).
+    n_abpa: u32 = 0,
 };
 
 /// A detected protein pocket, referencing alpha spheres by index.

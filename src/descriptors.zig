@@ -478,6 +478,7 @@ pub fn calculate(
     atoms: types.AtomData,
     sasa_atoms: types.AtomData,
     params: types.PipelineParams,
+    atom_sasa: ?[]types.AtomSasa,
 ) !types.Descriptors {
     const indices = pocket.sphere_indices;
 
@@ -516,12 +517,12 @@ pub fn calculate(
     }
     const ch_volume = try convex_hull.convexHullVolume(allocator, centers);
 
-    // SASA with 1.4 Å probe (fpocket M_PROBE_SIZE).
-    // fpocket uses pdb_w_lig (ATOM + non-water HETATM) for surrounding atoms
-    // in burial check, so we use sasa_atoms which includes HETATM.
-    const sasa14 = try sasa.calcPocketSasa(allocator, spheres, indices, atoms, sasa_atoms, 1.4);
-    // SASA with 2.2 Å probe (fpocket M_PROBE_SIZE2).
-    const sasa22 = try sasa.calcPocketSasa(allocator, spheres, indices, atoms, sasa_atoms, 2.2);
+    // SASA with both probes (1.4 Å + 2.2 Å) and per-atom ABPA determination.
+    // If atom_sasa is provided, per-atom a0/dA values are written for ABPA atoms.
+    const full_sasa = try sasa.calcPocketSasaFull(
+        allocator, spheres, indices, atoms, sasa_atoms,
+        atom_sasa orelse &.{},
+    );
 
     return types.Descriptors{
         .volume = volume,
@@ -536,15 +537,16 @@ pub fn calculate(
         .prop_polar_atoms = contact.prop_polar_atoms,
         .prop_apolar_alpha = prop_apolar,
         .flexibility = contact.flexibility,
-        .surf_pol_vdw22 = sasa22.surf_pol,
-        .surf_apol_vdw22 = sasa22.surf_apol,
-        .surf_vdw22 = sasa22.surf_total,
-        .surf_pol_vdw14 = sasa14.surf_pol,
-        .surf_apol_vdw14 = sasa14.surf_apol,
-        .surf_vdw14 = sasa14.surf_total,
+        .surf_pol_vdw22 = full_sasa.sasa22.surf_pol,
+        .surf_apol_vdw22 = full_sasa.sasa22.surf_apol,
+        .surf_vdw22 = full_sasa.sasa22.surf_total,
+        .surf_pol_vdw14 = full_sasa.sasa14.surf_pol,
+        .surf_apol_vdw14 = full_sasa.sasa14.surf_apol,
+        .surf_vdw14 = full_sasa.sasa14.surf_total,
         .aa_composition = aa_comp,
         .convex_hull_volume = ch_volume,
         .mean_asph_solv_access = mean_solv_acc,
+        .n_abpa = full_sasa.n_abpa,
     };
 }
 
@@ -843,7 +845,7 @@ test "empty pocket: all zeros" {
     };
 
     const params = types.PipelineParams{};
-    const desc = try calculate(allocator, pocket, &.{}, atoms, atoms, params);
+    const desc = try calculate(allocator, pocket, &.{}, atoms, atoms, params, null);
 
     try std.testing.expectEqual(@as(f64, 0.0), desc.volume);
     try std.testing.expectEqual(@as(f64, 0.0), desc.mean_alpha_radius);
@@ -905,7 +907,7 @@ test "calculate: full integration with known atoms" {
     };
 
     const params = types.PipelineParams{};
-    const desc = try calculate(allocator, pocket, &spheres, atoms, atoms, params);
+    const desc = try calculate(allocator, pocket, &spheres, atoms, atoms, params, null);
 
     // mean radius = (4 + 5) / 2 = 4.5
     try std.testing.expectApproxEqAbs(@as(f64, 4.5), desc.mean_alpha_radius, 1e-12);
@@ -1015,7 +1017,7 @@ test "volume_score: ALA (2.0) and ARG (7.0) average to 4.5" {
         .n_alpha_apol = 0, .n_alpha_pol = 2, .descriptors = null,
     };
 
-    const desc = try calculate(allocator, pocket_val, &spheres, atoms, atoms, params);
+    const desc = try calculate(allocator, pocket_val, &spheres, atoms, atoms, params, null);
     // ALA=2.0, ARG=7.0 → average = 4.5
     try std.testing.expectApproxEqAbs(@as(f64, 4.5), desc.volume_score, 1e-10);
 }

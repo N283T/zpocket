@@ -46,6 +46,7 @@ pub fn writeAll(
     atoms: types.AtomData,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
+    atom_sasa: []const types.AtomSasa,
     config: OutputConfig,
 ) !void {
     const cwd = std.fs.cwd();
@@ -65,15 +66,15 @@ pub fn writeAll(
 
     // Write each file. Errors in individual files are logged but don't stop other files.
     var failed: u32 = 0;
-    writeFile(cwd, out_dir, pdb_code, "_out.pdb", atoms, pockets, spheres, config, writePdbFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_out.cif", atoms, pockets, spheres, config, writeCifFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_info.txt", atoms, pockets, spheres, config, writeInfoFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_pockets.pqr", atoms, pockets, spheres, config, writePqrFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_pockets.json", atoms, pockets, spheres, config, writeJsonFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, ".pml", atoms, pockets, spheres, config, writePmlFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_PYMOL.sh", atoms, pockets, spheres, config, writePymolShFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, ".tcl", atoms, pockets, spheres, config, writeTclFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_VMD.sh", atoms, pockets, spheres, config, writeVmdShFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_out.pdb", atoms, pockets, spheres, atom_sasa, config, writePdbFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_out.cif", atoms, pockets, spheres, atom_sasa, config, writeCifFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_info.txt", atoms, pockets, spheres, atom_sasa, config, writeInfoFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_pockets.pqr", atoms, pockets, spheres, atom_sasa, config, writePqrFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_pockets.json", atoms, pockets, spheres, atom_sasa, config, writeJsonFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, ".pml", atoms, pockets, spheres, atom_sasa, config, writePmlFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_PYMOL.sh", atoms, pockets, spheres, atom_sasa, config, writePymolShFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, ".tcl", atoms, pockets, spheres, atom_sasa, config, writeTclFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_VMD.sh", atoms, pockets, spheres, atom_sasa, config, writeVmdShFile) catch { failed += 1; };
 
     // Write per-pocket files.
     for (pockets, 0..) |pocket, i| {
@@ -103,6 +104,7 @@ const WriteFn = *const fn (
     atoms: types.AtomData,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
+    atom_sasa: []const types.AtomSasa,
     config: OutputConfig,
 ) anyerror!void;
 
@@ -114,6 +116,7 @@ fn writeFile(
     atoms: types.AtomData,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
+    atom_sasa: []const types.AtomSasa,
     config: OutputConfig,
     write_fn: WriteFn,
 ) !void {
@@ -129,7 +132,7 @@ fn writeFile(
 
     var buf: [65536]u8 = undefined;
     var file_writer = file.writer(&buf);
-    write_fn(&file_writer.interface, pdb_code, atoms, pockets, spheres, config) catch |err| {
+    write_fn(&file_writer.interface, pdb_code, atoms, pockets, spheres, atom_sasa, config) catch |err| {
         std.log.err("error writing '{s}': {s}", .{ path, @errorName(err) });
         return err;
     };
@@ -206,9 +209,10 @@ fn writePdbFile(
     atoms: types.AtomData,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
+    atom_sasa: []const types.AtomSasa,
     config: OutputConfig,
 ) anyerror!void {
-    try pdb_writer.writePdb(writer, atoms, pockets, spheres, config.use_stp);
+    try pdb_writer.writePdb(writer, atoms, pockets, spheres, atom_sasa, config.use_stp);
 }
 
 fn writeCifFile(
@@ -217,6 +221,7 @@ fn writeCifFile(
     atoms: types.AtomData,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
+    _: []const types.AtomSasa,
     config: OutputConfig,
 ) anyerror!void {
     try cif_writer.writeMmcif(writer, pdb_code, atoms, pockets, spheres, config.use_stp);
@@ -228,6 +233,7 @@ fn writeInfoFile(
     _: types.AtomData,
     pockets: []const types.Pocket,
     _: []const types.AlphaSphere,
+    _: []const types.AtomSasa,
     _: OutputConfig,
 ) anyerror!void {
     try info_writer.writeInfo(writer, pockets);
@@ -239,6 +245,7 @@ fn writePqrFile(
     _: types.AtomData,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
+    _: []const types.AtomSasa,
     config: OutputConfig,
 ) anyerror!void {
     try pqr_writer.writeAllPocketsPqr(writer, pockets, spheres, config.use_stp);
@@ -250,6 +257,7 @@ fn writeJsonFile(
     _: types.AtomData,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
+    _: []const types.AtomSasa,
     _: OutputConfig,
 ) anyerror!void {
     try json_writer.writePockets(writer, pockets, spheres);
@@ -261,6 +269,7 @@ fn writePmlFile(
     _: types.AtomData,
     _: []const types.Pocket,
     _: []const types.AlphaSphere,
+    _: []const types.AtomSasa,
     config: OutputConfig,
 ) anyerror!void {
     var name_buf: [256]u8 = undefined;
@@ -274,6 +283,7 @@ fn writePymolShFile(
     _: types.AtomData,
     _: []const types.Pocket,
     _: []const types.AlphaSphere,
+    _: []const types.AtomSasa,
     _: OutputConfig,
 ) anyerror!void {
     var name_buf: [256]u8 = undefined;
@@ -287,6 +297,7 @@ fn writeTclFile(
     _: types.AtomData,
     _: []const types.Pocket,
     _: []const types.AlphaSphere,
+    _: []const types.AtomSasa,
     config: OutputConfig,
 ) anyerror!void {
     var name_buf1: [256]u8 = undefined;
@@ -302,6 +313,7 @@ fn writeVmdShFile(
     _: types.AtomData,
     _: []const types.Pocket,
     _: []const types.AlphaSphere,
+    _: []const types.AtomSasa,
     _: OutputConfig,
 ) anyerror!void {
     var name_buf1: [256]u8 = undefined;

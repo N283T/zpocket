@@ -139,12 +139,18 @@ fn writeHetatmRecord(
     else
         std.fmt.bufPrint(&rseq_buf, "{x:>04}", .{res_seq}) catch unreachable;
 
+    // Match fpocket C format: %-6s%5s %4s%c%-4s%s%4s%c   %8.3f%8.3f%8.3f%6.2f%6.2f          %2s%2s
+    // HETATM(6) serial(5) ' '(1) name(4) altloc(1) resname(4) chain(1) resseq(4) icode(1) '   '(3) xyz occ bf elem charge
+    // For alpha spheres: altloc=' ', resname="STP " or "01  " (4 chars), chain="C", icode=' '
+    var rn4_buf: [4]u8 = @splat(' ');
+    @memcpy(rn4_buf[0..3], res_name);
+
     try w.print(
-        "HETATM{s} {s} {s} C{s}     {d:8.3}{d:8.3}{d:8.3}  0.00  0.00          Ve  \n",
+        "HETATM{s} {s} {s}C{s}    {d:8.3}{d:8.3}{d:8.3}  0.00  0.00          Ve  \n",
         .{
             serial_str,
             atom_name,
-            res_name,
+            &rn4_buf,
             rseq_str,
             x, y, z,
         },

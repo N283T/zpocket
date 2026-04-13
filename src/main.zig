@@ -37,7 +37,8 @@ const usage_text =
     \\  -o, --output <path>     Output directory path (default: <pdb_code>_out)
     \\  --json                  JSON-only output to stdout (no directory)
     \\  --stp                   Use STP residue name (fpocket compatibility)
-    \\  -y, --topology <path>   AMBER prmtop topology for energy grids
+    \\  -y, --topology <path>   AMBER prmtop topology for energy grids (overrides built-in)
+    \\  --no-energy             Disable energy grid calculation
     \\  -m, --min-radius <f64>  Min alpha sphere radius (default: 3.4)
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
     \\  -d, --distance <f64>    Clustering distance (default: 2.4)
@@ -73,6 +74,7 @@ pub fn main() !void {
     var topology_path: ?[]const u8 = null;
     var json_only = false;
     var use_stp = false;
+    var no_energy = false;
     var params = zpocket.types.PipelineParams{};
 
     var i: usize = 1; // skip argv[0]
@@ -89,6 +91,8 @@ pub fn main() !void {
             json_only = true;
         } else if (cli.eql(arg, "--stp")) {
             use_stp = true;
+        } else if (cli.eql(arg, "--no-energy")) {
+            no_energy = true;
         } else if (cli.eql(arg, "-y") or cli.eql(arg, "--topology")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -y/--topology");
@@ -182,32 +186,44 @@ pub fn main() !void {
     };
     defer result.deinit();
 
-    // If topology file provided, compute energy grids and assign to alpha spheres.
+    // Compute energy grids: enabled by default, disabled with --no-energy.
+    // -y/--topology: use explicit AMBER prmtop file.
+    // Default: use built-in ff14SB charge table.
     var energy_grids_owned: ?[]zpocket.energy.PocketEnergyGrids = null;
     defer if (energy_grids_owned) |grids| {
         for (@constCast(grids)) |*g| g.deinit();
         gpa.free(grids);
     };
 
-    if (topology_path) |topo_path| {
-        const topo_bytes = std.fs.cwd().readFileAlloc(gpa, topo_path, 256 * 1024 * 1024) catch |err| {
-            cli.stderrPrint("error: cannot read topology '{s}': {s}\n", .{ topo_path, @errorName(err) });
-            std.process.exit(1);
-        };
-        defer gpa.free(topo_bytes);
+    if (!no_energy) {
+        // Step 1: Obtain force field parameters.
+        var topo: zpocket.topology.TopologyData = if (topology_path) |topo_path| blk: {
+            const topo_bytes = std.fs.cwd().readFileAlloc(gpa, topo_path, 256 * 1024 * 1024) catch |err| {
+                cli.stderrPrint("error: cannot read topology '{s}': {s}\n", .{ topo_path, @errorName(err) });
+                std.process.exit(1);
+            };
+            defer gpa.free(topo_bytes);
 
-        var topo = zpocket.topology.parseTopology(gpa, topo_bytes) catch |err| {
-            cli.stderrPrint("error: failed to parse topology '{s}': {s}\n", .{ topo_path, @errorName(err) });
-            std.process.exit(1);
+            const t = zpocket.topology.parseTopology(gpa, topo_bytes) catch |err| {
+                cli.stderrPrint("error: failed to parse topology '{s}': {s}\n", .{ topo_path, @errorName(err) });
+                std.process.exit(1);
+            };
+
+            if (t.atomCount() != atoms.atomCount()) {
+                cli.stderrPrint("error: topology has {d} atoms but PDB has {d} atoms\n", .{ t.atomCount(), atoms.atomCount() });
+                std.process.exit(1);
+            }
+            break :blk t;
+        } else blk: {
+            // Built-in charge assignment from ff14SB tables.
+            break :blk zpocket.topology.assignFromBuiltinTable(gpa, atoms) catch |err| {
+                cli.stderrPrint("error: built-in charge assignment failed: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            };
         };
         defer topo.deinit();
 
-        if (topo.atomCount() != atoms.atomCount()) {
-            cli.stderrPrint("error: topology has {d} atoms but PDB has {d} atoms\n", .{ topo.atomCount(), atoms.atomCount() });
-            std.process.exit(1);
-        }
-
-        // Build spatial grid for fast neighbor lookup.
+        // Step 2: Build spatial grid and compute energy grids.
         var atom_grid = zpocket.coord_grid.buildCoordGrid(
             gpa,
             atoms.x,
@@ -221,7 +237,6 @@ pub fn main() !void {
         };
         defer atom_grid.deinit();
 
-        // Calculate energy grids for all pockets, assigns electrostatic_energy to spheres.
         energy_grids_owned = zpocket.energy.calculatePocketEnergyGrids(
             gpa,
             result.pockets,
@@ -236,7 +251,11 @@ pub fn main() !void {
             std.process.exit(1);
         };
 
-        cli.stderrPrint("Energy grids computed for {d} pockets\n", .{result.pockets.len});
+        if (topology_path != null) {
+            cli.stderrPrint("Energy grids computed for {d} pockets (topology: explicit prmtop)\n", .{result.pockets.len});
+        } else {
+            cli.stderrPrint("Energy grids computed for {d} pockets (charges: built-in ff14SB)\n", .{result.pockets.len});
+        }
     }
 
     const has_energy = energy_grids_owned != null;

@@ -42,6 +42,7 @@ pub const simd = @import("simd.zig");
 pub const thread_pool = @import("thread_pool.zig");
 // Energy grid modules
 pub const ff_params = @import("ff_params.zig");
+pub const residue_charges = @import("residue_charges.zig");
 pub const topology = @import("topology.zig");
 pub const coord_grid = @import("coord_grid.zig");
 pub const energy = @import("energy.zig");
@@ -96,6 +97,7 @@ test {
     _ = simd;
     _ = thread_pool;
     _ = ff_params;
+    _ = residue_charges;
     _ = topology;
     _ = coord_grid;
     _ = energy;

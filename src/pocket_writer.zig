@@ -172,6 +172,9 @@ pub fn writePocketAtoms(
     atoms: types.AtomData,
     atom_sasa: []const types.AtomSasa,
 ) !void {
+    // atom_sasa must be empty (tests) or match atom count (production).
+    std.debug.assert(atom_sasa.len == 0 or atom_sasa.len == atoms.atomCount());
+
     // --- HEADER block ---
     try writeHeader(writer, pocket_rank, pocket_data);
 

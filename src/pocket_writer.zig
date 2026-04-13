@@ -31,7 +31,7 @@ fn fmtAtomName(buf: *[4]u8, name: []const u8) void {
     }
 }
 
-/// Write a single ATOM record to `w` using occupancy=0.00 and bfactor=0.00.
+/// Write a single ATOM record to `w`.
 fn writeAtomRecord(
     w: *std.io.Writer,
     serial: u32,
@@ -42,6 +42,8 @@ fn writeAtomRecord(
     x: f64,
     y: f64,
     z: f64,
+    occ: f32,
+    bfactor: f32,
 ) !void {
     // Serial: if >= 100000 use hex (fpocket behavior)
     var serial_buf: [6]u8 = undefined;
@@ -67,7 +69,7 @@ fn writeAtomRecord(
         std.fmt.bufPrint(&rseq_buf, "{x:>04}", .{@as(u32, @intCast(@rem(res_seq, 65536) + 65536)) % 65536}) catch unreachable;
 
     try w.print(
-        "ATOM  {s} {s} {s} {c}{s}     {d:8.3}{d:8.3}{d:8.3}  0.00  0.00           {c} 0\n",
+        "ATOM  {s} {s} {s} {c}{s}     {d:8.3}{d:8.3}{d:8.3}{d:6.2}{d:6.2}           {c} 0\n",
         .{
             serial_str,
             name_buf,
@@ -75,6 +77,8 @@ fn writeAtomRecord(
             chain_id,
             rseq_str,
             x, y, z,
+            @as(f64, occ),
+            @as(f64, bfactor),
             atom_name[0],
         },
     );
@@ -166,6 +170,7 @@ pub fn writePocketAtoms(
     pocket_data: types.Pocket,
     spheres: []const types.AlphaSphere,
     atoms: types.AtomData,
+    atom_sasa: []const types.AtomSasa,
 ) !void {
     // --- HEADER block ---
     try writeHeader(writer, pocket_rank, pocket_data);
@@ -197,6 +202,9 @@ pub fn writePocketAtoms(
             atoms.chain_id[ai].slice()[0]
         else
             ' ';
+        const sasa_data = if (ai < atom_sasa.len) atom_sasa[ai] else types.AtomSasa{};
+        const occ: f32 = if (sasa_data.abpa) sasa_data.abpa_prob else 0.0;
+        const bf: f32 = if (sasa_data.abpa) sasa_data.a0 else 0.0;
 
         try writeAtomRecord(
             writer,
@@ -208,6 +216,8 @@ pub fn writePocketAtoms(
             atoms.x[ai],
             atoms.y[ai],
             atoms.z[ai],
+            occ,
+            bf,
         );
     }
 
@@ -254,7 +264,7 @@ test "header-only pocket: no spheres produces HEADER + TER + END" {
         .descriptors = null,
     };
 
-    try writePocketAtoms(&aw.writer, allocator, 1, pocket, &.{}, atoms);
+    try writePocketAtoms(&aw.writer, allocator, 1, pocket, &.{}, atoms, &.{});
     const out = aw.written();
 
     // HEADER block present
@@ -348,7 +358,7 @@ test "contacted atoms are deduplicated and sorted" {
         .descriptors = null,
     };
 
-    try writePocketAtoms(&aw.writer, allocator, 2, pocket, &spheres, atoms);
+    try writePocketAtoms(&aw.writer, allocator, 2, pocket, &spheres, atoms, &.{});
     const out = aw.written();
 
     // Exactly 4 ATOM lines (no duplicates)
@@ -406,7 +416,7 @@ test "header with descriptors formats all 15 lines correctly" {
         .descriptors = desc,
     };
 
-    try writePocketAtoms(&aw.writer, allocator, 1, pocket, &.{}, atoms);
+    try writePocketAtoms(&aw.writer, allocator, 1, pocket, &.{}, atoms, &.{});
     const out = aw.written();
 
     // Verify specific HEADER lines
@@ -425,4 +435,59 @@ test "header with descriptors formats all 15 lines correctly" {
     try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 12 - Local hydrophobic density Score   : 9.0000") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 13 - Number of apolar alpha sphere     :    10") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 14 - Proportion of apolar alpha sphere : 0.4762") != null);
+}
+
+test "ABPA atom fields are written for contacted atoms" {
+    const allocator = std.testing.allocator;
+    var aw = std.io.Writer.Allocating.init(allocator);
+    defer aw.deinit();
+
+    var xs = [_]f64{1.0};
+    var ys = [_]f64{2.0};
+    var zs = [_]f64{3.0};
+    var vdw = [_]f64{1.52};
+    var bf = [_]f64{0.0};
+    var anames = [_]types.FixedString4{types.FixedString4.fromSlice("OG")};
+    var rnames = [_]types.FixedString5{types.FixedString5.fromSlice("SER")};
+    var chains = [_]types.FixedString4{types.FixedString4.fromSlice("A")};
+    var rnums = [_]i32{10};
+    var elems = [_]u8{8};
+    var polars = [_]bool{true};
+
+    const atoms = types.AtomData{
+        .x = &xs,
+        .y = &ys,
+        .z = &zs,
+        .vdw_radius = &vdw,
+        .bfactor = &bf,
+        .atom_name = &anames,
+        .residue_name = &rnames,
+        .chain_id = &chains,
+        .residue_num = &rnums,
+        .element = &elems,
+        .is_polar = &polars,
+        .allocator = allocator,
+    };
+
+    const spheres = [_]types.AlphaSphere{.{
+        .center = .{ 0.0, 0.0, 0.0 },
+        .radius = 4.0,
+        .neighbor_atoms = .{ 0, 0, 0, 0 },
+        .is_apolar = false,
+    }};
+    var sphere_idx = [_]u32{0};
+    const pocket = types.Pocket{
+        .sphere_indices = &sphere_idx,
+        .score = 0.0,
+        .drug_score = 0.0,
+        .center = .{ 0.0, 0.0, 0.0 },
+        .n_alpha_apol = 0,
+        .n_alpha_pol = 1,
+        .descriptors = null,
+    };
+    const atom_sasa = [_]types.AtomSasa{.{ .a0 = 4.29, .abpa_prob = 0.52, .abpa = true }};
+    try writePocketAtoms(&aw.writer, allocator, 1, pocket, &spheres, atoms, &atom_sasa);
+    const out = aw.written();
+
+    try std.testing.expect(std.mem.indexOf(u8, out, "  0.52  4.29") != null);
 }

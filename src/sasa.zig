@@ -338,6 +338,11 @@ pub fn calcPocketSasaFull(
         const result = calcAtomSasa(atoms, sasa_atoms, spheres, indices, sa_list, &pts, atom_idx, 1.4);
         area14_buf[ui] = result.area;
         prob_buf[ui] = result.abpa_prob;
+        if (atom_idx < atom_sasa.len) {
+            // Match fpocket: abpa_sourrounding_prob is overwritten on every
+            // 1.4A pocket pass, even when the atom does not end up flagged ABPA.
+            atom_sasa[atom_idx].abpa_prob = result.abpa_prob;
+        }
         if (atoms.is_polar[atom_idx]) {
             surf14_pol += result.area;
         } else {

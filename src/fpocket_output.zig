@@ -79,7 +79,7 @@ pub fn writeAll(
     // Write per-pocket files.
     for (pockets, 0..) |pocket, i| {
         const rank: u32 = @intCast(i + 1);
-        writePocketFiles(allocator, cwd, pockets_dir, rank, pocket, spheres, atoms, config) catch { failed += 1; };
+        writePocketFiles(allocator, cwd, pockets_dir, rank, pocket, spheres, atoms, atom_sasa, config) catch { failed += 1; };
     }
 
     if (failed > 0) {
@@ -150,6 +150,7 @@ fn writePocketFiles(
     pocket_data: types.Pocket,
     spheres: []const types.AlphaSphere,
     atoms: types.AtomData,
+    atom_sasa: []const types.AtomSasa,
     config: OutputConfig,
 ) !void {
     // pocket<N>_atm.pdb
@@ -166,7 +167,7 @@ fn writePocketFiles(
 
         var buf: [65536]u8 = undefined;
         var fw = file.writer(&buf);
-        pocket_writer.writePocketAtoms(&fw.interface, allocator, rank, pocket_data, spheres, atoms) catch |err| {
+        pocket_writer.writePocketAtoms(&fw.interface, allocator, rank, pocket_data, spheres, atoms, atom_sasa) catch |err| {
             std.log.err("error writing '{s}': {s}", .{ path, @errorName(err) });
             return err;
         };

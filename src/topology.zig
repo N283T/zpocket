@@ -10,6 +10,8 @@
 
 const std = @import("std");
 const ff_params = @import("ff_params.zig");
+const residue_charges = @import("residue_charges.zig");
+const types = @import("types.zig");
 
 /// Force field parameters for a single atom, extracted from topology.
 pub const AtomFF = struct {
@@ -209,6 +211,109 @@ fn parseAtomTypes(
     if (idx != expected_count) return ParseError.AtomCountMismatch;
 }
 
+/// Assign force field parameters from the built-in AMBER ff14SB charge table.
+///
+/// This is the topology-free alternative to `parseTopology()`. Instead of
+/// reading an AMBER prmtop file, it looks up partial charges and atom types
+/// from the embedded amino12.lib data based on PDB residue/atom names.
+///
+/// Terminal residues (first/last in each chain) use N-terminal/C-terminal
+/// charge variants. Non-standard residues are silently skipped (has_well_depth = false).
+pub fn assignFromBuiltinTable(
+    allocator: std.mem.Allocator,
+    atoms: types.AtomData,
+) std.mem.Allocator.Error!TopologyData {
+    const n = atoms.atomCount();
+    const ff_atoms = try allocator.alloc(AtomFF, n);
+    errdefer allocator.free(ff_atoms);
+    @memset(ff_atoms, AtomFF{});
+
+    // Build chain boundary info: for each chain, find min and max residue_num.
+    // We detect terminal residues by comparing each atom's (chain_id, residue_num)
+    // against the first and last residue_num seen for that chain.
+    //
+    // Pass 1: find min/max residue_num per chain (identified by chain_id).
+    const max_chains = 256;
+    const ChainBounds = struct {
+        chain_id: types.FixedString4,
+        min_resnum: i32,
+        max_resnum: i32,
+    };
+    var chains: [max_chains]ChainBounds = undefined;
+    var n_chains: usize = 0;
+
+    for (0..n) |i| {
+        const cid = atoms.chain_id[i];
+        const rn = atoms.residue_num[i];
+
+        var found = false;
+        for (0..n_chains) |ci| {
+            if (chains[ci].chain_id.eql(&cid)) {
+                if (rn < chains[ci].min_resnum) chains[ci].min_resnum = rn;
+                if (rn > chains[ci].max_resnum) chains[ci].max_resnum = rn;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            if (n_chains >= max_chains) {
+                // Too many chains; fall back to standard charges for all atoms.
+                // This is extremely rare (>256 chains) and standard charges
+                // differ from terminal only at chain boundaries.
+                break;
+            }
+            chains[n_chains] = .{
+                .chain_id = cid,
+                .min_resnum = rn,
+                .max_resnum = rn,
+            };
+            n_chains += 1;
+        }
+    }
+
+    // Pass 2: assign charges.
+    for (0..n) |i| {
+        const res_name = atoms.residue_name[i].slice();
+        const atom_name = atoms.atom_name[i].slice();
+        const cid = atoms.chain_id[i];
+        const rn = atoms.residue_num[i];
+
+        // Determine residue position within chain.
+        var position: residue_charges.ResiduePosition = .standard;
+        for (0..n_chains) |ci| {
+            if (chains[ci].chain_id.eql(&cid)) {
+                if (rn == chains[ci].min_resnum and rn == chains[ci].max_resnum) {
+                    // Single-residue chain: use N-terminal charges (more common
+                    // to have NH3+ than COO- as the dominant charged terminus).
+                    position = .nterminal;
+                } else if (rn == chains[ci].min_resnum) {
+                    position = .nterminal;
+                } else if (rn == chains[ci].max_resnum) {
+                    position = .cterminal;
+                }
+                break;
+            }
+        }
+
+        const entry = residue_charges.getCharge(res_name, atom_name, position) orelse continue;
+
+        ff_atoms[i].charge = entry.charge;
+
+        // Look up VdW parameters from atom type.
+        const type_name = entry.atomTypeSlice();
+        if (ff_params.getAtomTypeIndex(type_name)) |type_idx| {
+            ff_atoms[i].radius = ff_params.atom_types[type_idx].radius;
+            ff_atoms[i].well_depth = ff_params.atom_types[type_idx].well_depth;
+            ff_atoms[i].has_well_depth = true;
+        }
+    }
+
+    return TopologyData{
+        .atoms = ff_atoms,
+        .allocator = allocator,
+    };
+}
+
 // ===== Tests =====
 
 const test_prmtop =
@@ -321,4 +426,118 @@ test "findSectionData: extracts correct range" {
 
     const missing = findSectionData(data, "MISSING");
     try std.testing.expectEqual(@as(?[]const u8, null), missing);
+}
+
+test "assignFromBuiltinTable: ALA tripeptide" {
+    const allocator = std.testing.allocator;
+
+    // Simulate a 3-residue single-chain: ALA(1) - ALA(2) - ALA(3)
+    // Each residue has backbone atoms: N, CA, C, O
+    const n_atoms = 12;
+    var x = [_]f64{0.0} ** n_atoms;
+    var y = [_]f64{0.0} ** n_atoms;
+    var z = [_]f64{0.0} ** n_atoms;
+    var vdw = [_]f64{0.0} ** n_atoms;
+    var bf = [_]f64{0.0} ** n_atoms;
+    var atom_names: [n_atoms]types.FixedString4 = undefined;
+    var res_names: [n_atoms]types.FixedString5 = undefined;
+    var chain_ids: [n_atoms]types.FixedString4 = undefined;
+    var res_nums: [n_atoms]i32 = undefined;
+    var elements: [n_atoms]u8 = undefined;
+    var polars: [n_atoms]bool = undefined;
+
+    const backbone = [_][]const u8{ "N", "CA", "C", "O" };
+    const elem_ids = [_]u8{ 7, 6, 6, 8 };
+    const is_pol = [_]bool{ true, false, false, true };
+
+    for (0..3) |ri| {
+        for (0..4) |ai| {
+            const idx = ri * 4 + ai;
+            atom_names[idx] = types.FixedString4.fromSlice(backbone[ai]);
+            res_names[idx] = types.FixedString5.fromSlice("ALA");
+            chain_ids[idx] = types.FixedString4.fromSlice("A");
+            res_nums[idx] = @intCast(ri + 1);
+            elements[idx] = elem_ids[ai];
+            polars[idx] = is_pol[ai];
+        }
+    }
+
+    const atoms = types.AtomData{
+        .x = &x,
+        .y = &y,
+        .z = &z,
+        .vdw_radius = &vdw,
+        .bfactor = &bf,
+        .atom_name = &atom_names,
+        .residue_name = &res_names,
+        .chain_id = &chain_ids,
+        .residue_num = &res_nums,
+        .element = &elements,
+        .is_polar = &polars,
+        .allocator = allocator,
+    };
+
+    var topo = try assignFromBuiltinTable(allocator, atoms);
+    defer topo.deinit();
+
+    try std.testing.expectEqual(@as(usize, n_atoms), topo.atomCount());
+
+    // Residue 1 (N-terminal): N should have N3 type charge.
+    // NALA: N has charge 0.1414 and type N3.
+    const n_nt = topo.atoms[0];
+    try std.testing.expectApproxEqAbs(@as(f32, 0.1414), n_nt.charge, 1e-4);
+    try std.testing.expect(n_nt.has_well_depth);
+
+    // Residue 2 (standard): N should have standard ALA charge.
+    // ALA: N has charge -0.4157.
+    const n_std = topo.atoms[4];
+    try std.testing.expectApproxEqAbs(@as(f32, -0.4157), n_std.charge, 1e-4);
+    try std.testing.expect(n_std.has_well_depth);
+
+    // Residue 3 (C-terminal): O should have O2 type.
+    // CALA: O has charge -0.8055 and type O2.
+    const o_ct = topo.atoms[11];
+    try std.testing.expectApproxEqAbs(@as(f32, -0.8055), o_ct.charge, 1e-3);
+    try std.testing.expect(o_ct.has_well_depth);
+
+    // Non-standard residue: should have has_well_depth = false.
+    // (We tested this indirectly — all 12 atoms are standard ALA.)
+}
+
+test "assignFromBuiltinTable: unknown residue skipped" {
+    const allocator = std.testing.allocator;
+
+    var x = [_]f64{0.0};
+    var y = [_]f64{0.0};
+    var z = [_]f64{0.0};
+    var vdw = [_]f64{0.0};
+    var bf = [_]f64{0.0};
+    var atom_names = [_]types.FixedString4{types.FixedString4.fromSlice("CA")};
+    var res_names = [_]types.FixedString5{types.FixedString5.fromSlice("UNK")};
+    var chain_ids = [_]types.FixedString4{types.FixedString4.fromSlice("A")};
+    var res_nums = [_]i32{1};
+    var elements = [_]u8{6};
+    var polars = [_]bool{false};
+
+    const atoms = types.AtomData{
+        .x = &x,
+        .y = &y,
+        .z = &z,
+        .vdw_radius = &vdw,
+        .bfactor = &bf,
+        .atom_name = &atom_names,
+        .residue_name = &res_names,
+        .chain_id = &chain_ids,
+        .residue_num = &res_nums,
+        .element = &elements,
+        .is_polar = &polars,
+        .allocator = allocator,
+    };
+
+    var topo = try assignFromBuiltinTable(allocator, atoms);
+    defer topo.deinit();
+
+    // Unknown residue: no charge, no well depth.
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), topo.atoms[0].charge, 1e-6);
+    try std.testing.expect(!topo.atoms[0].has_well_depth);
 }

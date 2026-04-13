@@ -102,9 +102,14 @@ def run_fpocket(pdb_path: Path) -> dict:
 
 
 def run_zpocket(pdb_path: Path) -> dict:
-    """Run zpocket on a PDB file and return parsed JSON output."""
+    """Run zpocket on a PDB file and return parsed JSON output.
+
+    --no-energy: parity tests compare pocket detection against fpocket,
+    which does not compute energy grids. Energy adds runtime without
+    affecting the descriptor values under test.
+    """
     result = subprocess.run(
-        ["zig", "build", "run", "--", str(pdb_path)],
+        ["zig", "build", "run", "--", "--json", "--no-energy", str(pdb_path)],
         capture_output=True,
         text=True,
         cwd=str(ZPOCKET_ROOT),

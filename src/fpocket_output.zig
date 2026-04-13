@@ -27,11 +27,15 @@ const cif_writer = @import("cif_writer.zig");
 const pocket_writer = @import("pocket_writer.zig");
 const visu_writer = @import("visu_writer.zig");
 const json_writer = @import("json_writer.zig");
+const dx_writer = @import("dx_writer.zig");
+const energy = @import("energy.zig");
 
 /// Configuration for fpocket-compatible output.
 pub const OutputConfig = struct {
     /// Use "STP" residue name for fpocket compatibility (default: false = "01").
     use_stp: bool = false,
+    /// Whether energy grids were computed (enables ACC/DON classification).
+    has_energy: bool = false,
 };
 
 /// Write the complete fpocket-compatible output directory.
@@ -47,6 +51,7 @@ pub fn writeAll(
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
     atom_sasa: []const types.AtomSasa,
+    energy_grids: ?[]const energy.PocketEnergyGrids,
     config: OutputConfig,
 ) !void {
     const cwd = std.fs.cwd();
@@ -80,6 +85,15 @@ pub fn writeAll(
     for (pockets, 0..) |pocket, i| {
         const rank: u32 = @intCast(i + 1);
         writePocketFiles(allocator, cwd, pockets_dir, rank, pocket, spheres, atoms, atom_sasa, config) catch { failed += 1; };
+    }
+
+    // Write per-pocket energy grid DX files (if energy grids were computed).
+    if (energy_grids) |grids| {
+        for (grids, 0..) |grid, i| {
+            const rank: u32 = @intCast(i + 1);
+            writeDxFile(cwd, pockets_dir, rank, grid.vdw, "vdw") catch { failed += 1; };
+            writeDxFile(cwd, pockets_dir, rank, grid.elec, "elec") catch { failed += 1; };
+        }
     }
 
     if (failed > 0) {
@@ -191,7 +205,7 @@ fn writePocketFiles(
 
         var buf: [65536]u8 = undefined;
         var fw = file.writer(&buf);
-        pqr_writer.writeSinglePocketPqr(&fw.interface, rank, pocket_data, spheres, config.use_stp) catch |err| {
+        pqr_writer.writeSinglePocketPqr(&fw.interface, rank, pocket_data, spheres, config.use_stp, config.has_energy) catch |err| {
             std.log.err("error writing '{s}': {s}", .{ path, @errorName(err) });
             return err;
         };
@@ -200,6 +214,36 @@ fn writePocketFiles(
             return err;
         };
     }
+}
+
+/// Write a single DX grid file (VdW or electrostatic) for a pocket.
+fn writeDxFile(
+    cwd: std.fs.Dir,
+    pockets_dir: []const u8,
+    rank: u32,
+    grid: energy.EnergyGrid,
+    kind: []const u8,
+) !void {
+    var path_buf: [1024]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}/pocket{d}_{s}.dx", .{ pockets_dir, rank, kind }) catch
+        return error.PathTooLong;
+
+    const file = cwd.createFile(path, .{}) catch |err| {
+        std.log.err("cannot create '{s}': {s}", .{ path, @errorName(err) });
+        return err;
+    };
+    defer file.close();
+
+    var buf: [65536]u8 = undefined;
+    var fw = file.writer(&buf);
+    dx_writer.writeDx(&fw.interface, grid) catch |err| {
+        std.log.err("error writing '{s}': {s}", .{ path, @errorName(err) });
+        return err;
+    };
+    fw.interface.flush() catch |err| {
+        std.log.err("error flushing '{s}': {s}", .{ path, @errorName(err) });
+        return err;
+    };
 }
 
 // ===== Individual File Writers =====
@@ -213,7 +257,7 @@ fn writePdbFile(
     atom_sasa: []const types.AtomSasa,
     config: OutputConfig,
 ) anyerror!void {
-    try pdb_writer.writePdb(writer, atoms, pockets, spheres, atom_sasa, config.use_stp);
+    try pdb_writer.writePdb(writer, atoms, pockets, spheres, atom_sasa, config.use_stp, config.has_energy);
 }
 
 fn writeCifFile(
@@ -225,7 +269,7 @@ fn writeCifFile(
     _: []const types.AtomSasa,
     config: OutputConfig,
 ) anyerror!void {
-    try cif_writer.writeMmcif(writer, pdb_code, atoms, pockets, spheres, config.use_stp);
+    try cif_writer.writeMmcif(writer, pdb_code, atoms, pockets, spheres, config.use_stp, config.has_energy);
 }
 
 fn writeInfoFile(
@@ -249,7 +293,7 @@ fn writePqrFile(
     _: []const types.AtomSasa,
     config: OutputConfig,
 ) anyerror!void {
-    try pqr_writer.writeAllPocketsPqr(writer, pockets, spheres, config.use_stp);
+    try pqr_writer.writeAllPocketsPqr(writer, pockets, spheres, config.use_stp, config.has_energy);
 }
 
 fn writeJsonFile(

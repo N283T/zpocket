@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const energy_mod = @import("energy.zig");
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -39,9 +40,32 @@ fn writeAtomLine(
     sphere: types.AlphaSphere,
     pocket_rank: u32,
     use_stp: bool,
+    has_energy: bool,
 ) !void {
-    const atom_name: []const u8 = if (sphere.is_apolar) "   C" else "   O";
-    const res_name: []const u8 = if (use_stp) "STP" else "01 ";
+    var atom_name: []const u8 = undefined;
+    var res_name: []const u8 = undefined;
+    const default_rn: []const u8 = if (use_stp) "STP" else "01 ";
+
+    if (has_energy) {
+        const class = energy_mod.classifySphere(sphere.electrostatic_energy);
+        switch (class) {
+            .acc => {
+                atom_name = "   O";
+                res_name = "ACC";
+            },
+            .don => {
+                atom_name = "   N";
+                res_name = "DON";
+            },
+            .neutral => {
+                atom_name = if (sphere.is_apolar) "   C" else "   O";
+                res_name = default_rn;
+            },
+        }
+    } else {
+        atom_name = if (sphere.is_apolar) "   C" else "   O";
+        res_name = default_rn;
+    }
 
     // Format: "ATOM  %5d %4s %c%-3s %c%4d%c   %8.3f%8.3f%8.3f%6.2f   %6.2f\n"
     // fpocket writes:
@@ -78,6 +102,7 @@ pub fn writeAllPocketsPqr(
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
     use_stp: bool,
+    has_energy: bool,
 ) !void {
     try writeFileHeader(writer);
     try writer.print(
@@ -91,7 +116,7 @@ pub fn writeAllPocketsPqr(
         for (pocket.sphere_indices) |si| {
             if (si >= spheres.len) continue;
             serial += 1;
-            try writeAtomLine(writer, serial, spheres[si], rank, use_stp);
+            try writeAtomLine(writer, serial, spheres[si], rank, use_stp, has_energy);
         }
     }
 
@@ -114,6 +139,7 @@ pub fn writeSinglePocketPqr(
     pocket: types.Pocket,
     spheres: []const types.AlphaSphere,
     use_stp: bool,
+    has_energy: bool,
 ) !void {
     const n_spheres: u32 = @intCast(pocket.sphere_indices.len);
 
@@ -148,7 +174,7 @@ pub fn writeSinglePocketPqr(
     for (pocket.sphere_indices) |si| {
         if (si >= spheres.len) continue;
         serial += 1;
-        try writeAtomLine(writer, serial, spheres[si], pocket_rank, use_stp);
+        try writeAtomLine(writer, serial, spheres[si], pocket_rank, use_stp, has_energy);
     }
 
     try writer.print("TER\nEND\n", .{});
@@ -162,7 +188,7 @@ test "writeAllPocketsPqr: empty pocket list produces header and terminator" {
     var aw = std.io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
-    try writeAllPocketsPqr(&aw.writer, &.{}, &.{}, true);
+    try writeAllPocketsPqr(&aw.writer, &.{}, &.{}, true, false);
 
     const out = aw.written();
     try std.testing.expect(std.mem.indexOf(u8, out, "HEADER This is a pqr format file") != null);
@@ -189,7 +215,7 @@ test "writeAllPocketsPqr: two pockets write correct serial numbers and residue n
     var aw = std.io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
-    try writeAllPocketsPqr(&aw.writer, &pockets, &spheres, true);
+    try writeAllPocketsPqr(&aw.writer, &pockets, &spheres, true, false);
 
     const out = aw.written();
 
@@ -257,7 +283,7 @@ test "writeSinglePocketPqr: header block contains descriptor values" {
     var aw = std.io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
-    try writeSinglePocketPqr(&aw.writer, 1, pocket, &.{sphere}, false);
+    try writeSinglePocketPqr(&aw.writer, 1, pocket, &.{sphere}, false, false);
 
     const out = aw.written();
 

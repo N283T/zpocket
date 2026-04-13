@@ -141,6 +141,8 @@ pub const AlphaSphere = struct {
     neighbor_atoms: [4]u32,
     /// True if the sphere is surrounded primarily by apolar atoms.
     is_apolar: bool,
+    /// Electrostatic energy assigned from energy grid (0.0 when grids not computed).
+    electrostatic_energy: f32 = 0.0,
 };
 
 /// Per-atom SASA values for PDB output (fpocket's a0/dA/abpa fields).

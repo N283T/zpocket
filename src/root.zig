@@ -40,6 +40,12 @@ pub const mdpocket = @import("mdpocket.zig");
 pub const csv_writer = @import("csv_writer.zig");
 pub const simd = @import("simd.zig");
 pub const thread_pool = @import("thread_pool.zig");
+// Energy grid modules
+pub const ff_params = @import("ff_params.zig");
+pub const topology = @import("topology.zig");
+pub const coord_grid = @import("coord_grid.zig");
+pub const energy = @import("energy.zig");
+pub const dx_writer = @import("dx_writer.zig");
 
 pub fn bufferedPrint() !void {
     var stdout_buffer: [1024]u8 = undefined;
@@ -89,4 +95,9 @@ test {
     _ = csv_writer;
     _ = simd;
     _ = thread_pool;
+    _ = ff_params;
+    _ = topology;
+    _ = coord_grid;
+    _ = energy;
+    _ = dx_writer;
 }

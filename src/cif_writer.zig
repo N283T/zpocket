@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const energy_mod = @import("energy.zig");
 
 // ===== Element symbol lookup =====
 
@@ -87,14 +88,34 @@ fn writeAtomLine(
 fn writeSphereLine(
     w: *std.io.Writer,
     id: usize,
-    is_apolar: bool,
-    comp_id: []const u8,
+    sphere: types.AlphaSphere,
+    default_comp_id: []const u8,
     pocket_rank: usize,
-    x: f64,
-    y: f64,
-    z: f64,
+    has_energy: bool,
 ) !void {
-    const atom_id: []const u8 = if (is_apolar) "APOL" else "POL";
+    var atom_id: []const u8 = undefined;
+    var comp_id: []const u8 = undefined;
+
+    if (has_energy) {
+        const class = energy_mod.classifySphere(sphere.electrostatic_energy);
+        switch (class) {
+            .acc => {
+                atom_id = "POL";
+                comp_id = "ACC";
+            },
+            .don => {
+                atom_id = "POL";
+                comp_id = "DON";
+            },
+            .neutral => {
+                atom_id = if (sphere.is_apolar) "APOL" else "POL";
+                comp_id = default_comp_id;
+            },
+        }
+    } else {
+        atom_id = if (sphere.is_apolar) "APOL" else "POL";
+        comp_id = default_comp_id;
+    }
     try w.print(
         "HETATM {d} V {s} . {s} C {d} . {d:.3} {d:.3} {d:.3} 0.00 0 {d} C\n",
         .{
@@ -102,7 +123,7 @@ fn writeSphereLine(
             atom_id,
             comp_id,
             pocket_rank,
-            x, y, z,
+            sphere.center[0], sphere.center[1], sphere.center[2],
             pocket_rank,
         },
     );
@@ -128,6 +149,7 @@ pub fn writeMmcif(
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
     use_stp: bool,
+    has_energy: bool,
 ) !void {
     const comp_id: []const u8 = if (use_stp) "STP" else "01";
 
@@ -185,12 +207,10 @@ pub fn writeMmcif(
             try writeSphereLine(
                 writer,
                 serial,
-                sphere.is_apolar,
+                sphere,
                 comp_id,
                 pocket_rank,
-                sphere.center[0],
-                sphere.center[1],
-                sphere.center[2],
+                has_energy,
             );
         }
     }
@@ -221,7 +241,7 @@ test "writeMmcif: empty atoms and pockets produces valid header and footer" {
         .allocator = allocator,
     };
 
-    try writeMmcif(&out.writer, "test", empty_atoms, &.{}, &.{}, false);
+    try writeMmcif(&out.writer, "test", empty_atoms, &.{}, &.{}, false, false);
 
     const result = out.written();
 
@@ -284,7 +304,7 @@ test "writeMmcif: protein atoms produce ATOM lines with correct fields" {
         .allocator = allocator,
     };
 
-    try writeMmcif(&out.writer, "tiny", atom_data, &.{}, &.{}, false);
+    try writeMmcif(&out.writer, "tiny", atom_data, &.{}, &.{}, false, false);
 
     const result = out.written();
 
@@ -330,7 +350,7 @@ test "writeMmcif: alpha spheres produce HETATM lines grouped by pocket rank" {
         .{ .sphere_indices = &idx1, .score = 0.7, .drug_score = 0.6, .center = .{ 1, 1, 1 }, .n_alpha_apol = 0, .n_alpha_pol = 1, .descriptors = null },
     };
 
-    try writeMmcif(&out.writer, "mini", empty_atoms, &pockets, &spheres, false);
+    try writeMmcif(&out.writer, "mini", empty_atoms, &pockets, &spheres, false, false);
 
     const result = out.written();
 
@@ -347,7 +367,7 @@ test "writeMmcif: alpha spheres produce HETATM lines grouped by pocket rank" {
     // use_stp=true should produce "STP" instead.
     var out2: std.io.Writer.Allocating = .init(allocator);
     defer out2.deinit();
-    try writeMmcif(&out2.writer, "mini", empty_atoms, &pockets, &spheres, true);
+    try writeMmcif(&out2.writer, "mini", empty_atoms, &pockets, &spheres, true, false);
     const result2 = out2.written();
     try std.testing.expect(std.mem.indexOf(u8, result2, " STP ") != null);
 }

@@ -1,5 +1,6 @@
 const std = @import("std");
 const types = @import("types.zig");
+const energy = @import("energy.zig");
 
 // PDB 2.3 column positions (1-indexed in spec, 0-indexed here):
 //   1-6   record name
@@ -120,15 +121,16 @@ fn writeAtomRecord(
 }
 
 /// Write a single HETATM record (alpha sphere) to `w`.
+///
+/// When `has_energy` is true, the residue name and atom name are determined
+/// by the ACC/DON classification of the alpha sphere's electrostatic energy.
 fn writeHetatmRecord(
     w: *std.io.Writer,
     serial: u32,
-    is_apolar: bool,
-    res_name: *const [3]u8,
+    sphere: types.AlphaSphere,
+    default_res_name: *const [3]u8,
     res_seq: u32,
-    x: f64,
-    y: f64,
-    z: f64,
+    has_energy: bool,
 ) !void {
     var serial_buf: [6]u8 = undefined;
     const serial_str: []const u8 = if (serial < 100000)
@@ -136,7 +138,30 @@ fn writeHetatmRecord(
     else
         std.fmt.bufPrint(&serial_buf, "{x:>05}", .{serial}) catch unreachable;
 
-    const atom_name: *const [4]u8 = if (is_apolar) "APOL" else " POL";
+    // Determine atom name and residue name based on energy classification.
+    var atom_name: *const [4]u8 = undefined;
+    var rn3: *const [3]u8 = undefined;
+
+    if (has_energy) {
+        const class = energy.classifySphere(sphere.electrostatic_energy);
+        switch (class) {
+            .acc => {
+                atom_name = " POL";
+                rn3 = "ACC";
+            },
+            .don => {
+                atom_name = " POL";
+                rn3 = "DON";
+            },
+            .neutral => {
+                atom_name = if (sphere.is_apolar) "APOL" else " POL";
+                rn3 = default_res_name;
+            },
+        }
+    } else {
+        atom_name = if (sphere.is_apolar) "APOL" else " POL";
+        rn3 = default_res_name;
+    }
 
     var rseq_buf: [4]u8 = undefined;
     const rseq_str: []const u8 = if (res_seq < 10000)
@@ -145,10 +170,8 @@ fn writeHetatmRecord(
         std.fmt.bufPrint(&rseq_buf, "{x:>04}", .{res_seq}) catch unreachable;
 
     // Match fpocket C format: %-6s%5s %4s%c%-4s%s%4s%c   %8.3f%8.3f%8.3f%6.2f%6.2f          %2s%2s
-    // HETATM(6) serial(5) ' '(1) name(4) altloc(1) resname(4) chain(1) resseq(4) icode(1) '   '(3) xyz occ bf elem charge
-    // For alpha spheres: altloc=' ', resname="STP " or "01  " (4 chars), chain="C", icode=' '
     var rn4_buf: [4]u8 = @splat(' ');
-    @memcpy(rn4_buf[0..3], res_name);
+    @memcpy(rn4_buf[0..3], rn3);
 
     try w.print(
         "HETATM{s} {s} {s}C{s}    {d:8.3}{d:8.3}{d:8.3}  0.00  0.00          Ve  \n",
@@ -157,7 +180,7 @@ fn writeHetatmRecord(
             atom_name,
             &rn4_buf,
             rseq_str,
-            x, y, z,
+            sphere.center[0], sphere.center[1], sphere.center[2],
         },
     );
 }
@@ -176,6 +199,7 @@ pub fn writePdb(
     spheres: []const types.AlphaSphere,
     atom_sasa: []const types.AtomSasa,
     use_stp: bool,
+    has_energy: bool,
 ) !void {
     const res_name: *const [3]u8 = if (use_stp) "STP" else "01 ";
 
@@ -221,12 +245,10 @@ pub fn writePdb(
             try writeHetatmRecord(
                 writer,
                 hetatm_serial,
-                sphere.is_apolar,
+                sphere,
                 res_name,
                 pocket_rank,
-                sphere.center[0],
-                sphere.center[1],
-                sphere.center[2],
+                has_energy,
             );
         }
     }
@@ -265,7 +287,7 @@ test "empty atoms and pockets produces no output" {
         .allocator = allocator,
     };
 
-    try writePdb(&aw.writer, atoms, &.{}, &.{}, &.{}, false);
+    try writePdb(&aw.writer, atoms, &.{}, &.{}, &.{}, false, false);
     const out = aw.written();
     try std.testing.expectEqual(@as(usize, 0), out.len);
 }
@@ -303,7 +325,7 @@ test "protein atoms only — ATOM records written, no HETATM" {
         .allocator = allocator,
     };
 
-    try writePdb(&aw.writer, atoms, &.{}, &.{}, &.{}, false);
+    try writePdb(&aw.writer, atoms, &.{}, &.{}, &.{}, false, false);
     const out = aw.written();
 
     try std.testing.expect(std.mem.startsWith(u8, out, "ATOM  "));
@@ -374,7 +396,7 @@ test "protein atoms + alpha spheres — HETATM records with STP and 01 res names
     {
         var aw = std.io.Writer.Allocating.init(allocator);
         defer aw.deinit();
-        try writePdb(&aw.writer, atoms, &pockets, &spheres, &.{}, true);
+        try writePdb(&aw.writer, atoms, &pockets, &spheres, &.{}, true, false);
         const out = aw.written();
         try std.testing.expect(std.mem.indexOf(u8, out, "HETATM") != null);
         try std.testing.expect(std.mem.indexOf(u8, out, "STP") != null);
@@ -390,7 +412,7 @@ test "protein atoms + alpha spheres — HETATM records with STP and 01 res names
     {
         var aw = std.io.Writer.Allocating.init(allocator);
         defer aw.deinit();
-        try writePdb(&aw.writer, atoms, &pockets, &spheres, &.{}, false);
+        try writePdb(&aw.writer, atoms, &pockets, &spheres, &.{}, false, false);
         const out = aw.written();
         try std.testing.expect(std.mem.indexOf(u8, out, "01 ") != null);
         try std.testing.expect(std.mem.indexOf(u8, out, "STP") == null);

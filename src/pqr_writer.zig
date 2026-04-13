@@ -89,6 +89,7 @@ pub fn writeAllPocketsPqr(
     for (pockets, 0..) |pocket, pocket_idx| {
         const rank: u32 = @intCast(pocket_idx + 1);
         for (pocket.sphere_indices) |si| {
+            if (si >= spheres.len) continue;
             serial += 1;
             try writeAtomLine(writer, serial, spheres[si], rank, use_stp);
         }
@@ -143,8 +144,10 @@ pub fn writeSinglePocketPqr(
     try writer.print("HEADER 12 - Number of apolar alpha sphere     : {d:>4}\n", .{pocket.n_alpha_apol});
     try writer.print("HEADER 13 - Proportion of apolar alpha sphere : {d:.4}\n", .{desc.prop_apolar_alpha});
 
-    for (pocket.sphere_indices, 0..) |si, i| {
-        const serial: u32 = @intCast(i + 1);
+    var serial: u32 = 0;
+    for (pocket.sphere_indices) |si| {
+        if (si >= spheres.len) continue;
+        serial += 1;
         try writeAtomLine(writer, serial, spheres[si], pocket_rank, use_stp);
     }
 

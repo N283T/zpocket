@@ -188,13 +188,25 @@ pub fn main() !void {
 
             var out_buf: [65536]u8 = undefined;
             var file_writer = file.writer(&out_buf);
-            try zpocket.json_writer.writePockets(&file_writer.interface, result.pockets, result.spheres);
-            try file_writer.interface.flush();
+            zpocket.json_writer.writePockets(&file_writer.interface, result.pockets, result.spheres) catch |err| {
+                cli.stderrPrint("error: failed to write JSON: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            };
+            file_writer.interface.flush() catch |err| {
+                cli.stderrPrint("error: failed to flush output: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            };
         } else {
             var out_buf: [65536]u8 = undefined;
             var stdout_writer = std.fs.File.Writer.initStreaming(std.fs.File.stdout(), &out_buf);
-            try zpocket.json_writer.writePockets(&stdout_writer.interface, result.pockets, result.spheres);
-            try stdout_writer.interface.flush();
+            zpocket.json_writer.writePockets(&stdout_writer.interface, result.pockets, result.spheres) catch |err| {
+                cli.stderrPrint("error: failed to write JSON: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            };
+            stdout_writer.interface.flush() catch |err| {
+                cli.stderrPrint("error: failed to flush output: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            };
         }
     } else {
         // Default: fpocket-compatible directory output.

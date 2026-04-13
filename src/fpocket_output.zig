@@ -64,30 +64,36 @@ pub fn writeAll(
     };
 
     // Write each file. Errors in individual files are logged but don't stop other files.
-    writeFile(cwd, out_dir, pdb_code, "_out.pdb", atoms, pockets, spheres, config, writePdbFile) catch {};
-    writeFile(cwd, out_dir, pdb_code, "_out.cif", atoms, pockets, spheres, config, writeCifFile) catch {};
-    writeFile(cwd, out_dir, pdb_code, "_info.txt", atoms, pockets, spheres, config, writeInfoFile) catch {};
-    writeFile(cwd, out_dir, pdb_code, "_pockets.pqr", atoms, pockets, spheres, config, writePqrFile) catch {};
-    writeFile(cwd, out_dir, pdb_code, "_pockets.json", atoms, pockets, spheres, config, writeJsonFile) catch {};
-    writeFile(cwd, out_dir, pdb_code, ".pml", atoms, pockets, spheres, config, writePmlFile) catch {};
-    writeFile(cwd, out_dir, pdb_code, "_PYMOL.sh", atoms, pockets, spheres, config, writePymolShFile) catch {};
-    writeFile(cwd, out_dir, pdb_code, ".tcl", atoms, pockets, spheres, config, writeTclFile) catch {};
-    writeFile(cwd, out_dir, pdb_code, "_VMD.sh", atoms, pockets, spheres, config, writeVmdShFile) catch {};
+    var failed: u32 = 0;
+    writeFile(cwd, out_dir, pdb_code, "_out.pdb", atoms, pockets, spheres, config, writePdbFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_out.cif", atoms, pockets, spheres, config, writeCifFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_info.txt", atoms, pockets, spheres, config, writeInfoFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_pockets.pqr", atoms, pockets, spheres, config, writePqrFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_pockets.json", atoms, pockets, spheres, config, writeJsonFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, ".pml", atoms, pockets, spheres, config, writePmlFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_PYMOL.sh", atoms, pockets, spheres, config, writePymolShFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, ".tcl", atoms, pockets, spheres, config, writeTclFile) catch { failed += 1; };
+    writeFile(cwd, out_dir, pdb_code, "_VMD.sh", atoms, pockets, spheres, config, writeVmdShFile) catch { failed += 1; };
 
     // Write per-pocket files.
     for (pockets, 0..) |pocket, i| {
         const rank: u32 = @intCast(i + 1);
-        writePocketFiles(allocator, cwd, pockets_dir, rank, pocket, spheres, atoms, config) catch {};
+        writePocketFiles(allocator, cwd, pockets_dir, rank, pocket, spheres, atoms, config) catch { failed += 1; };
+    }
+
+    if (failed > 0) {
+        std.log.err("{d} output file(s) failed to write", .{failed});
+        return error.PartialWriteFailure;
     }
 }
 
 // ===== File Path Helpers =====
 
-const PathError = error{PathTooLong} || std.fs.File.OpenError || std.io.Writer.Error;
+const OutputError = error{ PathTooLong, PartialWriteFailure, OutputDirCreationFailed };
 
-fn logAndFail(msg: []const u8, path: []const u8, err: anytype) PathError {
+fn logAndFail(msg: []const u8, path: []const u8, err: anytype) OutputError {
     std.log.err("{s}: {s}: {s}", .{ msg, path, @errorName(err) });
-    return error.PathTooLong;
+    return error.OutputDirCreationFailed;
 }
 
 /// Callback type for writing a single output file.
@@ -161,7 +167,10 @@ fn writePocketFiles(
             std.log.err("error writing '{s}': {s}", .{ path, @errorName(err) });
             return err;
         };
-        fw.interface.flush() catch {};
+        fw.interface.flush() catch |err| {
+            std.log.err("error flushing '{s}': {s}", .{ path, @errorName(err) });
+            return err;
+        };
     }
 
     // pocket<N>_vert.pqr
@@ -182,7 +191,10 @@ fn writePocketFiles(
             std.log.err("error writing '{s}': {s}", .{ path, @errorName(err) });
             return err;
         };
-        fw.interface.flush() catch {};
+        fw.interface.flush() catch |err| {
+            std.log.err("error flushing '{s}': {s}", .{ path, @errorName(err) });
+            return err;
+        };
     }
 }
 

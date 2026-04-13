@@ -27,12 +27,16 @@ const usage_text =
     \\  Detect protein pockets from atom coordinate data.
     \\  Input format is auto-detected from file extension (.pdb, .cif, .mmcif, or .json).
     \\
+    \\  By default, writes fpocket-compatible output to <pdb_code>_out/ directory.
+    \\
     \\Subcommands:
     \\  batch                   Process multiple files (JSON Lines output)
     \\  md                      MD trajectory pocket detection
     \\
     \\Options:
-    \\  -o, --output <path>     Output JSON file (default: stdout)
+    \\  -o, --output <path>     Output directory path (default: <pdb_code>_out)
+    \\  --json                  JSON-only output to stdout (no directory)
+    \\  --stp                   Use STP residue name (fpocket compatibility)
     \\  -m, --min-radius <f64>  Min alpha sphere radius (default: 3.4)
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
     \\  -d, --distance <f64>    Clustering distance (default: 2.4)
@@ -65,6 +69,8 @@ pub fn main() !void {
     // Single-file mode (default).
     var input_path: ?[]const u8 = null;
     var output_path: ?[]const u8 = null;
+    var json_only = false;
+    var use_stp = false;
     var params = zpocket.types.PipelineParams{};
 
     var i: usize = 1; // skip argv[0]
@@ -77,6 +83,10 @@ pub fn main() !void {
         } else if (cli.eql(arg, "-v") or cli.eql(arg, "--version")) {
             try printVersion();
             return;
+        } else if (cli.eql(arg, "--json")) {
+            json_only = true;
+        } else if (cli.eql(arg, "--stp")) {
+            use_stp = true;
         } else if (cli.eql(arg, "-o") or cli.eql(arg, "--output")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -o/--output");
@@ -166,23 +176,58 @@ pub fn main() !void {
     };
     defer result.deinit();
 
-    // Write output to file or stdout.
-    if (output_path) |path| {
-        const file = std.fs.cwd().createFile(path, .{}) catch |err| {
-            cli.stderrPrint("error: cannot create '{s}': {s}\n", .{ path, @errorName(err) });
+    // Write output.
+    if (json_only) {
+        // JSON-only mode: write to stdout or file (backwards-compatible).
+        if (output_path) |path| {
+            const file = std.fs.cwd().createFile(path, .{}) catch |err| {
+                cli.stderrPrint("error: cannot create '{s}': {s}\n", .{ path, @errorName(err) });
+                std.process.exit(1);
+            };
+            defer file.close();
+
+            var out_buf: [65536]u8 = undefined;
+            var file_writer = file.writer(&out_buf);
+            zpocket.json_writer.writePockets(&file_writer.interface, result.pockets, result.spheres) catch |err| {
+                cli.stderrPrint("error: failed to write JSON: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            };
+            file_writer.interface.flush() catch |err| {
+                cli.stderrPrint("error: failed to flush output: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            };
+        } else {
+            var out_buf: [65536]u8 = undefined;
+            var stdout_writer = std.fs.File.Writer.initStreaming(std.fs.File.stdout(), &out_buf);
+            zpocket.json_writer.writePockets(&stdout_writer.interface, result.pockets, result.spheres) catch |err| {
+                cli.stderrPrint("error: failed to write JSON: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            };
+            stdout_writer.interface.flush() catch |err| {
+                cli.stderrPrint("error: failed to flush output: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            };
+        }
+    } else {
+        // Default: fpocket-compatible directory output.
+        const pdb_code = zpocket.fpocket_output.extractPdbCode(in_path);
+
+        var out_dir_buf: [1024]u8 = undefined;
+        const out_dir = if (output_path) |path|
+            path
+        else
+            zpocket.fpocket_output.buildOutDir(&out_dir_buf, in_path, pdb_code) catch {
+                cli.fatal("output path too long");
+            };
+
+        zpocket.fpocket_output.writeAll(gpa, out_dir, pdb_code, atoms, result.pockets, result.spheres, .{
+            .use_stp = use_stp,
+        }) catch |err| {
+            cli.stderrPrint("error: output failed: {s}\n", .{@errorName(err)});
             std.process.exit(1);
         };
-        defer file.close();
 
-        var out_buf: [65536]u8 = undefined;
-        var file_writer = file.writer(&out_buf);
-        try zpocket.json_writer.writePockets(&file_writer.interface, result.pockets, result.spheres);
-        try file_writer.interface.flush();
-    } else {
-        var out_buf: [65536]u8 = undefined;
-        var stdout_writer = std.fs.File.Writer.initStreaming(std.fs.File.stdout(), &out_buf);
-        try zpocket.json_writer.writePockets(&stdout_writer.interface, result.pockets, result.spheres);
-        try stdout_writer.interface.flush();
+        cli.stderrPrint("Output written to {s}/\n", .{out_dir});
     }
 }
 

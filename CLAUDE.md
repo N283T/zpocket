@@ -7,7 +7,13 @@ Pure Zig port of fpocket protein pocket detection.
 ```bash
 zig build          # Build the project
 zig build test     # Run all tests
-zig build run      # Run the executable
+zig build run      # Run the executable (fpocket-compatible directory output)
+
+# Single-file mode options
+zig build run -- input.pdb                         # default: creates input_out/ directory
+zig build run -- --json input.pdb                  # JSON-only output to stdout
+zig build run -- --stp input.pdb                   # use STP residue name (fpocket compat)
+zig build run -- -o custom_out input.pdb           # custom output directory
 
 # Batch mode (JSON Lines output)
 zig build run -- batch file1.pdb file2.pdb          # positional files
@@ -64,6 +70,28 @@ Design principle: zpocket implements biologically correct behavior. fpocket bugs
 are fixed in verification patches, not replicated in zpocket. Exception:
 `dropSmallNpolarPockets` C-precedence bug (`||` produces 0/1) is replicated
 because it is part of fpocket's intentional (if accidental) filtering logic.
+
+## Output
+
+Default single-file mode writes fpocket-compatible directory output:
+```
+<pdb_code>_out/
+├── <pdb_code>_out.pdb          # protein + alpha sphere HETATM records
+├── <pdb_code>_out.cif          # mmCIF format
+├── <pdb_code>_info.txt         # pocket descriptor text report
+├── <pdb_code>_pockets.pqr      # all alpha spheres (PQR format)
+├── <pdb_code>_pockets.json     # JSON descriptor output
+├── <pdb_code>.pml              # PyMOL visualization script
+├── <pdb_code>_PYMOL.sh         # PyMOL launcher
+├── <pdb_code>.tcl              # VMD Tcl script
+├── <pdb_code>_VMD.sh           # VMD launcher
+└── pockets/
+    ├── pocket<N>_atm.pdb       # contacted atoms per pocket
+    └── pocket<N>_vert.pqr      # alpha spheres per pocket
+```
+
+Alpha sphere residue name: `01` (wwPDB reserved ID, default) or `STP` (`--stp` flag).
+Use `--json` for JSON-only stdout output (backwards-compatible).
 
 ## Performance
 

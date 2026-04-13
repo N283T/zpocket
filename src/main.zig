@@ -135,6 +135,10 @@ pub fn main() !void {
         cli.fatal("missing input file");
     };
 
+    if (no_energy and topology_path != null) {
+        cli.stderrPrint("warning: --no-energy disables energy grids; --topology is ignored\n", .{});
+    }
+
     // Validate parameters early so the user gets a clear error message.
     params.validate() catch |err| {
         var buf: [256]u8 = undefined;

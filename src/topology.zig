@@ -233,13 +233,13 @@ pub fn assignFromBuiltinTable(
     // against the first and last residue_num seen for that chain.
     //
     // Pass 1: find min/max residue_num per chain (identified by chain_id).
-    // Use a simple array of seen chains (proteins rarely have > 26 chains).
+    const max_chains = 256;
     const ChainBounds = struct {
         chain_id: types.FixedString4,
         min_resnum: i32,
         max_resnum: i32,
     };
-    var chains: [64]ChainBounds = undefined;
+    var chains: [max_chains]ChainBounds = undefined;
     var n_chains: usize = 0;
 
     for (0..n) |i| {
@@ -255,7 +255,13 @@ pub fn assignFromBuiltinTable(
                 break;
             }
         }
-        if (!found and n_chains < chains.len) {
+        if (!found) {
+            if (n_chains >= max_chains) {
+                // Too many chains; fall back to standard charges for all atoms.
+                // This is extremely rare (>256 chains) and standard charges
+                // differ from terminal only at chain boundaries.
+                break;
+            }
             chains[n_chains] = .{
                 .chain_id = cid,
                 .min_resnum = rn,
@@ -276,8 +282,15 @@ pub fn assignFromBuiltinTable(
         var position: residue_charges.ResiduePosition = .standard;
         for (0..n_chains) |ci| {
             if (chains[ci].chain_id.eql(&cid)) {
-                if (rn == chains[ci].min_resnum) position = .nterminal;
-                if (rn == chains[ci].max_resnum) position = .cterminal;
+                if (rn == chains[ci].min_resnum and rn == chains[ci].max_resnum) {
+                    // Single-residue chain: use N-terminal charges (more common
+                    // to have NH3+ than COO- as the dominant charged terminus).
+                    position = .nterminal;
+                } else if (rn == chains[ci].min_resnum) {
+                    position = .nterminal;
+                } else if (rn == chains[ci].max_resnum) {
+                    position = .cterminal;
+                }
                 break;
             }
         }

@@ -37,8 +37,8 @@ const usage_text =
     \\  -o, --output <path>     Output directory path (default: <pdb_code>_out)
     \\  --json                  JSON-only output to stdout (no directory)
     \\  --stp                   Use STP residue name (fpocket compatibility)
-    \\  -y, --topology <path>   AMBER prmtop topology for energy grids (overrides built-in)
-    \\  --no-energy             Disable energy grid calculation
+    \\  -e, --energy            Enable energy grid calculation (built-in ff14SB charges)
+    \\  -y, --topology <path>   AMBER prmtop topology for energy grids (implies --energy)
     \\  -m, --min-radius <f64>  Min alpha sphere radius (default: 3.4)
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
     \\  -d, --distance <f64>    Clustering distance (default: 2.4)
@@ -74,7 +74,7 @@ pub fn main() !void {
     var topology_path: ?[]const u8 = null;
     var json_only = false;
     var use_stp = false;
-    var no_energy = false;
+    var enable_energy = false;
     var params = zpocket.types.PipelineParams{};
 
     var i: usize = 1; // skip argv[0]
@@ -91,8 +91,8 @@ pub fn main() !void {
             json_only = true;
         } else if (cli.eql(arg, "--stp")) {
             use_stp = true;
-        } else if (cli.eql(arg, "--no-energy")) {
-            no_energy = true;
+        } else if (cli.eql(arg, "-e") or cli.eql(arg, "--energy")) {
+            enable_energy = true;
         } else if (cli.eql(arg, "-y") or cli.eql(arg, "--topology")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -y/--topology");
@@ -135,9 +135,8 @@ pub fn main() !void {
         cli.fatal("missing input file");
     };
 
-    if (no_energy and topology_path != null) {
-        cli.stderrPrint("warning: --no-energy disables energy grids; --topology is ignored\n", .{});
-    }
+    // -y/--topology implies --energy.
+    if (topology_path != null) enable_energy = true;
 
     // Validate parameters early so the user gets a clear error message.
     params.validate() catch |err| {
@@ -190,16 +189,16 @@ pub fn main() !void {
     };
     defer result.deinit();
 
-    // Compute energy grids: enabled by default, disabled with --no-energy.
+    // Compute energy grids: opt-in via --energy or -y/--topology.
     // -y/--topology: use explicit AMBER prmtop file.
-    // Default: use built-in ff14SB charge table.
+    // --energy alone: use built-in ff14SB charge table.
     var energy_grids_owned: ?[]zpocket.energy.PocketEnergyGrids = null;
     defer if (energy_grids_owned) |grids| {
         for (@constCast(grids)) |*g| g.deinit();
         gpa.free(grids);
     };
 
-    if (!no_energy) {
+    if (enable_energy) {
         // Step 1: Obtain force field parameters.
         var topo: zpocket.topology.TopologyData = if (topology_path) |topo_path| blk: {
             const topo_bytes = std.fs.cwd().readFileAlloc(gpa, topo_path, 256 * 1024 * 1024) catch |err| {

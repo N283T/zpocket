@@ -220,7 +220,7 @@ pub fn main() !void {
                 cli.fatal("output path too long");
             };
 
-        zpocket.fpocket_output.writeAll(gpa, out_dir, pdb_code, atoms, result.pockets, result.spheres, .{
+        zpocket.fpocket_output.writeAll(gpa, out_dir, pdb_code, atoms, result.pockets, result.spheres, result.atom_sasa, .{
             .use_stp = use_stp,
         }) catch |err| {
             cli.stderrPrint("error: output failed: {s}\n", .{@errorName(err)});

@@ -31,6 +31,8 @@ pub const PipelineResult = struct {
     pockets: []types.Pocket,
     /// All alpha spheres extracted from the Delaunay triangulation.
     spheres: []types.AlphaSphere,
+    /// Per-atom SASA values (a0/dA/abpa), indexed by global atom index.
+    atom_sasa: []types.AtomSasa,
     allocator: std.mem.Allocator,
 
     /// Free all memory held by this result.
@@ -40,6 +42,7 @@ pub const PipelineResult = struct {
         }
         self.allocator.free(self.pockets);
         self.allocator.free(self.spheres);
+        self.allocator.free(self.atom_sasa);
     }
 };
 
@@ -109,9 +112,11 @@ pub fn detectPockets(
     // ------------------------------------------------------------------ //
     if (spheres.len == 0) {
         const empty_pockets = try allocator.alloc(types.Pocket, 0);
+        const empty_sasa = try allocator.alloc(types.AtomSasa, 0);
         return PipelineResult{
             .pockets = empty_pockets,
             .spheres = spheres,
+            .atom_sasa = empty_sasa,
             .allocator = allocator,
         };
     }
@@ -148,8 +153,11 @@ pub fn detectPockets(
     errdefer pocket_result.deinit();
 
     // ------------------------------------------------------------------ //
-    // Step 6: Calculate descriptors for each pocket.
+    // Step 6: Calculate descriptors for each pocket, including per-atom SASA.
     // ------------------------------------------------------------------ //
+    const atom_sasa = try allocator.alloc(types.AtomSasa, atoms.atomCount());
+    @memset(atom_sasa, types.AtomSasa{});
+
     for (pocket_result.pockets) |*p| {
         p.descriptors = try descriptors.calculate(
             allocator,
@@ -158,6 +166,7 @@ pub fn detectPockets(
             atoms,
             sasa_atoms,
             params,
+            atom_sasa,
         );
     }
 
@@ -215,6 +224,7 @@ pub fn detectPockets(
     return PipelineResult{
         .pockets = pockets,
         .spheres = spheres,
+        .atom_sasa = atom_sasa,
         .allocator = allocator,
     };
 }

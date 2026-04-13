@@ -3,6 +3,14 @@
 ## [Unreleased]
 
 ### Added
+- Electrostatic energy grid calculation (`energy.zig`) — LJ 12-6 VdW + sigmoidal dielectric electrostatics at 0.3 Å resolution with ACC/DON/neutral alpha sphere classification
+- Built-in AMBER ff14SB partial charges (`residue_charges.zig`) — 1282 charge entries from amino12.lib (28 residues + N/C-terminal variants), enabling energy grids without external tools
+- AMBER prmtop topology parser (`topology.zig`) — parse CHARGE, AMBER_ATOM_TYPE, RADII sections for explicit topology support
+- Force field parameter table (`ff_params.zig`) — 43 AMBER atom types with VdW radius and well depth (ff99SBildn + ff14SB additions)
+- Spatial coordinate grid (`coord_grid.zig`) — 1.0 Å resolution grid for fast 3×3×3 neighbor atom lookup during energy calculation
+- OpenDX writer (`dx_writer.zig`) — per-pocket .dx file output for VMD visualization
+- CLI: `-e/--energy` flag to enable energy grid calculation with built-in charges
+- CLI: `-y/--topology <prmtop>` flag for explicit AMBER topology (implies `--energy`)
 - Native PDB file reader (`pdb_reader.zig`) — read PDB files directly without Python preprocessing
 - mmCIF reader (`mmcif_reader.zig`) — parse _atom_site records from .cif/.mmcif files
 - CIF tokenizer (`cif_tokenizer.zig`) — streaming lexer for CIF/mmCIF format

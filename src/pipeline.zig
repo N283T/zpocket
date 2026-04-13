@@ -156,6 +156,7 @@ pub fn detectPockets(
     // Step 6: Calculate descriptors for each pocket, including per-atom SASA.
     // ------------------------------------------------------------------ //
     const atom_sasa = try allocator.alloc(types.AtomSasa, atoms.atomCount());
+    errdefer allocator.free(atom_sasa);
     @memset(atom_sasa, types.AtomSasa{});
 
     for (pocket_result.pockets) |*p| {

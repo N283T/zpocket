@@ -294,12 +294,17 @@ pub fn calcPocketSasaFull(
     const pts = comptime getPointsOnSphere();
 
     // Step 1: Collect unique atoms.
+    // Validate indices — out-of-bounds is a programming error in the pipeline.
+    if (std.debug.runtime_safety) {
+        for (indices) |idx| std.debug.assert(idx < spheres.len);
+    }
+
     var unique_set = std.AutoHashMap(u32, void).init(allocator);
     defer unique_set.deinit();
     for (indices) |idx| {
-        if (idx >= spheres.len) continue;
         for (spheres[idx].neighbor_atoms) |atom_idx| {
-            if (atom_idx < atoms.atomCount()) try unique_set.put(atom_idx, {});
+            std.debug.assert(atom_idx < atoms.atomCount());
+            try unique_set.put(atom_idx, {});
         }
     }
 
@@ -420,7 +425,6 @@ fn calcAtomSasa(
         // vrefburried check
         var vrefburried: bool = true;
         for (indices) |sphere_idx| {
-            if (sphere_idx >= spheres.len) continue;
             const s = &spheres[sphere_idx];
             var is_neighbor = false;
             for (s.neighbor_atoms) |n| {

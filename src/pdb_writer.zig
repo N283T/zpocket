@@ -102,7 +102,7 @@ fn writeAtomRecord(
 
     // Match fpocket C format: %-6s%5s %4s%c%-4s%s%4s%c   %8.3f%8.3f%8.3f%6.2f%6.2f          %2s%2s
     // chain is 1 char (%s with single-char string), but we use a char directly.
-    // fpocket writes dA as occupancy, a0 as bfactor (both %6.2f).
+    // fpocket writes abpa_prob as occupancy, a0 as bfactor (both %6.2f).
     try w.print(
         "ATOM  {s} {s} {s}{c}{s}    {d:8.3}{d:8.3}{d:8.3}{d:6.2}{d:6.2}          {s} 0\n",
         .{
@@ -181,6 +181,8 @@ pub fn writePdb(
 
     // --- Section 1: protein ATOM records ---
     const n_atoms = atoms.atomCount();
+    // atom_sasa must be empty (tests) or match atom count (production).
+    std.debug.assert(atom_sasa.len == 0 or atom_sasa.len == n_atoms);
     for (0..n_atoms) |i| {
         const serial: u32 = @intCast(i + 1);
         const chain_id: u8 = if (atoms.chain_id[i].len > 0)

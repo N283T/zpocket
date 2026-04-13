@@ -85,8 +85,8 @@ pub const charge_conversion: f32 = 18.2223;
 /// Look up a force field atom type by name.
 /// Returns the index into `atom_types`, or null if not found.
 /// Fallback logic (matching fpocket):
-///   - If type starts with 'C' and no exact match: use C* (index 34)
-///   - If type starts with 'N' and no exact match: use N (index 24)
+///   - If type starts with 'C' and no exact match: use C* (wildcard_carbon_index)
+///   - If type starts with 'N' and no exact match: use N (n_type_index)
 ///   - Otherwise: null (no parameters available)
 pub fn getAtomTypeIndex(name: []const u8) ?usize {
     // Exact match first.

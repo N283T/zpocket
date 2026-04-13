@@ -14,6 +14,8 @@ zig build run -- input.pdb                         # default: creates input_out/
 zig build run -- --json input.pdb                  # JSON-only output to stdout
 zig build run -- --stp input.pdb                   # use STP residue name (fpocket compat)
 zig build run -- -o custom_out input.pdb           # custom output directory
+zig build run -- -e input.pdb                      # enable energy grids (built-in ff14SB)
+zig build run -- -y topology.prmtop input.pdb      # energy grids with explicit AMBER prmtop
 
 # Batch mode (JSON Lines output)
 zig build run -- batch file1.pdb file2.pdb          # positional files
@@ -92,6 +94,27 @@ Default single-file mode writes fpocket-compatible directory output:
 
 Alpha sphere residue name: `01` (wwPDB reserved ID, default) or `STP` (`--stp` flag).
 Use `--json` for JSON-only stdout output (backwards-compatible).
+
+## Energy Grids
+
+Electrostatic energy grid calculation for ACC/DON alpha sphere classification.
+Opt-in via `--energy` or `-y/--topology`:
+
+```bash
+zpocket -e input.pdb                     # built-in ff14SB charges (no external tools needed)
+zpocket -y topology.prmtop input.pdb     # explicit AMBER prmtop (overrides built-in)
+```
+
+- **Built-in charges** (`-e`): AMBER ff14SB partial charges from amino12.lib (1282 entries,
+  28 residues + N/C-terminal variants). Verified identical to tleap-generated prmtop.
+- **Explicit topology** (`-y`): AMBER prmtop file for custom charge assignments.
+  Atom count must match PDB (heavy atoms only, no hydrogens).
+- LJ 12-6 VdW + sigmoidal dielectric electrostatic energy at 0.3 Å resolution.
+- ACC (≤-0.05) / DON (≥+0.05) / neutral classification per alpha sphere.
+- OpenDX (.dx) output per pocket for VMD visualization (directory mode only).
+
+Key modules: `ff_params.zig`, `residue_charges.zig`, `topology.zig`,
+`coord_grid.zig`, `energy.zig`, `dx_writer.zig`.
 
 ## Performance
 

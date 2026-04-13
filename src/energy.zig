@@ -87,7 +87,9 @@ pub const EnergyGrid = struct {
     allocator: std.mem.Allocator,
 
     pub fn deinit(self: *EnergyGrid) void {
-        self.allocator.free(self.values);
+        if (self.values.len > 0) {
+            self.allocator.free(self.values);
+        }
         self.* = undefined;
     }
 
@@ -188,7 +190,7 @@ pub fn calculatePocketEnergyGrids(
             const cx: f32 = @floatCast(spheres[si].center[0]);
             const cy: f32 = @floatCast(spheres[si].center[1]);
             const cz: f32 = @floatCast(spheres[si].center[2]);
-            spheres[si].electrostatic_energy = grids[pi].elec.getValue(cx, cy, cz) orelse 0.0;
+            spheres[si].electrostatic_energy = grids[pi].elec.getValue(cx, cy, cz) orelse grid_init_value;
         }
     }
 
@@ -242,6 +244,12 @@ fn calculateSinglePocketGrids(
     const nx: u32 = 1 + @as(u32, @intFromFloat((xmax - xmin) / grid_resolution));
     const ny: u32 = 1 + @as(u32, @intFromFloat((ymax - ymin) / grid_resolution));
     const nz: u32 = 1 + @as(u32, @intFromFloat((zmax - zmin) / grid_resolution));
+
+    // Sanity check: reject absurdly large grids (>10000 cells per axis ≈ 3000 Å).
+    const max_grid_dim: u32 = 10_000;
+    if (nx > max_grid_dim or ny > max_grid_dim or nz > max_grid_dim) {
+        return error.GridDimensionTooLarge;
+    }
 
     const total = @as(usize, nx) * @as(usize, ny) * @as(usize, nz);
 
@@ -379,9 +387,10 @@ pub const SphereClass = enum {
     neutral,
 };
 
-pub fn classifySphere(energy: f32) SphereClass {
-    if (energy <= acc_threshold) return .acc;
-    if (energy >= don_threshold) return .don;
+pub fn classifySphere(e: f32) SphereClass {
+    std.debug.assert(!std.math.isNan(e));
+    if (e <= acc_threshold) return .acc;
+    if (e >= don_threshold) return .don;
     return .neutral;
 }
 

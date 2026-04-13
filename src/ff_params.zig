@@ -16,7 +16,8 @@ pub const AtomType = struct {
 };
 
 /// AMBER ff99SBildn atom type table (35 types).
-/// Matches fpocket's mm_atom_type_ST array exactly.
+/// Based on fpocket's mm_atom_type_ST with common AMBER types.
+/// Missing types (P, F, Cl, Br, I, OW, LP) fall through to getAtomTypeIndex fallback.
 pub const atom_types = [_]AtomType{
     .{ .name = "C", .radius = 1.908, .well_depth = 0.0860 },
     .{ .name = "C3", .radius = 1.9080, .well_depth = 0.1094 },

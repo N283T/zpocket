@@ -62,8 +62,9 @@ pub const DcdReader = struct {
                 else => DcdError.ReadError,
             };
         };
+        errdefer file.close(io);
 
-        // Allocate reader state and buffer; both freed by close().
+        // Allocate reader state and buffer; both freed by close() on the success path.
         const read_buf = try allocator.alloc(u8, 64 * 1024);
         errdefer allocator.free(read_buf);
         const file_reader = try allocator.create(std.Io.File.Reader);
@@ -85,13 +86,7 @@ pub const DcdReader = struct {
             .reverse_endian = false,
         };
 
-        reader.readHeader() catch |err| {
-            file.close(io);
-            allocator.destroy(file_reader);
-            allocator.free(read_buf);
-            return err;
-        };
-
+        try reader.readHeader();
         return reader;
     }
 

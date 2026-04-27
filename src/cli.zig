@@ -86,13 +86,6 @@ pub const Timer = struct {
         if (ns > std.math.maxInt(u64)) return std.math.maxInt(u64);
         return @intCast(ns);
     }
-
-    /// Returns elapsed nanoseconds since `start_ts`. Convenience used by
-    /// batch/MD code which previously held an `Instant` and called `.read()`.
-    pub fn nanoTimestamp(io: std.Io) i128 {
-        const ts = std.Io.Clock.Timestamp.now(io, .awake);
-        return @intCast(ts.raw.nanoseconds);
-    }
 };
 
 // ===== Tests =====

@@ -113,7 +113,7 @@ fn findSectionData(data: []const u8, flag_name: []const u8) ?[]const u8 {
     // Search for "%FLAG <flag_name>"
     var pos: usize = 0;
     while (pos < data.len) {
-        const line_end = std.mem.indexOfScalarPos(u8, data, pos, '\n') orelse data.len;
+        const line_end = std.mem.findScalarPos(u8, data, pos, '\n') orelse data.len;
         const line = std.mem.trim(u8, data[pos..line_end], " \t\r");
 
         if (std.mem.startsWith(u8, line, "%FLAG")) {
@@ -124,7 +124,7 @@ fn findSectionData(data: []const u8, flag_name: []const u8) ?[]const u8 {
                 if (after_flag >= data.len) return null;
 
                 // Find the %FORMAT line.
-                const fmt_end = std.mem.indexOfScalarPos(u8, data, after_flag, '\n') orelse data.len;
+                const fmt_end = std.mem.findScalarPos(u8, data, after_flag, '\n') orelse data.len;
                 const fmt_line = std.mem.trim(u8, data[after_flag..fmt_end], " \t\r");
                 if (!std.mem.startsWith(u8, fmt_line, "%FORMAT")) return null;
 
@@ -146,7 +146,7 @@ fn findSectionData(data: []const u8, flag_name: []const u8) ?[]const u8 {
 fn findNextFlag(data: []const u8, start: usize) ?usize {
     var pos = start;
     while (pos < data.len) {
-        const line_end = std.mem.indexOfScalarPos(u8, data, pos, '\n') orelse data.len;
+        const line_end = std.mem.findScalarPos(u8, data, pos, '\n') orelse data.len;
         const line = std.mem.trim(u8, data[pos..line_end], " \t\r");
         if (std.mem.startsWith(u8, line, "%FLAG")) return pos;
         pos = line_end + 1;
@@ -418,11 +418,11 @@ test "findSectionData: extracts correct range" {
     ;
     const first = findSectionData(data, "FIRST");
     try std.testing.expect(first != null);
-    try std.testing.expect(std.mem.indexOf(u8, first.?, "first data") != null);
+    try std.testing.expect(std.mem.find(u8, first.?, "first data") != null);
 
     const second = findSectionData(data, "SECOND");
     try std.testing.expect(second != null);
-    try std.testing.expect(std.mem.indexOf(u8, second.?, "second data") != null);
+    try std.testing.expect(std.mem.find(u8, second.?, "second data") != null);
 
     const missing = findSectionData(data, "MISSING");
     try std.testing.expectEqual(@as(?[]const u8, null), missing);

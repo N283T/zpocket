@@ -63,9 +63,9 @@ const md_usage_text =
 
 /// Entry point for `zpocket md ...`. Parses MD-specific args and dispatches to
 /// trajectory mode or PDB-list mode.
-pub fn runMd(allocator: std.mem.Allocator, raw_args: []const []const u8) !void {
+pub fn runMd(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const u8) !void {
     var params = MdParams{};
-    var positional = std.ArrayListUnmanaged([]const u8){};
+    var positional: std.ArrayListUnmanaged([]const u8) = .empty;
     defer positional.deinit(allocator);
 
     // Parse MD-specific arguments (raw_args excludes argv[0] and "md").
@@ -74,7 +74,7 @@ pub fn runMd(allocator: std.mem.Allocator, raw_args: []const []const u8) !void {
         const arg = raw_args[i];
 
         if (cli.eql(arg, "-h") or cli.eql(arg, "--help")) {
-            try printMdUsage();
+            try printMdUsage(io);
             return;
         } else if (cli.eql(arg, "-t")) {
             i += 1;
@@ -155,11 +155,11 @@ pub fn runMd(allocator: std.mem.Allocator, raw_args: []const []const u8) !void {
         if (positional.items.len == 0) cli.fatal("trajectory mode requires a topology PDB file as positional argument");
         if (positional.items.len > 1) cli.fatal("trajectory mode accepts only one positional argument (topology PDB)");
         params.topology_path = positional.items[0];
-        try runTrajectoryMode(allocator, params);
+        try runTrajectoryMode(allocator, io, params);
     } else {
         // List mode: no positional args expected.
         if (positional.items.len > 0) cli.fatal("--list mode does not accept positional file arguments");
-        try runListMode(allocator, params);
+        try runListMode(allocator, io, params);
     }
 }
 
@@ -226,8 +226,8 @@ fn processTrajectoryFrame(
     atoms: types.AtomData,
     info: FrameInfo,
     pp: types.PipelineParams,
-    w: *std.io.Writer,
-    csv_w_ptr: ?*std.io.Writer,
+    w: *std.Io.Writer,
+    csv_w_ptr: ?*std.Io.Writer,
 ) !void {
     var result = try zpocket.pipeline.detectPockets(allocator, atoms, atoms, pp);
     defer result.deinit();
@@ -316,12 +316,13 @@ fn cloneAtomData(alloc: std.mem.Allocator, src: types.AtomData) !types.AtomData 
 /// the returned bytes.
 fn processListFrameToBytes(
     work_allocator: std.mem.Allocator,
+    io: std.Io,
     result_allocator: std.mem.Allocator,
     path: []const u8,
     frame_idx: u32,
     pp: types.PipelineParams,
 ) ![]const u8 {
-    const file_bytes = try std.fs.cwd().readFileAlloc(work_allocator, path, 256 * 1024 * 1024);
+    const file_bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, work_allocator, .limited(256 * 1024 * 1024));
     defer work_allocator.free(file_bytes);
 
     const format = cli.detectFormat(path);
@@ -335,7 +336,7 @@ fn processListFrameToBytes(
     var result = try zpocket.pipeline.detectPockets(work_allocator, atoms, atoms, pp);
     defer result.deinit();
 
-    var out: std.io.Writer.Allocating = .init(result_allocator);
+    var out: std.Io.Writer.Allocating = .init(result_allocator);
     errdefer out.deinit();
 
     try zpocket.json_writer.writeMdListLine(&out.writer, frame_idx, path, result.pockets, result.spheres);
@@ -350,7 +351,7 @@ fn formatMdError(
     file_path: []const u8,
     error_name: []const u8,
 ) []const u8 {
-    var out: std.io.Writer.Allocating = .init(result_allocator);
+    var out: std.Io.Writer.Allocating = .init(result_allocator);
     zpocket.json_writer.writeMdError(&out.writer, frame_idx, file_path, error_name) catch {
         out.deinit();
         writeOomWarning();
@@ -377,6 +378,7 @@ const ListWorkerContext = struct {
     pipeline_params: types.PipelineParams,
     results: []FrameResult,
     result_allocator: std.mem.Allocator,
+    io: std.Io,
 };
 
 /// Worker function for parallel list mode.
@@ -386,11 +388,12 @@ fn listWorker(ctx: ListWorkerContext, start: usize, end: usize) void {
 
     for (start..end) |idx| {
         defer _ = arena.reset(.retain_capacity);
-        var timer = std.time.Timer.start() catch null;
+        const timer = cli.Timer.startNow(ctx.io);
         const item = ctx.items[idx];
 
         const json_bytes = processListFrameToBytes(
             arena.allocator(),
+            ctx.io,
             ctx.result_allocator,
             item.path,
             item.frame_idx,
@@ -400,7 +403,7 @@ fn listWorker(ctx: ListWorkerContext, start: usize, end: usize) void {
             ctx.results[idx] = .{
                 .json_bytes = err_bytes,
                 .is_error = true,
-                .elapsed_ns = if (timer) |*t| t.read() else 0,
+                .elapsed_ns = timer.read(ctx.io),
                 .frame_idx = item.frame_idx,
             };
             continue;
@@ -409,7 +412,7 @@ fn listWorker(ctx: ListWorkerContext, start: usize, end: usize) void {
         ctx.results[idx] = .{
             .json_bytes = json_bytes,
             .is_error = false,
-            .elapsed_ns = if (timer) |*t| t.read() else 0,
+            .elapsed_ns = timer.read(ctx.io),
             .frame_idx = item.frame_idx,
         };
     }
@@ -431,6 +434,7 @@ const TrajWorkerContext = struct {
     pipeline_params: types.PipelineParams,
     results: []FrameResult,
     result_allocator: std.mem.Allocator,
+    io: std.Io,
 };
 
 /// Process one trajectory frame to serialized JSON bytes (for parallel mode).
@@ -452,7 +456,7 @@ fn processTrajFrameToBytes(
     var result = try zpocket.pipeline.detectPockets(work_allocator, atoms, atoms, pp);
     defer result.deinit();
 
-    var out: std.io.Writer.Allocating = .init(result_allocator);
+    var out: std.Io.Writer.Allocating = .init(result_allocator);
     errdefer out.deinit();
 
     try zpocket.json_writer.writeMdLine(&out.writer, info.frame_idx, info.step, info.time, result.pockets, result.spheres);
@@ -467,7 +471,7 @@ fn formatTrajError(
     error_name: []const u8,
 ) []const u8 {
     // For trajectory errors we use a minimal JSON line with frame info.
-    var out: std.io.Writer.Allocating = .init(result_allocator);
+    var out: std.Io.Writer.Allocating = .init(result_allocator);
     var jw: std.json.Stringify = .{ .writer = &out.writer };
     jw.beginObject() catch return formatTrajErrorOom(&out, info);
     jw.objectField("frame") catch return formatTrajErrorOom(&out, info);
@@ -479,17 +483,16 @@ fn formatTrajError(
     return out.toOwnedSlice() catch return formatTrajErrorOom(&out, info);
 }
 
-fn formatTrajErrorOom(out: *std.io.Writer.Allocating, info: FrameInfo) []const u8 {
+fn formatTrajErrorOom(out: *std.Io.Writer.Allocating, info: FrameInfo) []const u8 {
     _ = info;
     out.deinit();
     writeOomWarning();
     return "";
 }
 
-/// Thread-safe OOM warning using direct syscall (no allocation needed).
+/// Thread-safe OOM warning using std.debug.print which writes to stderr without io.
 fn writeOomWarning() void {
-    const msg = "OOM: cannot format error JSON\n";
-    _ = std.posix.write(std.posix.STDERR_FILENO, msg) catch {};
+    std.debug.print("OOM: cannot format error JSON\n", .{});
 }
 
 /// Worker function for parallel trajectory mode.
@@ -499,7 +502,7 @@ fn trajWorker(ctx: TrajWorkerContext, start: usize, end: usize) void {
 
     for (start..end) |idx| {
         defer _ = arena.reset(.retain_capacity);
-        var timer = std.time.Timer.start() catch null;
+        const timer = cli.Timer.startNow(ctx.io);
         const frame = ctx.frames[idx];
 
         const json_bytes = processTrajFrameToBytes(
@@ -515,7 +518,7 @@ fn trajWorker(ctx: TrajWorkerContext, start: usize, end: usize) void {
             ctx.results[idx] = .{
                 .json_bytes = err_bytes,
                 .is_error = true,
-                .elapsed_ns = if (timer) |*t| t.read() else 0,
+                .elapsed_ns = timer.read(ctx.io),
                 .frame_idx = frame.info.frame_idx,
             };
             continue;
@@ -524,27 +527,22 @@ fn trajWorker(ctx: TrajWorkerContext, start: usize, end: usize) void {
         ctx.results[idx] = .{
             .json_bytes = json_bytes,
             .is_error = false,
-            .elapsed_ns = if (timer) |*t| t.read() else 0,
+            .elapsed_ns = timer.read(ctx.io),
             .frame_idx = frame.info.frame_idx,
         };
     }
 }
 
 /// Print MD processing summary to stderr.
-fn printMdSummary(count: usize, timer: ?std.time.Timer) void {
-    if (timer) |t| {
-        var t_mut = t;
-        const total_ns = t_mut.read();
-        const total_s = @as(f64, @floatFromInt(total_ns)) / 1_000_000_000.0;
-        cli.stderrPrint("Processed {d} frames ({d:.1}s)\n", .{ count, total_s });
-    } else {
-        cli.stderrPrint("Processed {d} frames\n", .{count});
-    }
+fn printMdSummary(count: usize, io: std.Io, timer: cli.Timer) void {
+    const total_ns = timer.read(io);
+    const total_s = @as(f64, @floatFromInt(total_ns)) / 1_000_000_000.0;
+    cli.stderrPrint("Processed {d} frames ({d:.1}s)\n", .{ count, total_s });
 }
 
 // ===== Trajectory mode =====
 
-fn runTrajectoryMode(allocator: std.mem.Allocator, params: MdParams) !void {
+fn runTrajectoryMode(allocator: std.mem.Allocator, io: std.Io, params: MdParams) !void {
     const traj_path = params.traj_path.?;
     const topo_path = params.topology_path.?;
 
@@ -557,7 +555,7 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, params: MdParams) !void {
 
     // Read topology PDB.
     cli.stderrPrint("Reading topology from {s}...\n", .{topo_path});
-    const topo_bytes = std.fs.cwd().readFileAlloc(allocator, topo_path, 256 * 1024 * 1024) catch |err| {
+    const topo_bytes = std.Io.Dir.cwd().readFileAlloc(io, topo_path, allocator, .limited(256 * 1024 * 1024)) catch |err| {
         cli.stderrPrint("error: cannot read topology '{s}': {s}\n", .{ topo_path, @errorName(err) });
         return err;
     };
@@ -583,7 +581,7 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, params: MdParams) !void {
 
     // Pre-read phase: read ALL frames into memory, filtering by stride/start/end.
     cli.stderrPrint("Pre-reading trajectory frames...\n", .{});
-    var pre_read_frames = std.ArrayListUnmanaged(PreReadFrame){};
+    var pre_read_frames: std.ArrayListUnmanaged(PreReadFrame) = .empty;
     defer {
         for (pre_read_frames.items) |f| allocator.free(f.coords);
         pre_read_frames.deinit(allocator);
@@ -591,7 +589,7 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, params: MdParams) !void {
 
     switch (fmt) {
         .xtc_fmt => {
-            var reader = xtc.XtcReader.open(allocator, traj_path) catch |err| {
+            var reader = xtc.XtcReader.open(io, allocator, traj_path) catch |err| {
                 cli.stderrPrint("error: cannot open XTC '{s}': {s}\n", .{ traj_path, @errorName(err) });
                 return err;
             };
@@ -637,7 +635,7 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, params: MdParams) !void {
             }
         },
         .dcd_fmt => {
-            var reader = dcd.DcdReader.open(allocator, traj_path) catch |err| {
+            var reader = dcd.DcdReader.open(allocator, io, traj_path) catch |err| {
                 cli.stderrPrint("error: cannot open DCD '{s}': {s}\n", .{ traj_path, @errorName(err) });
                 return err;
             };
@@ -693,19 +691,20 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, params: MdParams) !void {
 
     // Sequential path: single thread or single frame.
     if (actual_threads == 1 or n_frames <= 1) {
-        return runTrajectoryModeSequential(allocator, params, atoms, pre_read_frames.items, scale);
+        return runTrajectoryModeSequential(allocator, io, params, atoms, pre_read_frames.items, scale);
     }
 
     // Parallel processing phase.
     if (params.csv_path != null) {
         cli.stderrPrint("warning: --csv with parallel mode re-runs the pipeline for CSV output; consider --threads 1 for CSV\n", .{});
     }
-    return runTrajectoryModeParallel(allocator, params, atoms, pre_read_frames.items, scale, actual_threads);
+    return runTrajectoryModeParallel(allocator, io, params, atoms, pre_read_frames.items, scale, actual_threads);
 }
 
 /// Sequential trajectory mode (original behavior, used for --threads 1 or single frame).
 fn runTrajectoryModeSequential(
     allocator: std.mem.Allocator,
+    io: std.Io,
     params: MdParams,
     atoms: types.AtomData,
     frames: []const PreReadFrame,
@@ -716,40 +715,40 @@ fn runTrajectoryModeSequential(
     defer mut_atoms.deinit();
 
     // Open output writer.
-    const out_file: ?std.fs.File = if (params.output_path) |path|
-        std.fs.cwd().createFile(path, .{}) catch |err| {
+    const out_file: ?std.Io.File = if (params.output_path) |path|
+        std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             cli.stderrPrint("error: cannot create output '{s}': {s}\n", .{ path, @errorName(err) });
             return err;
         }
     else
         null;
-    defer if (out_file) |f| f.close();
+    defer if (out_file) |f| f.close(io);
 
-    const raw_out = out_file orelse std.fs.File.stdout();
+    const raw_out = out_file orelse std.Io.File.stdout();
     var out_buf: [65536]u8 = undefined;
-    var out_writer = raw_out.writer(&out_buf);
+    var out_writer = raw_out.writer(io, &out_buf);
     const w = &out_writer.interface;
 
     // Open optional CSV writer.
-    const csv_file: ?std.fs.File = if (params.csv_path) |path|
-        std.fs.cwd().createFile(path, .{}) catch |err| {
+    const csv_file: ?std.Io.File = if (params.csv_path) |path|
+        std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             cli.stderrPrint("error: cannot create CSV '{s}': {s}\n", .{ path, @errorName(err) });
             return err;
         }
     else
         null;
-    defer if (csv_file) |f| f.close();
+    defer if (csv_file) |f| f.close(io);
 
     var csv_buf: [16384]u8 = undefined;
-    var csv_writer_obj = if (csv_file) |cf| cf.writer(&csv_buf) else null;
-    const csv_w_ptr: ?*std.io.Writer = if (csv_writer_obj != null) &csv_writer_obj.?.interface else null;
+    var csv_writer_obj = if (csv_file) |cf| cf.writer(io, &csv_buf) else null;
+    const csv_w_ptr: ?*std.Io.Writer = if (csv_writer_obj != null) &csv_writer_obj.?.interface else null;
     if (csv_w_ptr) |cw| try csv_writer.writeHeader(cw);
 
-    const total_timer = std.time.Timer.start() catch null;
+    const total_timer = cli.Timer.startNow(io);
     var processed_count: u32 = 0;
 
     for (frames) |frame| {
-        var frame_timer = std.time.Timer.start() catch null;
+        const frame_timer = cli.Timer.startNow(io);
         cli.stderrPrint("[frame {d}] detecting pockets...", .{frame.info.frame_idx});
 
         updateCoordinates(mut_atoms.x, mut_atoms.y, mut_atoms.z, frame.coords, scale);
@@ -759,13 +758,9 @@ fn runTrajectoryModeSequential(
             continue;
         };
 
-        if (frame_timer) |*ft| {
-            const elapsed_ns = ft.read();
-            const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000_000.0;
-            cli.stderrPrint(" done ({d:.1}s)\n", .{elapsed_s});
-        } else {
-            cli.stderrPrint(" done\n", .{});
-        }
+        const elapsed_ns = frame_timer.read(io);
+        const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000_000.0;
+        cli.stderrPrint(" done ({d:.1}s)\n", .{elapsed_s});
 
         processed_count += 1;
     }
@@ -774,12 +769,13 @@ fn runTrajectoryModeSequential(
     try w.flush();
     if (csv_w_ptr) |cw| try cw.flush();
 
-    printMdSummary(processed_count, total_timer);
+    printMdSummary(processed_count, io, total_timer);
 }
 
 /// Parallel trajectory mode: distribute pre-read frames across threads.
 fn runTrajectoryModeParallel(
     allocator: std.mem.Allocator,
+    io: std.Io,
     params: MdParams,
     atoms: types.AtomData,
     frames: []const PreReadFrame,
@@ -808,9 +804,10 @@ fn runTrajectoryModeParallel(
         .pipeline_params = params.pipeline_params,
         .results = results,
         .result_allocator = allocator,
+        .io = io,
     };
 
-    const total_timer = std.time.Timer.start() catch null;
+    const total_timer = cli.Timer.startNow(io);
     cli.stderrPrint("Processing {d} frames with {d} threads...\n", .{ n_frames, actual_threads });
 
     var pool = try thread_pool_mod.ThreadPool(TrajWorkerContext, void).init(
@@ -826,33 +823,33 @@ fn runTrajectoryModeParallel(
     try pool.run();
 
     // Open output writer and write results in frame order.
-    const out_file: ?std.fs.File = if (params.output_path) |path|
-        std.fs.cwd().createFile(path, .{}) catch |err| {
+    const out_file: ?std.Io.File = if (params.output_path) |path|
+        std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             cli.stderrPrint("error: cannot create output '{s}': {s}\n", .{ path, @errorName(err) });
             return err;
         }
     else
         null;
-    defer if (out_file) |f| f.close();
+    defer if (out_file) |f| f.close(io);
 
-    const raw_out = out_file orelse std.fs.File.stdout();
+    const raw_out = out_file orelse std.Io.File.stdout();
     var out_buf: [65536]u8 = undefined;
-    var out_writer = raw_out.writer(&out_buf);
+    var out_writer = raw_out.writer(io, &out_buf);
     const w = &out_writer.interface;
 
     // Open optional CSV writer — CSV is written sequentially after processing.
-    const csv_file: ?std.fs.File = if (params.csv_path) |path|
-        std.fs.cwd().createFile(path, .{}) catch |err| {
+    const csv_file: ?std.Io.File = if (params.csv_path) |path|
+        std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             cli.stderrPrint("error: cannot create CSV '{s}': {s}\n", .{ path, @errorName(err) });
             return err;
         }
     else
         null;
-    defer if (csv_file) |f| f.close();
+    defer if (csv_file) |f| f.close(io);
 
     var csv_buf: [16384]u8 = undefined;
-    var csv_writer_obj = if (csv_file) |cf| cf.writer(&csv_buf) else null;
-    const csv_w_ptr: ?*std.io.Writer = if (csv_writer_obj != null) &csv_writer_obj.?.interface else null;
+    var csv_writer_obj = if (csv_file) |cf| cf.writer(io, &csv_buf) else null;
+    const csv_w_ptr: ?*std.Io.Writer = if (csv_writer_obj != null) &csv_writer_obj.?.interface else null;
     if (csv_w_ptr) |cw| try csv_writer.writeHeader(cw);
 
     var processed_count: u32 = 0;
@@ -899,24 +896,24 @@ fn runTrajectoryModeParallel(
     try w.flush();
     if (csv_w_ptr) |cw| try cw.flush();
 
-    printMdSummary(processed_count, total_timer);
+    printMdSummary(processed_count, io, total_timer);
 }
 
 // ===== PDB list mode =====
 
-fn runListMode(allocator: std.mem.Allocator, params: MdParams) !void {
+fn runListMode(allocator: std.mem.Allocator, io: std.Io, params: MdParams) !void {
     const list_path = params.list_path.?;
 
     // Read and expand the file list.
-    const content = std.fs.cwd().readFileAlloc(allocator, list_path, 16 * 1024 * 1024) catch |err| {
+    const content = std.Io.Dir.cwd().readFileAlloc(io, list_path, allocator, .limited(16 * 1024 * 1024)) catch |err| {
         cli.stderrPrint("error: cannot read list file '{s}': {s}\n", .{ list_path, @errorName(err) });
         return err;
     };
     defer allocator.free(content);
 
-    var frame_paths = std.ArrayListUnmanaged([]const u8){};
+    var frame_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer frame_paths.deinit(allocator);
-    var owned_strings = std.ArrayListUnmanaged([]const u8){};
+    var owned_strings: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned_strings.items) |s| allocator.free(s);
         owned_strings.deinit(allocator);
@@ -940,7 +937,7 @@ fn runListMode(allocator: std.mem.Allocator, params: MdParams) !void {
     }
 
     // Pre-filter: build list of (frame_idx, path) pairs that pass stride/start/end.
-    var filtered_items = std.ArrayListUnmanaged(ListItem){};
+    var filtered_items: std.ArrayListUnmanaged(ListItem) = .empty;
     defer filtered_items.deinit(allocator);
     for (frame_paths.items, 0..) |path, raw_idx| {
         const frame_idx: u32 = @intCast(raw_idx);
@@ -961,59 +958,60 @@ fn runListMode(allocator: std.mem.Allocator, params: MdParams) !void {
 
     // Sequential path: single thread or single item.
     if (actual_threads == 1 or filtered_items.items.len <= 1) {
-        return runListModeSequential(allocator, params, filtered_items.items);
+        return runListModeSequential(allocator, io, params, filtered_items.items);
     }
 
     if (params.csv_path != null) {
         cli.stderrPrint("warning: --csv with parallel mode re-runs the pipeline for CSV output; consider --threads 1 for CSV\n", .{});
     }
-    return runListModeParallel(allocator, params, filtered_items.items, actual_threads);
+    return runListModeParallel(allocator, io, params, filtered_items.items, actual_threads);
 }
 
 /// Sequential list mode (original behavior).
 fn runListModeSequential(
     allocator: std.mem.Allocator,
+    io: std.Io,
     params: MdParams,
     items: []const ListItem,
 ) !void {
     // Open output writer.
-    const out_file: ?std.fs.File = if (params.output_path) |path|
-        std.fs.cwd().createFile(path, .{}) catch |err| {
+    const out_file: ?std.Io.File = if (params.output_path) |path|
+        std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             cli.stderrPrint("error: cannot create output '{s}': {s}\n", .{ path, @errorName(err) });
             return err;
         }
     else
         null;
-    defer if (out_file) |f| f.close();
+    defer if (out_file) |f| f.close(io);
 
-    const raw_out = out_file orelse std.fs.File.stdout();
+    const raw_out = out_file orelse std.Io.File.stdout();
     var out_buf: [65536]u8 = undefined;
-    var out_writer = raw_out.writer(&out_buf);
+    var out_writer = raw_out.writer(io, &out_buf);
     const w = &out_writer.interface;
 
     // Open optional CSV writer.
-    const csv_file: ?std.fs.File = if (params.csv_path) |path|
-        std.fs.cwd().createFile(path, .{}) catch |err| {
+    const csv_file: ?std.Io.File = if (params.csv_path) |path|
+        std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             cli.stderrPrint("error: cannot create CSV '{s}': {s}\n", .{ path, @errorName(err) });
             return err;
         }
     else
         null;
-    defer if (csv_file) |f| f.close();
+    defer if (csv_file) |f| f.close(io);
 
     var csv_buf: [16384]u8 = undefined;
-    var csv_writer_obj = if (csv_file) |cf| cf.writer(&csv_buf) else null;
-    const csv_w_ptr: ?*std.io.Writer = if (csv_writer_obj != null) &csv_writer_obj.?.interface else null;
+    var csv_writer_obj = if (csv_file) |cf| cf.writer(io, &csv_buf) else null;
+    const csv_w_ptr: ?*std.Io.Writer = if (csv_writer_obj != null) &csv_writer_obj.?.interface else null;
     if (csv_w_ptr) |cw| try csv_writer.writeHeader(cw);
 
-    const total_timer = std.time.Timer.start() catch null;
+    const total_timer = cli.Timer.startNow(io);
     var success_count: usize = 0;
 
     for (items) |item| {
-        var frame_timer = std.time.Timer.start() catch null;
+        const frame_timer = cli.Timer.startNow(io);
         cli.stderrPrint("[{d}/{d}] processing {s}...", .{ item.frame_idx + 1, items.len, item.path });
 
-        processListFrame(allocator, item.path, item.frame_idx, params.pipeline_params, w, csv_w_ptr) catch |err| {
+        processListFrame(allocator, io, item.path, item.frame_idx, params.pipeline_params, w, csv_w_ptr) catch |err| {
             zpocket.json_writer.writeMdError(w, item.frame_idx, item.path, @errorName(err)) catch |we| {
                 cli.stderrPrint(" write error: {s}\n", .{@errorName(we)});
                 continue;
@@ -1023,20 +1021,16 @@ fn runListModeSequential(
         };
 
         success_count += 1;
-        if (frame_timer) |*ft| {
-            const elapsed_ns = ft.read();
-            const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000_000.0;
-            cli.stderrPrint(" done ({d:.1}s)\n", .{elapsed_s});
-        } else {
-            cli.stderrPrint(" done\n", .{});
-        }
+        const elapsed_ns = frame_timer.read(io);
+        const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000_000.0;
+        cli.stderrPrint(" done ({d:.1}s)\n", .{elapsed_s});
     }
 
     // Flush outputs.
     try w.flush();
     if (csv_w_ptr) |cw| try cw.flush();
 
-    printMdSummary(success_count, total_timer);
+    printMdSummary(success_count, io, total_timer);
 
     if (success_count == 0) {
         return error.AllFilesFailed;
@@ -1046,6 +1040,7 @@ fn runListModeSequential(
 /// Parallel list mode: distribute files across threads.
 fn runListModeParallel(
     allocator: std.mem.Allocator,
+    io: std.Io,
     params: MdParams,
     items: []const ListItem,
     actual_threads: u32,
@@ -1070,9 +1065,10 @@ fn runListModeParallel(
         .pipeline_params = params.pipeline_params,
         .results = results,
         .result_allocator = allocator,
+        .io = io,
     };
 
-    const total_timer = std.time.Timer.start() catch null;
+    const total_timer = cli.Timer.startNow(io);
     cli.stderrPrint("Processing {d} frames with {d} threads...\n", .{ n_items, actual_threads });
 
     var pool = try thread_pool_mod.ThreadPool(ListWorkerContext, void).init(
@@ -1088,33 +1084,33 @@ fn runListModeParallel(
     try pool.run();
 
     // Open output writer and write results in input order.
-    const out_file: ?std.fs.File = if (params.output_path) |path|
-        std.fs.cwd().createFile(path, .{}) catch |err| {
+    const out_file: ?std.Io.File = if (params.output_path) |path|
+        std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             cli.stderrPrint("error: cannot create output '{s}': {s}\n", .{ path, @errorName(err) });
             return err;
         }
     else
         null;
-    defer if (out_file) |f| f.close();
+    defer if (out_file) |f| f.close(io);
 
-    const raw_out = out_file orelse std.fs.File.stdout();
+    const raw_out = out_file orelse std.Io.File.stdout();
     var out_buf: [65536]u8 = undefined;
-    var out_writer = raw_out.writer(&out_buf);
+    var out_writer = raw_out.writer(io, &out_buf);
     const w = &out_writer.interface;
 
     // Open optional CSV writer — written sequentially after all frames complete.
-    const csv_file: ?std.fs.File = if (params.csv_path) |path|
-        std.fs.cwd().createFile(path, .{}) catch |err| {
+    const csv_file: ?std.Io.File = if (params.csv_path) |path|
+        std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             cli.stderrPrint("error: cannot create CSV '{s}': {s}\n", .{ path, @errorName(err) });
             return err;
         }
     else
         null;
-    defer if (csv_file) |f| f.close();
+    defer if (csv_file) |f| f.close(io);
 
     var csv_buf: [16384]u8 = undefined;
-    var csv_writer_obj = if (csv_file) |cf| cf.writer(&csv_buf) else null;
-    const csv_w_ptr: ?*std.io.Writer = if (csv_writer_obj != null) &csv_writer_obj.?.interface else null;
+    var csv_writer_obj = if (csv_file) |cf| cf.writer(io, &csv_buf) else null;
+    const csv_w_ptr: ?*std.Io.Writer = if (csv_writer_obj != null) &csv_writer_obj.?.interface else null;
     if (csv_w_ptr) |cw| try csv_writer.writeHeader(cw);
 
     var success_count: usize = 0;
@@ -1131,7 +1127,7 @@ fn runListModeParallel(
                 var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
                 defer arena.deinit();
                 const item = items[idx];
-                const file_bytes = std.fs.cwd().readFileAlloc(arena.allocator(), item.path, 256 * 1024 * 1024) catch |err| {
+                const file_bytes = std.Io.Dir.cwd().readFileAlloc(io, item.path, arena.allocator(), .limited(256 * 1024 * 1024)) catch |err| {
                     cli.stderrPrint("[frame {d}] CSV skipped: read failed ({s})\n", .{ result.frame_idx, @errorName(err) });
                     continue;
                 };
@@ -1169,7 +1165,7 @@ fn runListModeParallel(
     try w.flush();
     if (csv_w_ptr) |cw| try cw.flush();
 
-    printMdSummary(success_count, total_timer);
+    printMdSummary(success_count, io, total_timer);
 
     if (success_count == 0) {
         return error.AllFilesFailed;
@@ -1179,13 +1175,14 @@ fn runListModeParallel(
 /// Process a single PDB file in list mode: read, parse, detect pockets, write JSON line.
 fn processListFrame(
     allocator: std.mem.Allocator,
+    io: std.Io,
     path: []const u8,
     frame_idx: u32,
     pp: types.PipelineParams,
-    w: *std.io.Writer,
-    csv_w_ptr: ?*std.io.Writer,
+    w: *std.Io.Writer,
+    csv_w_ptr: ?*std.Io.Writer,
 ) !void {
-    const file_bytes = try std.fs.cwd().readFileAlloc(allocator, path, 256 * 1024 * 1024);
+    const file_bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(256 * 1024 * 1024));
     defer allocator.free(file_bytes);
 
     const format = cli.detectFormat(path);
@@ -1208,9 +1205,9 @@ fn processListFrame(
 
 // ===== Usage printer =====
 
-fn printMdUsage() !void {
+fn printMdUsage(io: std.Io) !void {
     var buf: [2048]u8 = undefined;
-    var w = std.fs.File.Writer.initStreaming(std.fs.File.stdout(), &buf);
+    var w = std.Io.File.stdout().writerStreaming(io, &buf);
     try w.interface.writeAll(md_usage_text);
     try w.interface.flush();
 }

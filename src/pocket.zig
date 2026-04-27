@@ -93,7 +93,7 @@ fn groupByClusters(
         allocator.free(pockets);
     }
     for (pockets) |*p| {
-        p.indices = std.ArrayList(u32){};
+        p.indices = std.ArrayList(u32).empty;
     }
 
     for (0..n_spheres) |i| {
@@ -216,7 +216,7 @@ pub fn assignPockets(
     // fpocket keeps ALL clusters at this stage; the min-sphere filter is
     // applied later in dropLowQualityPockets, AFTER descriptor calculation
     // and min-max normalization (which needs the full pocket set).
-    var pockets = std.ArrayList(types.Pocket){};
+    var pockets = std.ArrayList(types.Pocket).empty;
     errdefer {
         for (pockets.items) |p| allocator.free(p.sphere_indices);
         pockets.deinit(allocator);
@@ -284,12 +284,12 @@ test "basic pocket creation: 2 clusters, each with >15 spheres" {
     const s1 = try makeSpheres(allocator, 20, 100, 0, 0, false);
     defer allocator.free(s1);
 
-    var all_spheres = std.ArrayList(types.AlphaSphere){};
+    var all_spheres = std.ArrayList(types.AlphaSphere).empty;
     defer all_spheres.deinit(allocator);
     try all_spheres.appendSlice(allocator, s0);
     try all_spheres.appendSlice(allocator, s1);
 
-    var cluster_ids = std.ArrayList(u32){};
+    var cluster_ids = std.ArrayList(u32).empty;
     defer cluster_ids.deinit(allocator);
     for (0..20) |_| try cluster_ids.append(allocator, 0);
     for (0..20) |_| try cluster_ids.append(allocator, 1);
@@ -308,12 +308,12 @@ test "small clusters kept: no filtering in assignPockets" {
     // Cluster 0: 5 spheres at origin.
     // Cluster 1: 20 spheres far away.
     // Both clusters should be kept (filtering happens in dropLowQualityPockets).
-    var spheres = std.ArrayList(types.AlphaSphere){};
+    var spheres = std.ArrayList(types.AlphaSphere).empty;
     defer spheres.deinit(allocator);
     for (0..5) |_| try spheres.append(allocator, makeSphere(0, 0, 0, true));
     for (0..20) |_| try spheres.append(allocator, makeSphere(100, 0, 0, false));
 
-    var cluster_ids = std.ArrayList(u32){};
+    var cluster_ids = std.ArrayList(u32).empty;
     defer cluster_ids.deinit(allocator);
     for (0..5) |_| try cluster_ids.append(allocator, 0);
     for (0..20) |_| try cluster_ids.append(allocator, 1);
@@ -350,12 +350,12 @@ test "apolar/polar count: correct counts for mixed spheres" {
     const allocator = std.testing.allocator;
 
     // 12 apolar, 8 polar in the same cluster.
-    var spheres = std.ArrayList(types.AlphaSphere){};
+    var spheres = std.ArrayList(types.AlphaSphere).empty;
     defer spheres.deinit(allocator);
     for (0..12) |_| try spheres.append(allocator, makeSphere(0, 0, 0, true));
     for (0..8) |_| try spheres.append(allocator, makeSphere(0, 0, 0, false));
 
-    var cluster_ids = std.ArrayList(u32){};
+    var cluster_ids = std.ArrayList(u32).empty;
     defer cluster_ids.deinit(allocator);
     for (0..20) |_| try cluster_ids.append(allocator, 0);
 
@@ -381,13 +381,13 @@ test "small clusters kept for normalization" {
     const allocator = std.testing.allocator;
 
     // 3 clusters of 5 spheres each — all small but kept by assignPockets.
-    var spheres = std.ArrayList(types.AlphaSphere){};
+    var spheres = std.ArrayList(types.AlphaSphere).empty;
     defer spheres.deinit(allocator);
     for (0..5) |_| try spheres.append(allocator, makeSphere(0, 0, 0, true));
     for (0..5) |_| try spheres.append(allocator, makeSphere(100, 0, 0, false));
     for (0..5) |_| try spheres.append(allocator, makeSphere(200, 0, 0, true));
 
-    var cluster_ids = std.ArrayList(u32){};
+    var cluster_ids = std.ArrayList(u32).empty;
     defer cluster_ids.deinit(allocator);
     for (0..5) |_| try cluster_ids.append(allocator, 0);
     for (0..5) |_| try cluster_ids.append(allocator, 1);

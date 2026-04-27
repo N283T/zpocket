@@ -48,9 +48,9 @@ pub const coord_grid = @import("coord_grid.zig");
 pub const energy = @import("energy.zig");
 pub const dx_writer = @import("dx_writer.zig");
 
-pub fn bufferedPrint() !void {
+pub fn bufferedPrint(io: std.Io) !void {
     var stdout_buffer: [1024]u8 = undefined;
-    var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
+    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
 
     try stdout.print("zpocket: protein pocket detection\n", .{});

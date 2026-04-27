@@ -39,7 +39,10 @@ pub const DcdFrame = struct {
 
 /// DCD file reader
 pub const DcdReader = struct {
-    file: std.fs.File,
+    file: std.Io.File,
+    io: std.Io,
+    file_reader: *std.Io.File.Reader,
+    read_buf: []u8,
     allocator: Allocator,
     natoms: i32,
     nsets: i32, // number of frames in file
@@ -52,16 +55,27 @@ pub const DcdReader = struct {
 
     const Self = @This();
 
-    pub fn open(allocator: Allocator, path: []const u8) !Self {
-        const file = std.fs.cwd().openFile(path, .{}) catch |err| {
+    pub fn open(allocator: Allocator, io: std.Io, path: []const u8) !Self {
+        const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch |err| {
             return switch (err) {
                 error.FileNotFound => DcdError.FileNotFound,
                 else => DcdError.ReadError,
             };
         };
+        errdefer file.close(io);
+
+        // Allocate reader state and buffer; both freed by close() on the success path.
+        const read_buf = try allocator.alloc(u8, 64 * 1024);
+        errdefer allocator.free(read_buf);
+        const file_reader = try allocator.create(std.Io.File.Reader);
+        errdefer allocator.destroy(file_reader);
+        file_reader.* = file.reader(io, read_buf);
 
         var reader = Self{
             .file = file,
+            .io = io,
+            .file_reader = file_reader,
+            .read_buf = read_buf,
             .allocator = allocator,
             .natoms = 0,
             .nsets = 0,
@@ -72,16 +86,14 @@ pub const DcdReader = struct {
             .reverse_endian = false,
         };
 
-        reader.readHeader() catch |err| {
-            file.close();
-            return err;
-        };
-
+        try reader.readHeader();
         return reader;
     }
 
     pub fn close(self: *Self) void {
-        self.file.close();
+        self.file.close(self.io);
+        self.allocator.destroy(self.file_reader);
+        self.allocator.free(self.read_buf);
     }
 
     pub fn getNumAtoms(self: *const Self) i32 {
@@ -104,8 +116,7 @@ pub const DcdReader = struct {
 
         // 2. Read 84-byte header block
         var hdrbuf: [84]u8 = undefined;
-        const hdr_n = self.file.readAll(&hdrbuf) catch return DcdError.ReadError;
-        if (hdr_n < 84) return DcdError.BadFormat;
+        self.file_reader.interface.readSliceAll(&hdrbuf) catch return DcdError.ReadError;
 
         // Check "CORD" magic
         if (hdrbuf[0] != 'C' or hdrbuf[1] != 'O' or hdrbuf[2] != 'R' or hdrbuf[3] != 'D') {
@@ -151,7 +162,7 @@ pub const DcdReader = struct {
         const title_bytes: usize = @intCast(ntitle * 80);
         if (title_bytes > 0) {
             // Skip title strings
-            self.file.seekBy(@intCast(title_bytes)) catch return DcdError.ReadError;
+            self.file_reader.seekBy(@intCast(title_bytes)) catch return DcdError.ReadError;
         }
 
         // Read trailing marker of title block
@@ -201,7 +212,7 @@ pub const DcdReader = struct {
             } else {
                 // Unknown block, skip (validate non-negative to guard against corrupted files)
                 if (uc_marker < 0) return DcdError.BadFormat;
-                self.file.seekBy(@intCast(uc_marker)) catch return DcdError.ReadError;
+                self.file_reader.seekBy(@intCast(uc_marker)) catch return DcdError.ReadError;
             }
             // Read trailing marker
             _ = try self.readRawInt32();
@@ -224,7 +235,7 @@ pub const DcdReader = struct {
         if ((self.charmm & DCD_IS_CHARMM) != 0 and (self.charmm & DCD_HAS_4DIMS) != 0) {
             const dim4_marker = try self.readInt32();
             if (dim4_marker < 0) return DcdError.BadFormat;
-            self.file.seekBy(@intCast(dim4_marker)) catch return DcdError.ReadError;
+            self.file_reader.seekBy(@intCast(dim4_marker)) catch return DcdError.ReadError;
             _ = try self.readRawInt32();
         }
 
@@ -250,8 +261,10 @@ pub const DcdReader = struct {
             // Read and byte-swap each float individually
             var raw: [4]u8 = undefined;
             for (0..natoms) |i| {
-                const n = self.file.readAll(&raw) catch return DcdError.ReadError;
-                if (n < 4) return DcdError.EndOfFile;
+                self.file_reader.interface.readSliceAll(&raw) catch |err| return switch (err) {
+                    error.EndOfStream => DcdError.EndOfFile,
+                    else => DcdError.ReadError,
+                };
                 const swapped = @byteSwap(std.mem.readInt(u32, &raw, .little));
                 coords[i * 3 + component] = @bitCast(swapped);
             }
@@ -262,8 +275,10 @@ pub const DcdReader = struct {
             defer self.allocator.free(tmp);
 
             const tmp_bytes: [*]u8 = @ptrCast(tmp.ptr);
-            const n = self.file.readAll(tmp_bytes[0..byte_count]) catch return DcdError.ReadError;
-            if (n < byte_count) return DcdError.EndOfFile;
+            self.file_reader.interface.readSliceAll(tmp_bytes[0..byte_count]) catch |err| return switch (err) {
+                error.EndOfStream => DcdError.EndOfFile,
+                else => DcdError.ReadError,
+            };
 
             for (0..natoms) |i| {
                 coords[i * 3 + component] = tmp[i];
@@ -282,16 +297,20 @@ pub const DcdReader = struct {
     /// Read a raw int32 as little-endian (ignoring reverse_endian flag)
     fn readRawInt32(self: *Self) !i32 {
         var buf: [4]u8 = undefined;
-        const n = self.file.readAll(&buf) catch return DcdError.ReadError;
-        if (n < 4) return DcdError.EndOfFile;
+        self.file_reader.interface.readSliceAll(&buf) catch |err| return switch (err) {
+            error.EndOfStream => DcdError.EndOfFile,
+            else => DcdError.ReadError,
+        };
         return @bitCast(std.mem.readInt(u32, &buf, .little));
     }
 
     /// Read int32 with endian handling
     fn readInt32(self: *Self) !i32 {
         var buf: [4]u8 = undefined;
-        const n = self.file.readAll(&buf) catch return DcdError.ReadError;
-        if (n < 4) return DcdError.EndOfFile;
+        self.file_reader.interface.readSliceAll(&buf) catch |err| return switch (err) {
+            error.EndOfStream => DcdError.EndOfFile,
+            else => DcdError.ReadError,
+        };
         if (self.reverse_endian) {
             return @bitCast(std.mem.readInt(u32, &buf, .big));
         }
@@ -301,8 +320,10 @@ pub const DcdReader = struct {
     /// Read float64 with endian handling
     fn readFloat64(self: *Self) !f64 {
         var buf: [8]u8 = undefined;
-        const n = self.file.readAll(&buf) catch return DcdError.ReadError;
-        if (n < 8) return DcdError.EndOfFile;
+        self.file_reader.interface.readSliceAll(&buf) catch |err| return switch (err) {
+            error.EndOfStream => DcdError.EndOfFile,
+            else => DcdError.ReadError,
+        };
         if (self.reverse_endian) {
             return @bitCast(std.mem.readInt(u64, &buf, .big));
         }
@@ -341,7 +362,7 @@ pub const DcdReader = struct {
 test "read 1l2y.dcd header" {
     const allocator = std.testing.allocator;
 
-    var reader = DcdReader.open(allocator, "test_data/1l2y.dcd") catch |err| {
+    var reader = DcdReader.open(allocator, std.testing.io, "test_data/1l2y.dcd") catch |err| {
         if (err == DcdError.FileNotFound) return; // Skip if not available
         return err;
     };
@@ -357,7 +378,7 @@ test "read 1l2y.dcd header" {
 test "read 1l2y.dcd first frame" {
     const allocator = std.testing.allocator;
 
-    var reader = DcdReader.open(allocator, "test_data/1l2y.dcd") catch |err| {
+    var reader = DcdReader.open(allocator, std.testing.io, "test_data/1l2y.dcd") catch |err| {
         if (err == DcdError.FileNotFound) return;
         return err;
     };
@@ -385,7 +406,7 @@ test "read 1l2y.dcd first frame" {
 test "read 1l2y.dcd all frames" {
     const allocator = std.testing.allocator;
 
-    var reader = DcdReader.open(allocator, "test_data/1l2y.dcd") catch |err| {
+    var reader = DcdReader.open(allocator, std.testing.io, "test_data/1l2y.dcd") catch |err| {
         if (err == DcdError.FileNotFound) return;
         return err;
     };

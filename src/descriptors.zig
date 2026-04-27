@@ -337,7 +337,7 @@ fn collectUniqueResidues(
     indices: []const u32,
     atoms: types.AtomData,
 ) !std.ArrayListUnmanaged(ResidueEntry) {
-    var result = std.ArrayListUnmanaged(ResidueEntry){};
+    var result: std.ArrayListUnmanaged(ResidueEntry) = .empty;
     errdefer result.deinit(allocator);
 
     // Track seen (chain_id_byte, residue_num) pairs to avoid duplicates.

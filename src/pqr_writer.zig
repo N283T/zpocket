@@ -17,7 +17,7 @@ const energy_mod = @import("energy.zig");
 // ---------------------------------------------------------------------------
 
 /// Write the two-line boilerplate HEADER that starts every PQR file.
-fn writeFileHeader(writer: *std.io.Writer) !void {
+fn writeFileHeader(writer: *std.Io.Writer) !void {
     try writer.print(
         \\HEADER
         \\HEADER This is a pqr format file writen by the programm fpocket.
@@ -35,7 +35,7 @@ fn writeFileHeader(writer: *std.io.Writer) !void {
 /// - resName: "STP" (use_stp=true) or "01 " (use_stp=false), 3 chars
 /// - resSeq: pocket rank, 4 chars right-justified
 fn writeAtomLine(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     serial: u32,
     sphere: types.AlphaSphere,
     pocket_rank: u32,
@@ -98,7 +98,7 @@ fn writeAtomLine(
 /// `spheres`   — global alpha-sphere array; pocket.sphere_indices index into it.
 /// `use_stp`   — use residue name "STP" instead of "01 " (matches fpocket default).
 pub fn writeAllPocketsPqr(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
     use_stp: bool,
@@ -134,7 +134,7 @@ pub fn writeAllPocketsPqr(
 /// `spheres`     — global alpha-sphere array; pocket.sphere_indices index into it.
 /// `use_stp`     — use residue name "STP" instead of "01 ".
 pub fn writeSinglePocketPqr(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pocket_rank: u32,
     pocket: types.Pocket,
     spheres: []const types.AlphaSphere,
@@ -185,17 +185,17 @@ pub fn writeSinglePocketPqr(
 // ---------------------------------------------------------------------------
 
 test "writeAllPocketsPqr: empty pocket list produces header and terminator" {
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
     try writeAllPocketsPqr(&aw.writer, &.{}, &.{}, true, false);
 
     const out = aw.written();
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER This is a pqr format file") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "TER") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "END") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER This is a pqr format file") != null);
+    try std.testing.expect(std.mem.find(u8, out, "TER") != null);
+    try std.testing.expect(std.mem.find(u8, out, "END") != null);
     // No ATOM lines expected.
-    try std.testing.expect(std.mem.indexOf(u8, out, "ATOM") == null);
+    try std.testing.expect(std.mem.find(u8, out, "ATOM") == null);
 }
 
 test "writeAllPocketsPqr: two pockets write correct serial numbers and residue names" {
@@ -212,7 +212,7 @@ test "writeAllPocketsPqr: two pockets write correct serial numbers and residue n
         .{ .sphere_indices = &indices_p2, .score = 0.2, .drug_score = 0.1, .center = .{ 0, 0, 0 }, .n_alpha_apol = 1, .n_alpha_pol = 1, .descriptors = null },
     };
 
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
     try writeAllPocketsPqr(&aw.writer, &pockets, &spheres, true, false);
@@ -228,14 +228,14 @@ test "writeAllPocketsPqr: two pockets write correct serial numbers and residue n
     try std.testing.expectEqual(@as(usize, 3), count);
 
     // Residue name "STP" should appear (use_stp=true).
-    try std.testing.expect(std.mem.indexOf(u8, out, "STP") != null);
+    try std.testing.expect(std.mem.find(u8, out, "STP") != null);
 
     // Polar sphere → "O", apolar sphere → "C".
-    try std.testing.expect(std.mem.indexOf(u8, out, "   O") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "   C") != null);
+    try std.testing.expect(std.mem.find(u8, out, "   O") != null);
+    try std.testing.expect(std.mem.find(u8, out, "   C") != null);
 
     // Second pocket's spheres get resSeq 2.
-    try std.testing.expect(std.mem.indexOf(u8, out, "   2") != null);
+    try std.testing.expect(std.mem.find(u8, out, "   2") != null);
 }
 
 test "writeSinglePocketPqr: header block contains descriptor values" {
@@ -280,7 +280,7 @@ test "writeSinglePocketPqr: header block contains descriptor values" {
         .descriptors = desc,
     };
 
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
     try writeSinglePocketPqr(&aw.writer, 1, pocket, &.{sphere}, false, false);
@@ -288,16 +288,16 @@ test "writeSinglePocketPqr: header block contains descriptor values" {
     const out = aw.written();
 
     // Check presence of key header lines.
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 0  - Pocket Score") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "0.3562") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "0.0569") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "214.9724") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "-15.3333") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 12 - Number of apolar alpha sphere") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 0  - Pocket Score") != null);
+    try std.testing.expect(std.mem.find(u8, out, "0.3562") != null);
+    try std.testing.expect(std.mem.find(u8, out, "0.0569") != null);
+    try std.testing.expect(std.mem.find(u8, out, "214.9724") != null);
+    try std.testing.expect(std.mem.find(u8, out, "-15.3333") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 12 - Number of apolar alpha sphere") != null);
 
     // use_stp=false → resName "01 " not "STP".
-    try std.testing.expect(std.mem.indexOf(u8, out, "STP") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "01 ") != null);
+    try std.testing.expect(std.mem.find(u8, out, "STP") == null);
+    try std.testing.expect(std.mem.find(u8, out, "01 ") != null);
 
     // Exactly one ATOM line.
     var atom_count: usize = 0;
@@ -307,6 +307,6 @@ test "writeSinglePocketPqr: header block contains descriptor values" {
     }
     try std.testing.expectEqual(@as(usize, 1), atom_count);
 
-    try std.testing.expect(std.mem.indexOf(u8, out, "TER") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "END") != null);
+    try std.testing.expect(std.mem.find(u8, out, "TER") != null);
+    try std.testing.expect(std.mem.find(u8, out, "END") != null);
 }

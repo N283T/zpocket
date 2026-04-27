@@ -13,7 +13,7 @@ const energy = @import("energy.zig");
 ///   - Header with grid positions, origin, delta (spacing), connections
 ///   - Data values (3 per line, %.3f format)
 pub fn writeDx(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     grid: energy.EnergyGrid,
 ) !void {
     const nx = grid.nx;
@@ -87,18 +87,18 @@ test "writeDx: 2x2x2 grid produces valid output" {
     var tmp_dir = std.testing.tmpDir(.{});
     defer tmp_dir.cleanup();
 
-    const file = try tmp_dir.dir.createFile("test.dx", .{});
+    const file = try tmp_dir.dir.createFile(std.testing.io, "test.dx", .{});
     var buf: [4096]u8 = undefined;
-    var fw = file.writer(&buf);
+    var fw = file.writer(std.testing.io, &buf);
     try writeDx(&fw.interface, grid);
     try fw.interface.flush();
-    file.close();
+    file.close(std.testing.io);
 
     // Read back and verify header.
-    const content = try tmp_dir.dir.readFileAlloc(allocator, "test.dx", 65536);
+    const content = try tmp_dir.dir.readFileAlloc(std.testing.io, "test.dx", allocator, .limited(65536));
     defer allocator.free(content);
 
-    try std.testing.expect(std.mem.indexOf(u8, content, "# Data calculated by zpocket") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "counts 2 2 2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "items 8") != null);
+    try std.testing.expect(std.mem.find(u8, content, "# Data calculated by zpocket") != null);
+    try std.testing.expect(std.mem.find(u8, content, "counts 2 2 2") != null);
+    try std.testing.expect(std.mem.find(u8, content, "items 8") != null);
 }

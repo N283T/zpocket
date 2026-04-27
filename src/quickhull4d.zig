@@ -296,7 +296,7 @@ pub fn buildHull(allocator: Allocator, points: []const Vec4) !HullResult {
     }
     for (0..4) |d| interior[d] /= 5.0;
 
-    var facets = ArrayList(Facet){};
+    var facets: ArrayList(Facet) = .empty;
     defer facets.deinit(allocator);
 
     // 5 facets of the 4-simplex (face i = all vertices except simplex[i])
@@ -359,15 +359,15 @@ pub fn buildHull(allocator: Allocator, points: []const Vec4) !HullResult {
     }
 
     // ---- Main Quickhull loop ----
-    var visible_set = ArrayList(u32){};
+    var visible_set = ArrayList(u32).empty;
     defer visible_set.deinit(allocator);
-    var visit_stack = ArrayList(u32){};
+    var visit_stack = ArrayList(u32).empty;
     defer visit_stack.deinit(allocator);
-    var horizon_buf = ArrayList(HorizonRidge){};
+    var horizon_buf = ArrayList(HorizonRidge).empty;
     defer horizon_buf.deinit(allocator);
-    var new_facets_buf = ArrayList(u32){};
+    var new_facets_buf = ArrayList(u32).empty;
     defer new_facets_buf.deinit(allocator);
-    var orphan_pts = ArrayList(u32){};
+    var orphan_pts = ArrayList(u32).empty;
     defer orphan_pts.deinit(allocator);
 
     // Visited flag array for BFS -- hoisted out of the loop to reduce allocation pressure.
@@ -541,7 +541,7 @@ pub fn buildHull(allocator: Allocator, points: []const Vec4) !HullResult {
     }
 
     // ---- Collect non-deleted facets ----
-    var result = ArrayList(Facet){};
+    var result = ArrayList(Facet).empty;
     defer result.deinit(allocator);
 
     for (facets.items) |f| {

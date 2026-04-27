@@ -3,7 +3,7 @@ const std = @import("std");
 /// Write PyMOL visualization script (.pml).
 /// When use_stp=false, residue name "STP" is replaced with "01".
 pub fn writePymol(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pdb_out_name: []const u8,
     use_stp: bool,
 ) !void {
@@ -48,7 +48,7 @@ pub fn writePymol(
 
 /// Write PyMOL launcher shell script.
 pub fn writePymolSh(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pml_name: []const u8,
 ) !void {
     try writer.print(
@@ -61,7 +61,7 @@ pub fn writePymolSh(
 /// Write VMD Tcl visualization script (.tcl).
 /// When use_stp=false, residue name "STP" is replaced with "01".
 pub fn writeVmd(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pdb_out_name: []const u8,
     pqr_name: []const u8,
     use_stp: bool,
@@ -99,7 +99,7 @@ pub fn writeVmd(
 
 /// Write VMD launcher shell script.
 pub fn writeVmdSh(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pdb_out_name: []const u8,
     tcl_name: []const u8,
 ) !void {
@@ -115,60 +115,60 @@ pub fn writeVmdSh(
 // ---------------------------------------------------------------------------
 
 test "writePymol with STP" {
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
     try writePymol(&aw.writer, "tiny_out.pdb", true);
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "load tiny_out.pdb") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "resn STP") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "resn 01") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "sphere_transparency") != null);
+    try std.testing.expect(std.mem.find(u8, out, "load tiny_out.pdb") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resn STP") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resn 01") == null);
+    try std.testing.expect(std.mem.find(u8, out, "sphere_transparency") != null);
 }
 
 test "writePymol without STP" {
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
     try writePymol(&aw.writer, "tiny_out.pdb", false);
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "resn 01") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "resn STP") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "residues 01") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resn 01") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resn STP") == null);
+    try std.testing.expect(std.mem.find(u8, out, "residues 01") != null);
 }
 
 test "writePymolSh" {
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
     try writePymolSh(&aw.writer, "tiny.pml");
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "#!/bin/bash") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "pymol tiny.pml") != null);
+    try std.testing.expect(std.mem.find(u8, out, "#!/bin/bash") != null);
+    try std.testing.expect(std.mem.find(u8, out, "pymol tiny.pml") != null);
 }
 
 test "writeVmd with STP" {
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
     try writeVmd(&aw.writer, "tiny_out.pdb", "tiny_pockets.pqr", true);
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "mol new tiny_out.pdb type pdb") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "mol new tiny_pockets.pqr type pqr") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "resname STP") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "display rendermode GLSL") != null);
+    try std.testing.expect(std.mem.find(u8, out, "mol new tiny_out.pdb type pdb") != null);
+    try std.testing.expect(std.mem.find(u8, out, "mol new tiny_pockets.pqr type pqr") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resname STP") != null);
+    try std.testing.expect(std.mem.find(u8, out, "display rendermode GLSL") != null);
 }
 
 test "writeVmd without STP" {
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
     try writeVmd(&aw.writer, "tiny_out.pdb", "tiny_pockets.pqr", false);
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "resname 01") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "resname STP") == null);
+    try std.testing.expect(std.mem.find(u8, out, "resname 01") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resname STP") == null);
 }
 
 test "writeVmdSh" {
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
     try writeVmdSh(&aw.writer, "tiny_out.pdb", "tiny.tcl");
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "#!/bin/bash") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "vmd tiny_out.pdb -e tiny.tcl") != null);
+    try std.testing.expect(std.mem.find(u8, out, "#!/bin/bash") != null);
+    try std.testing.expect(std.mem.find(u8, out, "vmd tiny_out.pdb -e tiny.tcl") != null);
 }

@@ -55,27 +55,38 @@ pub fn parseU32(s: []const u8, flag: []const u8) u32 {
 
 /// Print an error message to stderr and exit with code 1.
 pub fn fatal(message: []const u8) noreturn {
-    var fmt_buf: [768]u8 = undefined;
-    const text = std.fmt.bufPrint(&fmt_buf, "error: {s}\nRun 'zpocket --help' for usage.\n", .{message}) catch "error\n";
-    var w_buf: [256]u8 = undefined;
-    var w = std.fs.File.Writer.initStreaming(std.fs.File.stderr(), &w_buf);
-    w.interface.writeAll(text) catch {};
-    w.interface.flush() catch {};
+    std.debug.print("error: {s}\nRun 'zpocket --help' for usage.\n", .{message});
     std.process.exit(1);
 }
 
 /// Print a formatted message to stderr. Ignores write errors.
 pub fn stderrPrint(comptime fmt: []const u8, args: anytype) void {
-    var buf: [1024]u8 = undefined;
-    var w = std.fs.File.Writer.initStreaming(std.fs.File.stderr(), &buf);
-    w.interface.print(fmt, args) catch {};
-    w.interface.flush() catch {};
+    std.debug.print(fmt, args);
 }
 
 /// Compare two byte slices for equality.
 pub fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
+
+/// A monotonic-clock timer that captures a timestamp and reports elapsed
+/// nanoseconds. Replaces Zig 0.15's `std.time.Timer` for the 0.16 migration.
+pub const Timer = struct {
+    start: std.Io.Clock.Timestamp,
+
+    pub fn startNow(io: std.Io) Timer {
+        return .{ .start = std.Io.Clock.Timestamp.now(io, .awake) };
+    }
+
+    /// Returns elapsed time in nanoseconds since `startNow`.
+    pub fn read(self: Timer, io: std.Io) u64 {
+        const dur = self.start.untilNow(io);
+        const ns = dur.raw.nanoseconds;
+        if (ns < 0) return 0;
+        if (ns > std.math.maxInt(u64)) return std.math.maxInt(u64);
+        return @intCast(ns);
+    }
+};
 
 // ===== Tests =====
 

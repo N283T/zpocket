@@ -226,7 +226,7 @@ fn bruteForceNeighbors(
     query_idx: u32,
     distance: f64,
 ) ![]u32 {
-    var result = std.ArrayList(u32){};
+    var result = std.ArrayList(u32).empty;
     errdefer result.deinit(allocator);
     const dist_sq = distance * distance;
     const q = points[query_idx];
@@ -251,7 +251,7 @@ fn collectGridNeighbors(
     query_idx: u32,
     distance: f64,
 ) ![]u32 {
-    var result = std.ArrayList(u32){};
+    var result = std.ArrayList(u32).empty;
     errdefer result.deinit(allocator);
     var it = try grid.neighbors(query_idx, distance);
     while (it.next()) |idx| {

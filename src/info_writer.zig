@@ -4,7 +4,7 @@ const types = @import("types.zig");
 /// Write an fpocket-compatible *_info.txt file to `writer`.
 /// Format matches fpocket's `write_out_fpocket_info_file` byte-for-byte.
 pub fn writeInfo(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pockets: []const types.Pocket,
 ) !void {
     if (pockets.len == 0) {
@@ -77,7 +77,7 @@ fn makeDescriptors() types.Descriptors {
 }
 
 test "no pockets writes sentinel line" {
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
     try writeInfo(&aw.writer, &[_]types.Pocket{});
@@ -100,7 +100,7 @@ test "single pocket matches expected format" {
         .descriptors = makeDescriptors(),
     };
 
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
     try writeInfo(&aw.writer, &[_]types.Pocket{pocket});
@@ -146,7 +146,7 @@ test "pocket with null descriptors is skipped" {
         .descriptors = null,
     };
 
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
     try writeInfo(&aw.writer, &[_]types.Pocket{pocket_no_desc});

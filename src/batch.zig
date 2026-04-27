@@ -43,11 +43,11 @@ const batch_usage_text =
 ;
 
 /// Entry point for `zpocket batch ...`. Parses batch-specific args and runs the batch loop.
-pub fn runBatch(allocator: std.mem.Allocator, raw_args: []const []const u8) !void {
+pub fn runBatch(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const u8) !void {
     var params = BatchParams{};
     var list_path: ?[]const u8 = null;
     var dir_path: ?[]const u8 = null;
-    var positional = std.ArrayListUnmanaged([]const u8){};
+    var positional: std.ArrayListUnmanaged([]const u8) = .empty;
     defer positional.deinit(allocator);
 
     // Parse batch-specific arguments (raw_args excludes argv[0] and "batch").
@@ -56,7 +56,7 @@ pub fn runBatch(allocator: std.mem.Allocator, raw_args: []const []const u8) !voi
         const arg = raw_args[i];
 
         if (cli.eql(arg, "-h") or cli.eql(arg, "--help")) {
-            try printBatchUsage();
+            try printBatchUsage(io);
             return;
         } else if (cli.eql(arg, "--list")) {
             i += 1;
@@ -109,11 +109,11 @@ pub fn runBatch(allocator: std.mem.Allocator, raw_args: []const []const u8) !voi
     };
 
     // Build file list from the various input sources.
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
 
     // Track which entries are owned allocations so we can free them.
-    var owned_strings = std.ArrayListUnmanaged([]const u8){};
+    var owned_strings: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned_strings.items) |s| allocator.free(s);
         owned_strings.deinit(allocator);
@@ -126,12 +126,12 @@ pub fn runBatch(allocator: std.mem.Allocator, raw_args: []const []const u8) !voi
 
     // Expand --list file.
     if (list_path) |lp| {
-        try expandFileList(allocator, lp, &file_paths, &owned_strings);
+        try expandFileList(allocator, io, lp, &file_paths, &owned_strings);
     }
 
     // Expand --dir.
     if (dir_path) |dp| {
-        try expandDirectory(allocator, dp, &file_paths, &owned_strings);
+        try expandDirectory(allocator, io, dp, &file_paths, &owned_strings);
     }
 
     if (file_paths.items.len == 0) {
@@ -139,7 +139,7 @@ pub fn runBatch(allocator: std.mem.Allocator, raw_args: []const []const u8) !voi
     }
 
     // Run batch processing.
-    try processBatch(allocator, file_paths.items, params);
+    try processBatch(allocator, io, file_paths.items, params);
 }
 
 // ===== Parallel Processing Types =====
@@ -158,6 +158,7 @@ const BatchContext = struct {
     pipeline_params: types.PipelineParams,
     results: []FileResult,
     result_allocator: std.mem.Allocator,
+    io: std.Io,
 };
 
 /// Process a single file and return serialized JSON bytes.
@@ -166,12 +167,13 @@ const BatchContext = struct {
 /// `result_allocator` owns the returned bytes (must outlive `work_allocator`).
 fn processOneFileToBytes(
     work_allocator: std.mem.Allocator,
+    io: std.Io,
     result_allocator: std.mem.Allocator,
     path: []const u8,
     params: types.PipelineParams,
 ) ![]const u8 {
     // Read the input file.
-    const file_bytes = try std.fs.cwd().readFileAlloc(work_allocator, path, 256 * 1024 * 1024);
+    const file_bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, work_allocator, .limited(256 * 1024 * 1024));
     defer work_allocator.free(file_bytes);
 
     // Parse atom data.
@@ -188,7 +190,7 @@ fn processOneFileToBytes(
     defer result.deinit();
 
     // Serialize to JSON bytes using result_allocator so bytes outlive the arena.
-    var out: std.io.Writer.Allocating = .init(result_allocator);
+    var out: std.Io.Writer.Allocating = .init(result_allocator);
     errdefer out.deinit();
 
     try zpocket.json_writer.writeBatchLine(&out.writer, path, result.pockets, result.spheres);
@@ -202,7 +204,7 @@ fn formatBatchError(
     path: []const u8,
     error_name: []const u8,
 ) []const u8 {
-    var out: std.io.Writer.Allocating = .init(result_allocator);
+    var out: std.Io.Writer.Allocating = .init(result_allocator);
     zpocket.json_writer.writeBatchError(&out.writer, path, error_name) catch {
         out.deinit();
         writeOomWarning();
@@ -215,10 +217,9 @@ fn formatBatchError(
     };
 }
 
-/// Thread-safe OOM warning using direct syscall (no allocation needed).
+/// Thread-safe OOM warning using std.debug.print which writes to stderr without io.
 fn writeOomWarning() void {
-    const msg = "OOM: cannot format error JSON\n";
-    _ = std.posix.write(std.posix.STDERR_FILENO, msg) catch {};
+    std.debug.print("OOM: cannot format error JSON\n", .{});
 }
 
 /// Worker function for parallel batch processing.
@@ -230,12 +231,13 @@ fn batchWorker(ctx: BatchContext, start: usize, end: usize) void {
 
     for (start..end) |idx| {
         defer _ = arena.reset(.retain_capacity);
-        var timer = std.time.Timer.start() catch null;
+        const timer = cli.Timer.startNow(ctx.io);
         const path = ctx.file_paths[idx];
 
         // Process file and capture JSON output as bytes.
         const json_bytes = processOneFileToBytes(
             arena.allocator(),
+            ctx.io,
             ctx.result_allocator,
             path,
             ctx.pipeline_params,
@@ -245,7 +247,7 @@ fn batchWorker(ctx: BatchContext, start: usize, end: usize) void {
             ctx.results[idx] = .{
                 .json_bytes = err_bytes,
                 .is_error = true,
-                .elapsed_ns = if (timer) |*t| t.read() else 0,
+                .elapsed_ns = timer.read(ctx.io),
                 .path = path,
             };
             continue;
@@ -254,7 +256,7 @@ fn batchWorker(ctx: BatchContext, start: usize, end: usize) void {
         ctx.results[idx] = .{
             .json_bytes = json_bytes,
             .is_error = false,
-            .elapsed_ns = if (timer) |*t| t.read() else 0,
+            .elapsed_ns = timer.read(ctx.io),
             .path = path,
         };
     }
@@ -264,6 +266,7 @@ fn batchWorker(ctx: BatchContext, start: usize, end: usize) void {
 /// Uses sequential processing for --threads 1, parallel otherwise.
 fn processBatch(
     allocator: std.mem.Allocator,
+    io: std.Io,
     file_paths: []const []const u8,
     params: BatchParams,
 ) !void {
@@ -275,44 +278,45 @@ fn processBatch(
 
     // Use sequential path for single thread or single file.
     if (actual_threads == 1 or file_paths.len <= 1) {
-        return processBatchSequential(allocator, file_paths, params);
+        return processBatchSequential(allocator, io, file_paths, params);
     }
 
-    return processBatchParallel(allocator, file_paths, params, actual_threads);
+    return processBatchParallel(allocator, io, file_paths, params, actual_threads);
 }
 
 /// Sequential batch processing (original behavior).
 fn processBatchSequential(
     allocator: std.mem.Allocator,
+    io: std.Io,
     file_paths: []const []const u8,
     params: BatchParams,
 ) !void {
     // Open output writer.
-    const out_file: ?std.fs.File = if (params.output_path) |path|
-        std.fs.cwd().createFile(path, .{}) catch |err| {
+    const out_file: ?std.Io.File = if (params.output_path) |path|
+        std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             cli.stderrPrint("error: cannot create output '{s}': {s}\n", .{ path, @errorName(err) });
             return err;
         }
     else
         null;
-    defer if (out_file) |f| f.close();
+    defer if (out_file) |f| f.close(io);
 
-    const raw_file = out_file orelse std.fs.File.stdout();
+    const raw_file = out_file orelse std.Io.File.stdout();
     var out_buf: [65536]u8 = undefined;
-    var writer = raw_file.writer(&out_buf);
+    var writer = raw_file.writer(io, &out_buf);
     const w = &writer.interface;
 
     var success_count: usize = 0;
-    const timer = std.time.Timer.start() catch null;
+    const timer = cli.Timer.startNow(io);
 
     for (file_paths, 0..) |path, idx| {
         // Per-file timer.
-        var file_timer = std.time.Timer.start() catch null;
+        const file_timer = cli.Timer.startNow(io);
 
         cli.stderrPrint("[{d}/{d}] processing {s}...", .{ idx + 1, file_paths.len, path });
 
         // Process single file with error recovery.
-        processOneFile(allocator, path, params.pipeline_params, w) catch |err| {
+        processOneFile(allocator, io, path, params.pipeline_params, w) catch |err| {
             // Write error JSON line and continue.
             zpocket.json_writer.writeBatchError(w, path, @errorName(err)) catch |write_err| {
                 cli.stderrPrint(" write error: {s}\n", .{@errorName(write_err)});
@@ -323,20 +327,16 @@ fn processBatchSequential(
         };
 
         success_count += 1;
-        if (file_timer) |*ft| {
-            const elapsed_ns = ft.read();
-            const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000_000.0;
-            cli.stderrPrint(" done ({d:.1}s)\n", .{elapsed_s});
-        } else {
-            cli.stderrPrint(" done\n", .{});
-        }
+        const elapsed_ns = file_timer.read(io);
+        const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000_000.0;
+        cli.stderrPrint(" done ({d:.1}s)\n", .{elapsed_s});
     }
 
     // Flush output.
     try w.flush();
 
     // Print summary.
-    printSummary(success_count, file_paths.len, timer);
+    printSummary(success_count, file_paths.len, io, timer);
 
     // Exit code: 1 if all files failed, 0 otherwise.
     if (success_count == 0) {
@@ -347,6 +347,7 @@ fn processBatchSequential(
 /// Parallel batch processing using thread pool.
 fn processBatchParallel(
     allocator: std.mem.Allocator,
+    io: std.Io,
     file_paths: []const []const u8,
     params: BatchParams,
     actual_threads: u32,
@@ -375,9 +376,10 @@ fn processBatchParallel(
         .pipeline_params = params.pipeline_params,
         .results = results,
         .result_allocator = allocator,
+        .io = io,
     };
 
-    const timer = std.time.Timer.start() catch null;
+    const timer = cli.Timer.startNow(io);
 
     cli.stderrPrint("Processing {d} files with {d} threads...\n", .{ file_paths.len, actual_threads });
 
@@ -395,18 +397,18 @@ fn processBatchParallel(
     try pool.run();
 
     // Open output writer and write results in input order.
-    const out_file: ?std.fs.File = if (params.output_path) |path|
-        std.fs.cwd().createFile(path, .{}) catch |err| {
+    const out_file: ?std.Io.File = if (params.output_path) |path|
+        std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
             cli.stderrPrint("error: cannot create output '{s}': {s}\n", .{ path, @errorName(err) });
             return err;
         }
     else
         null;
-    defer if (out_file) |f| f.close();
+    defer if (out_file) |f| f.close(io);
 
-    const raw_file = out_file orelse std.fs.File.stdout();
+    const raw_file = out_file orelse std.Io.File.stdout();
     var out_buf: [65536]u8 = undefined;
-    var writer = raw_file.writer(&out_buf);
+    var writer = raw_file.writer(io, &out_buf);
     const w = &writer.interface;
 
     var success_count: usize = 0;
@@ -428,7 +430,7 @@ fn processBatchParallel(
     try w.flush();
 
     // Print summary.
-    printSummary(success_count, file_paths.len, timer);
+    printSummary(success_count, file_paths.len, io, timer);
 
     // Exit code: 1 if all files failed, 0 otherwise.
     if (success_count == 0) {
@@ -437,33 +439,26 @@ fn processBatchParallel(
 }
 
 /// Print batch processing summary to stderr.
-fn printSummary(success_count: usize, total: usize, timer: ?std.time.Timer) void {
-    if (timer) |t| {
-        var t_mut = t;
-        const total_ns = t_mut.read();
-        const total_s = @as(f64, @floatFromInt(total_ns)) / 1_000_000_000.0;
-        cli.stderrPrint("Processed {d}/{d} files successfully ({d:.1}s)\n", .{
-            success_count,
-            total,
-            total_s,
-        });
-    } else {
-        cli.stderrPrint("Processed {d}/{d} files successfully\n", .{
-            success_count,
-            total,
-        });
-    }
+fn printSummary(success_count: usize, total: usize, io: std.Io, timer: cli.Timer) void {
+    const total_ns = timer.read(io);
+    const total_s = @as(f64, @floatFromInt(total_ns)) / 1_000_000_000.0;
+    cli.stderrPrint("Processed {d}/{d} files successfully ({d:.1}s)\n", .{
+        success_count,
+        total,
+        total_s,
+    });
 }
 
 /// Process a single file: read, parse, detect pockets, write JSON line.
 fn processOneFile(
     allocator: std.mem.Allocator,
+    io: std.Io,
     path: []const u8,
     params: types.PipelineParams,
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
 ) !void {
     // Read the input file.
-    const file_bytes = try std.fs.cwd().readFileAlloc(allocator, path, 256 * 1024 * 1024);
+    const file_bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(256 * 1024 * 1024));
     defer allocator.free(file_bytes);
 
     // Parse atom data.
@@ -486,11 +481,12 @@ fn processOneFile(
 /// Read file paths from a text file. Skips empty lines and # comments.
 fn expandFileList(
     allocator: std.mem.Allocator,
+    io: std.Io,
     list_path: []const u8,
     file_paths: *std.ArrayListUnmanaged([]const u8),
     owned_strings: *std.ArrayListUnmanaged([]const u8),
 ) !void {
-    const content = std.fs.cwd().readFileAlloc(allocator, list_path, 16 * 1024 * 1024) catch |err| {
+    const content = std.Io.Dir.cwd().readFileAlloc(io, list_path, allocator, .limited(16 * 1024 * 1024)) catch |err| {
         cli.stderrPrint("error: cannot read list file '{s}': {s}\n", .{ list_path, @errorName(err) });
         return err;
     };
@@ -512,24 +508,25 @@ fn expandFileList(
 /// Expand a directory to all files with known structural biology extensions.
 fn expandDirectory(
     allocator: std.mem.Allocator,
+    io: std.Io,
     dir_path: []const u8,
     file_paths: *std.ArrayListUnmanaged([]const u8),
     owned_strings: *std.ArrayListUnmanaged([]const u8),
 ) !void {
-    var dir = std.fs.cwd().openDir(dir_path, .{ .iterate = true }) catch |err| {
+    var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| {
         cli.stderrPrint("error: cannot open directory '{s}': {s}\n", .{ dir_path, @errorName(err) });
         return err;
     };
-    defer dir.close();
+    defer dir.close(io);
 
     // Strip trailing slashes for clean path construction.
-    const clean_dir = std.mem.trimRight(u8, dir_path, "/");
+    const clean_dir = std.mem.trimEnd(u8, dir_path, "/");
 
     // Track how many entries we add so we can sort just those.
     const start_len = file_paths.items.len;
 
     var iter = dir.iterate();
-    while (try iter.next()) |entry| {
+    while (try iter.next(io)) |entry| {
         // Only regular files; symlinks and subdirectories are skipped.
         if (entry.kind != .file) continue;
         if (!hasKnownExtension(entry.name)) continue;
@@ -557,9 +554,9 @@ fn hasKnownExtension(name: []const u8) bool {
     return cli.detectFormat(name) != .json;
 }
 
-fn printBatchUsage() !void {
+fn printBatchUsage(io: std.Io) !void {
     var buf: [2048]u8 = undefined;
-    var w = std.fs.File.Writer.initStreaming(std.fs.File.stdout(), &buf);
+    var w = std.Io.File.stdout().writerStreaming(io, &buf);
     try w.interface.writeAll(batch_usage_text);
     try w.interface.flush();
 }
@@ -574,21 +571,21 @@ test "expandFileList: parses lines, skips comments and blanks" {
     defer tmp_dir.cleanup();
 
     const content = "# comment\nfile1.pdb\n  file2.cif  \n\n# another comment\nfile3.ent\n";
-    try tmp_dir.dir.writeFile(.{ .sub_path = "list.txt", .data = content });
+    try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = "list.txt", .data = content });
 
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
-    var owned = std.ArrayListUnmanaged([]const u8){};
+    var owned: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned.items) |s| allocator.free(s);
         owned.deinit(allocator);
     }
 
     // Get the tmp dir path for expandFileList.
-    const list_path = try tmp_dir.dir.realpathAlloc(allocator, "list.txt");
+    const list_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, "list.txt", allocator);
     defer allocator.free(list_path);
 
-    try expandFileList(allocator, list_path, &file_paths, &owned);
+    try expandFileList(allocator, std.testing.io, list_path, &file_paths, &owned);
 
     try std.testing.expectEqual(@as(usize, 3), file_paths.items.len);
     try std.testing.expectEqualStrings("file1.pdb", file_paths.items[0]);
@@ -603,20 +600,20 @@ test "expandFileList: all-comments file produces zero entries" {
     defer tmp_dir.cleanup();
 
     const content = "# only comments\n# nothing here\n\n   \n";
-    try tmp_dir.dir.writeFile(.{ .sub_path = "empty.txt", .data = content });
+    try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = "empty.txt", .data = content });
 
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
-    var owned = std.ArrayListUnmanaged([]const u8){};
+    var owned: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned.items) |s| allocator.free(s);
         owned.deinit(allocator);
     }
 
-    const list_path = try tmp_dir.dir.realpathAlloc(allocator, "empty.txt");
+    const list_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, "empty.txt", allocator);
     defer allocator.free(list_path);
 
-    try expandFileList(allocator, list_path, &file_paths, &owned);
+    try expandFileList(allocator, std.testing.io, list_path, &file_paths, &owned);
 
     try std.testing.expectEqual(@as(usize, 0), file_paths.items.len);
 }
@@ -628,20 +625,20 @@ test "expandFileList: handles CRLF line endings" {
     defer tmp_dir.cleanup();
 
     const content = "file1.pdb\r\nfile2.cif\r\n";
-    try tmp_dir.dir.writeFile(.{ .sub_path = "crlf.txt", .data = content });
+    try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = "crlf.txt", .data = content });
 
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
-    var owned = std.ArrayListUnmanaged([]const u8){};
+    var owned: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned.items) |s| allocator.free(s);
         owned.deinit(allocator);
     }
 
-    const list_path = try tmp_dir.dir.realpathAlloc(allocator, "crlf.txt");
+    const list_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, "crlf.txt", allocator);
     defer allocator.free(list_path);
 
-    try expandFileList(allocator, list_path, &file_paths, &owned);
+    try expandFileList(allocator, std.testing.io, list_path, &file_paths, &owned);
 
     try std.testing.expectEqual(@as(usize, 2), file_paths.items.len);
     // Verify no trailing \r.
@@ -669,23 +666,23 @@ test "expandDirectory: finds files with known extensions" {
     defer tmp_dir.cleanup();
 
     // Create test files.
-    try tmp_dir.dir.writeFile(.{ .sub_path = "a.pdb", .data = "" });
-    try tmp_dir.dir.writeFile(.{ .sub_path = "b.cif", .data = "" });
-    try tmp_dir.dir.writeFile(.{ .sub_path = "c.txt", .data = "" });
-    try tmp_dir.dir.writeFile(.{ .sub_path = "d.ent", .data = "" });
+    try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = "a.pdb", .data = "" });
+    try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = "b.cif", .data = "" });
+    try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = "c.txt", .data = "" });
+    try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = "d.ent", .data = "" });
 
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
-    var owned = std.ArrayListUnmanaged([]const u8){};
+    var owned: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned.items) |s| allocator.free(s);
         owned.deinit(allocator);
     }
 
-    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(dir_path);
 
-    try expandDirectory(allocator, dir_path, &file_paths, &owned);
+    try expandDirectory(allocator, std.testing.io, dir_path, &file_paths, &owned);
 
     // Should find a.pdb, b.cif, d.ent but not c.txt — in sorted order.
     try std.testing.expectEqual(@as(usize, 3), file_paths.items.len);
@@ -706,18 +703,18 @@ test "expandDirectory: empty directory produces zero entries" {
     var tmp_dir = std.testing.tmpDir(.{});
     defer tmp_dir.cleanup();
 
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
-    var owned = std.ArrayListUnmanaged([]const u8){};
+    var owned: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned.items) |s| allocator.free(s);
         owned.deinit(allocator);
     }
 
-    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(dir_path);
 
-    try expandDirectory(allocator, dir_path, &file_paths, &owned);
+    try expandDirectory(allocator, std.testing.io, dir_path, &file_paths, &owned);
 
     try std.testing.expectEqual(@as(usize, 0), file_paths.items.len);
 }

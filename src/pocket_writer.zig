@@ -33,7 +33,7 @@ fn fmtAtomName(buf: *[4]u8, name: []const u8) void {
 
 /// Write a single ATOM record to `w`.
 fn writeAtomRecord(
-    w: *std.io.Writer,
+    w: *std.Io.Writer,
     serial: u32,
     atom_name: []const u8,
     res_name: []const u8,
@@ -98,7 +98,7 @@ fn fmtInt5(buf: *[6]u8, value: i32) []const u8 {
 /// Write the HEADER block that describes a pocket, matching fpocket's
 /// `write_pocket_pdb` format (including intentional "writen"/"programm" typos).
 fn writeHeader(
-    w: *std.io.Writer,
+    w: *std.Io.Writer,
     pocket_rank: u32,
     pocket: types.Pocket,
 ) !void {
@@ -164,7 +164,7 @@ fn writeHeader(
 ///
 /// `allocator` is used only for temporary deduplication storage.
 pub fn writePocketAtoms(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     allocator: std.mem.Allocator,
     pocket_rank: u32,
     pocket_data: types.Pocket,
@@ -252,7 +252,7 @@ fn makeAtoms(allocator: std.mem.Allocator) !types.AtomData {
 
 test "header-only pocket: no spheres produces HEADER + TER + END" {
     const allocator = std.testing.allocator;
-    var aw = std.io.Writer.Allocating.init(allocator);
+    var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
     const atoms = try makeAtoms(allocator);
@@ -273,21 +273,21 @@ test "header-only pocket: no spheres produces HEADER + TER + END" {
     // HEADER block present
     try std.testing.expect(std.mem.startsWith(u8, out, "HEADER\n"));
     // Pocket rank in header
-    try std.testing.expect(std.mem.indexOf(u8, out, "Information about the pocket     1:") != null);
+    try std.testing.expect(std.mem.find(u8, out, "Information about the pocket     1:") != null);
     // Score appears
-    try std.testing.expect(std.mem.indexOf(u8, out, "0.3562") != null);
+    try std.testing.expect(std.mem.find(u8, out, "0.3562") != null);
     // Drug score appears
-    try std.testing.expect(std.mem.indexOf(u8, out, "0.0569") != null);
+    try std.testing.expect(std.mem.find(u8, out, "0.0569") != null);
     // No ATOM lines
-    try std.testing.expect(std.mem.indexOf(u8, out, "ATOM  ") == null);
+    try std.testing.expect(std.mem.find(u8, out, "ATOM  ") == null);
     // TER and END present
-    try std.testing.expect(std.mem.indexOf(u8, out, "TER\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "END\n") != null);
+    try std.testing.expect(std.mem.find(u8, out, "TER\n") != null);
+    try std.testing.expect(std.mem.find(u8, out, "END\n") != null);
 }
 
 test "contacted atoms are deduplicated and sorted" {
     const allocator = std.testing.allocator;
-    var aw = std.io.Writer.Allocating.init(allocator);
+    var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
     // Build 4-atom AtomData
@@ -372,14 +372,14 @@ test "contacted atoms are deduplicated and sorted" {
     try std.testing.expectEqual(@as(usize, 4), count);
 
     // Atoms appear in sorted order: serial 1 (N) before serial 4 (O)
-    const pos_n = std.mem.indexOf(u8, out, "    1") orelse unreachable;
-    const pos_o = std.mem.indexOf(u8, out, "    4") orelse unreachable;
+    const pos_n = std.mem.find(u8, out, "    1") orelse unreachable;
+    const pos_o = std.mem.find(u8, out, "    4") orelse unreachable;
     try std.testing.expect(pos_n < pos_o);
 }
 
 test "header with descriptors formats all 15 lines correctly" {
     const allocator = std.testing.allocator;
-    var aw = std.io.Writer.Allocating.init(allocator);
+    var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
     const atoms = try makeAtoms(allocator);
@@ -423,26 +423,26 @@ test "header with descriptors formats all 15 lines correctly" {
     const out = aw.written();
 
     // Verify specific HEADER lines
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 0  - Pocket Score                      : 0.3562") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 1  - Drug Score                        : 0.0569") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 2  - Number of alpha spheres           :     0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 3  - Mean alpha-sphere radius          : 4.0123") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 4  - Mean alpha-sphere Solvent Acc.    : 0.7310") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 5  - Mean B-factor of pocket residues  : 0.6518") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 6  - Hydrophobicity Score              : -15.3333") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 7  - Polarity Score                    :     3") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 8  - Amino Acid based volume Score     : 3.3333") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 9  - Pocket volume (Monte Carlo)       : 214.9724") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 10 - Pocket volume (convex hull)       : 2.2923") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 11 - Charge Score                      :    -1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 12 - Local hydrophobic density Score   : 9.0000") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 13 - Number of apolar alpha sphere     :    10") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HEADER 14 - Proportion of apolar alpha sphere : 0.4762") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 0  - Pocket Score                      : 0.3562") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 1  - Drug Score                        : 0.0569") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 2  - Number of alpha spheres           :     0") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 3  - Mean alpha-sphere radius          : 4.0123") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 4  - Mean alpha-sphere Solvent Acc.    : 0.7310") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 5  - Mean B-factor of pocket residues  : 0.6518") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 6  - Hydrophobicity Score              : -15.3333") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 7  - Polarity Score                    :     3") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 8  - Amino Acid based volume Score     : 3.3333") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 9  - Pocket volume (Monte Carlo)       : 214.9724") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 10 - Pocket volume (convex hull)       : 2.2923") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 11 - Charge Score                      :    -1") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 12 - Local hydrophobic density Score   : 9.0000") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 13 - Number of apolar alpha sphere     :    10") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 14 - Proportion of apolar alpha sphere : 0.4762") != null);
 }
 
 test "ABPA atom fields are written for contacted atoms" {
     const allocator = std.testing.allocator;
-    var aw = std.io.Writer.Allocating.init(allocator);
+    var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
     var xs = [_]f64{1.0};
@@ -492,5 +492,5 @@ test "ABPA atom fields are written for contacted atoms" {
     try writePocketAtoms(&aw.writer, allocator, 1, pocket, &spheres, atoms, &atom_sasa);
     const out = aw.written();
 
-    try std.testing.expect(std.mem.indexOf(u8, out, "  0.52  4.29") != null);
+    try std.testing.expect(std.mem.find(u8, out, "  0.52  4.29") != null);
 }

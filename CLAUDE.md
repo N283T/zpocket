@@ -33,7 +33,7 @@ zig build run -- md --threads 4 --list frames.txt           # parallel with 4 th
 
 ## Zig Version
 
-0.15.2
+0.16.0
 
 ## Reference Projects
 

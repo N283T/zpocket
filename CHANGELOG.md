@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- **Migrated to Zig 0.16.0** (#41). Bumps `minimum_zig_version` from 0.15.2 to 0.16.0. Threads `std.Io` through the entire call graph via `std.process.Init`-style `main` entry. All `std.fs.*` operations migrated to `std.Io.{Dir,File}`; all `std.io.{Reader,Writer}` migrated to `std.Io.{Reader,Writer}` (Writergate). `std.mem.indexOf*` renamed to `std.mem.find*` (124 sites). `std.AutoHashMap` and `ArrayListUnmanaged` migrated to `.empty` init pattern. Upgraded `zxdrfile` dependency from v0.1.1 to v0.4.0 for Zig 0.16 compatibility. Pocket counts and descriptors verified identical on all 15 test structures.
+
 ### Added
 - Electrostatic energy grid calculation (`energy.zig`) — LJ 12-6 VdW + sigmoidal dielectric electrostatics at 0.3 Å resolution with ACC/DON/neutral alpha sphere classification
 - Built-in AMBER ff14SB partial charges (`residue_charges.zig`) — 1282 charge entries from amino12.lib (28 residues + N/C-terminal variants), enabling energy grids without external tools

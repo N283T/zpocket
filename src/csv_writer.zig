@@ -18,7 +18,7 @@ pub const csv_header = "frame,pocket_rank,score,drug_score,volume,n_alpha_sphere
     "polarity_score,surf_apol_vdw14,surf_pol_vdw14";
 
 /// Write the CSV header row to the given writer.
-pub fn writeHeader(writer: *std.io.Writer) !void {
+pub fn writeHeader(writer: *std.Io.Writer) !void {
     try writer.writeAll(csv_header);
     try writer.writeByte('\n');
 }
@@ -31,7 +31,7 @@ pub fn writeHeader(writer: *std.io.Writer) !void {
 /// Pockets without descriptors (`.descriptors = null`) get zeros
 /// for all descriptor columns.
 pub fn writeFrameRows(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     frame_idx: u32,
     pockets: []const types.Pocket,
 ) !void {
@@ -71,7 +71,7 @@ pub fn writeFrameRows(
 // ===== Tests =====
 
 test "writeHeader: produces correct header line" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     try writeHeader(&out.writer);
@@ -83,16 +83,16 @@ test "writeHeader: produces correct header line" {
     try std.testing.expect(result.len > 0);
     try std.testing.expect(result[result.len - 1] == '\n');
     // Must contain all column names
-    try std.testing.expect(std.mem.indexOf(u8, result, "score") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "drug_score") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "volume") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "n_alpha_spheres") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "surf_apol_vdw14") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "surf_pol_vdw14") != null);
+    try std.testing.expect(std.mem.find(u8, result, "score") != null);
+    try std.testing.expect(std.mem.find(u8, result, "drug_score") != null);
+    try std.testing.expect(std.mem.find(u8, result, "volume") != null);
+    try std.testing.expect(std.mem.find(u8, result, "n_alpha_spheres") != null);
+    try std.testing.expect(std.mem.find(u8, result, "surf_apol_vdw14") != null);
+    try std.testing.expect(std.mem.find(u8, result, "surf_pol_vdw14") != null);
 }
 
 test "writeFrameRows: empty pockets produces no rows" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     try writeFrameRows(&out.writer, 0, &.{});
@@ -102,7 +102,7 @@ test "writeFrameRows: empty pockets produces no rows" {
 }
 
 test "writeFrameRows: single pocket with descriptors" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     const desc = types.Descriptors{
@@ -143,17 +143,17 @@ test "writeFrameRows: single pocket with descriptors" {
     // Must start with "5,1," (frame=5, rank=1)
     try std.testing.expect(std.mem.startsWith(u8, result, "5,1,"));
     // Must contain the volume value
-    try std.testing.expect(std.mem.indexOf(u8, result, "456.78") != null);
+    try std.testing.expect(std.mem.find(u8, result, "456.78") != null);
     // Must end with newline
     try std.testing.expect(result.len > 0);
     try std.testing.expect(result[result.len - 1] == '\n');
     // Must contain only one line (one pocket)
-    const trimmed = std.mem.trimRight(u8, result, "\n");
-    try std.testing.expect(std.mem.indexOf(u8, trimmed, "\n") == null);
+    const trimmed = std.mem.trimEnd(u8, result, "\n");
+    try std.testing.expect(std.mem.find(u8, trimmed, "\n") == null);
 }
 
 test "writeFrameRows: pocket without descriptors uses zeros" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     var indices = [_]u32{0};
@@ -177,7 +177,7 @@ test "writeFrameRows: pocket without descriptors uses zeros" {
     // polarity_score=0, surf_apol_vdw14=0, surf_pol_vdw14=0
     // Check that the row contains the expected zero pattern for volume
     // (the 5th field after frame,rank,score,drug_score).
-    const trimmed = std.mem.trimRight(u8, result, "\n");
+    const trimmed = std.mem.trimEnd(u8, result, "\n");
     // Split and verify descriptor fields are zero-ish.
     var col_iter = std.mem.splitScalar(u8, trimmed, ',');
     // Skip frame, rank, score, drug_score

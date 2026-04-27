@@ -115,7 +115,7 @@ fn extractLowerEnvelope(
     infinity_idx: u32,
     n_real_points: u32,
 ) ![]Tetrahedron {
-    var tets = std.ArrayListUnmanaged(Tetrahedron){};
+    var tets: std.ArrayListUnmanaged(Tetrahedron) = .empty;
     defer tets.deinit(allocator);
 
     for (hull_facets) |f| {
@@ -196,7 +196,7 @@ pub fn triangulate(
     scaleLast(lifted_slice, newmax);
 
     // Step 3: Add point at infinity (Qz)
-    var lifted = std.ArrayListUnmanaged(Vec4){};
+    var lifted: std.ArrayListUnmanaged(Vec4) = .empty;
     defer lifted.deinit(allocator);
     try lifted.appendSlice(allocator, lifted_slice);
     const inf_idx = try appendInfinityPoint(allocator, &lifted, newmax);

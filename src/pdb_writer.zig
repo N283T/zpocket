@@ -31,7 +31,7 @@ fn fmtAtomName(buf: *[4]u8, name: []const u8) void {
 
 /// Write a single ATOM record (protein atom) to `w`.
 fn writeAtomRecord(
-    w: *std.io.Writer,
+    w: *std.Io.Writer,
     serial: u32,
     atom_name: []const u8,
     res_name: []const u8,
@@ -125,7 +125,7 @@ fn writeAtomRecord(
 /// When `has_energy` is true, the residue name and atom name are determined
 /// by the ACC/DON classification of the alpha sphere's electrostatic energy.
 fn writeHetatmRecord(
-    w: *std.io.Writer,
+    w: *std.Io.Writer,
     serial: u32,
     sphere: types.AlphaSphere,
     default_res_name: *const [3]u8,
@@ -193,7 +193,7 @@ fn writeHetatmRecord(
 /// `use_stp`: when true, uses "STP" as the residue name for alpha spheres
 /// (fpocket compatibility mode). When false, uses "01 " (wwPDB reserved).
 pub fn writePdb(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     atoms: types.AtomData,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
@@ -260,7 +260,7 @@ pub fn writePdb(
 
 test "empty atoms and pockets produces no output" {
     const allocator = std.testing.allocator;
-    var aw = std.io.Writer.Allocating.init(allocator);
+    var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
     // Build a zero-atom AtomData using empty non-owning slices.
@@ -294,7 +294,7 @@ test "empty atoms and pockets produces no output" {
 
 test "protein atoms only — ATOM records written, no HETATM" {
     const allocator = std.testing.allocator;
-    var aw = std.io.Writer.Allocating.init(allocator);
+    var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
     // Single atom: CA of MET A 1
@@ -329,11 +329,11 @@ test "protein atoms only — ATOM records written, no HETATM" {
     const out = aw.written();
 
     try std.testing.expect(std.mem.startsWith(u8, out, "ATOM  "));
-    try std.testing.expect(std.mem.indexOf(u8, out, "HETATM") == null);
+    try std.testing.expect(std.mem.find(u8, out, "HETATM") == null);
     // Check serial "    1" appears
-    try std.testing.expect(std.mem.indexOf(u8, out, "    1") != null);
+    try std.testing.expect(std.mem.find(u8, out, "    1") != null);
     // Check coordinates
-    try std.testing.expect(std.mem.indexOf(u8, out, "11.321") != null);
+    try std.testing.expect(std.mem.find(u8, out, "11.321") != null);
 }
 
 test "protein atoms + alpha spheres — HETATM records with STP and 01 res names" {
@@ -394,27 +394,27 @@ test "protein atoms + alpha spheres — HETATM records with STP and 01 res names
 
     // Test STP mode
     {
-        var aw = std.io.Writer.Allocating.init(allocator);
+        var aw = std.Io.Writer.Allocating.init(allocator);
         defer aw.deinit();
         try writePdb(&aw.writer, atoms, &pockets, &spheres, &.{}, true, false);
         const out = aw.written();
-        try std.testing.expect(std.mem.indexOf(u8, out, "HETATM") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, "STP") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, "APOL") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, " POL") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, "-9.040") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, "Ve") != null);
+        try std.testing.expect(std.mem.find(u8, out, "HETATM") != null);
+        try std.testing.expect(std.mem.find(u8, out, "STP") != null);
+        try std.testing.expect(std.mem.find(u8, out, "APOL") != null);
+        try std.testing.expect(std.mem.find(u8, out, " POL") != null);
+        try std.testing.expect(std.mem.find(u8, out, "-9.040") != null);
+        try std.testing.expect(std.mem.find(u8, out, "Ve") != null);
         // Pocket rank 1 appears in resSeq column
-        try std.testing.expect(std.mem.indexOf(u8, out, "   1") != null);
+        try std.testing.expect(std.mem.find(u8, out, "   1") != null);
     }
 
     // Test default (01 ) mode
     {
-        var aw = std.io.Writer.Allocating.init(allocator);
+        var aw = std.Io.Writer.Allocating.init(allocator);
         defer aw.deinit();
         try writePdb(&aw.writer, atoms, &pockets, &spheres, &.{}, false, false);
         const out = aw.written();
-        try std.testing.expect(std.mem.indexOf(u8, out, "01 ") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, "STP") == null);
+        try std.testing.expect(std.mem.find(u8, out, "01 ") != null);
+        try std.testing.expect(std.mem.find(u8, out, "STP") == null);
     }
 }

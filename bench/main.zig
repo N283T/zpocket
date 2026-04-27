@@ -9,25 +9,22 @@ const zpocket = @import("zpocket");
 
 const default_iterations: u32 = 3;
 
-fn print(comptime fmt: []const u8, args: anytype) !void {
+fn print(io: std.Io, comptime fmt: []const u8, args: anytype) !void {
     var buf: [4096]u8 = undefined;
-    var w = std.fs.File.Writer.initStreaming(std.fs.File.stdout(), &buf);
+    var w = std.Io.File.stdout().writerStreaming(io, &buf);
     try w.interface.print(fmt, args);
     try w.interface.flush();
 }
 
 /// Print a formatted message to stderr. Ignores write errors.
-/// The `catch {}` on write/flush is intentional: if stderr itself is broken,
-/// there is nothing useful to do — the caller will still exit non-zero.
+/// Uses `std.debug.print` which writes directly to stderr without needing io.
 fn eprint(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    var w = std.fs.File.Writer.initStreaming(std.fs.File.stderr(), &buf);
-    w.interface.print(fmt, args) catch {};
-    w.interface.flush() catch {};
+    std.debug.print(fmt, args);
 }
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
+    const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     if (args.len < 2) {
@@ -44,7 +41,7 @@ pub fn main(init: std.process.Init) !void {
     } else default_iterations;
 
     // Read input JSON.
-    const json_bytes = try std.fs.cwd().readFileAlloc(gpa, input_path, 100 * 1024 * 1024);
+    const json_bytes = try std.Io.Dir.cwd().readFileAlloc(io, input_path, gpa, .limited(100 * 1024 * 1024));
     defer gpa.free(json_bytes);
 
     var atoms = try zpocket.json_reader.parseAtomData(gpa, json_bytes);
@@ -52,11 +49,11 @@ pub fn main(init: std.process.Init) !void {
 
     const params = zpocket.types.PipelineParams{};
 
-    try print("zpocket benchmark\n", .{});
-    try print("  Input: {s}\n", .{input_path});
-    try print("  Atoms: {d}\n", .{atoms.atomCount()});
-    try print("  Iterations: {d}\n", .{iterations});
-    try print("---\n", .{});
+    try print(io, "zpocket benchmark\n", .{});
+    try print(io, "  Input: {s}\n", .{input_path});
+    try print(io, "  Atoms: {d}\n", .{atoms.atomCount()});
+    try print(io, "  Iterations: {d}\n", .{iterations});
+    try print(io, "---\n", .{});
 
     // Warm-up run (not timed).
     {
@@ -72,15 +69,16 @@ pub fn main(init: std.process.Init) !void {
     var sphere_count: usize = 0;
 
     for (0..iterations) |_| {
-        const start = std.time.nanoTimestamp();
+        const start = std.Io.Clock.Timestamp.now(io, .awake);
         var result = try zpocket.pipeline.detectPockets(gpa, atoms, atoms, params);
-        const end = std.time.nanoTimestamp();
+        const end = std.Io.Clock.Timestamp.now(io, .awake);
 
         pocket_count = result.pockets.len;
         sphere_count = result.spheres.len;
         result.deinit();
 
-        const raw_elapsed = end - start;
+        const dur = start.durationTo(end);
+        const raw_elapsed = dur.raw.nanoseconds;
         if (raw_elapsed < 0) {
             eprint("warning: clock went backwards, skipping iteration\n", .{});
             continue;
@@ -94,11 +92,11 @@ pub fn main(init: std.process.Init) !void {
 
     const avg_ns = total_ns / iterations;
 
-    try print("Results:\n", .{});
-    try print("  Pockets found: {d}\n", .{pocket_count});
-    try print("  Alpha spheres: {d}\n", .{sphere_count});
-    try print("Timing (full pipeline):\n", .{});
-    try print("  Min:  {d:.1} ms\n", .{@as(f64, @floatFromInt(min_ns)) / 1e6});
-    try print("  Max:  {d:.1} ms\n", .{@as(f64, @floatFromInt(max_ns)) / 1e6});
-    try print("  Avg:  {d:.1} ms\n", .{@as(f64, @floatFromInt(avg_ns)) / 1e6});
+    try print(io, "Results:\n", .{});
+    try print(io, "  Pockets found: {d}\n", .{pocket_count});
+    try print(io, "  Alpha spheres: {d}\n", .{sphere_count});
+    try print(io, "Timing (full pipeline):\n", .{});
+    try print(io, "  Min:  {d:.1} ms\n", .{@as(f64, @floatFromInt(min_ns)) / 1e6});
+    try print(io, "  Max:  {d:.1} ms\n", .{@as(f64, @floatFromInt(max_ns)) / 1e6});
+    try print(io, "  Avg:  {d:.1} ms\n", .{@as(f64, @floatFromInt(avg_ns)) / 1e6});
 }

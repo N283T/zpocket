@@ -77,10 +77,10 @@ pub fn main(init: std.process.Init) !void {
         const arg = args[i];
 
         if (cli.eql(arg, "-h") or cli.eql(arg, "--help")) {
-            try printUsage();
+            try printUsage(io);
             return;
         } else if (cli.eql(arg, "-v") or cli.eql(arg, "--version")) {
-            try printVersion();
+            try printVersion(io);
             return;
         } else if (cli.eql(arg, "--json")) {
             json_only = true;
@@ -141,7 +141,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     // Read the input file.
-    const file_bytes = std.fs.cwd().readFileAlloc(gpa, in_path, 256 * 1024 * 1024) catch |err| {
+    const file_bytes = std.Io.Dir.cwd().readFileAlloc(io, in_path, gpa, .limited(256 * 1024 * 1024)) catch |err| {
         cli.stderrPrint("error: cannot read '{s}': {s}\n", .{ in_path, @errorName(err) });
         std.process.exit(1);
     };
@@ -196,7 +196,7 @@ pub fn main(init: std.process.Init) !void {
     if (enable_energy) {
         // Step 1: Obtain force field parameters.
         var topo: zpocket.topology.TopologyData = if (topology_path) |topo_path| blk: {
-            const topo_bytes = std.fs.cwd().readFileAlloc(gpa, topo_path, 256 * 1024 * 1024) catch |err| {
+            const topo_bytes = std.Io.Dir.cwd().readFileAlloc(io, topo_path, gpa, .limited(256 * 1024 * 1024)) catch |err| {
                 cli.stderrPrint("error: cannot read topology '{s}': {s}\n", .{ topo_path, @errorName(err) });
                 std.process.exit(1);
             };
@@ -262,14 +262,14 @@ pub fn main(init: std.process.Init) !void {
     if (json_only) {
         // JSON-only mode: write to stdout or file (backwards-compatible).
         if (output_path) |path| {
-            const file = std.fs.cwd().createFile(path, .{}) catch |err| {
+            const file = std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
                 cli.stderrPrint("error: cannot create '{s}': {s}\n", .{ path, @errorName(err) });
                 std.process.exit(1);
             };
-            defer file.close();
+            defer file.close(io);
 
             var out_buf: [65536]u8 = undefined;
-            var file_writer = file.writer(&out_buf);
+            var file_writer = file.writer(io, &out_buf);
             zpocket.json_writer.writePockets(&file_writer.interface, result.pockets, result.spheres) catch |err| {
                 cli.stderrPrint("error: failed to write JSON: {s}\n", .{@errorName(err)});
                 std.process.exit(1);
@@ -280,7 +280,7 @@ pub fn main(init: std.process.Init) !void {
             };
         } else {
             var out_buf: [65536]u8 = undefined;
-            var stdout_writer = std.fs.File.Writer.initStreaming(std.fs.File.stdout(), &out_buf);
+            var stdout_writer = std.Io.File.stdout().writerStreaming(io, &out_buf);
             zpocket.json_writer.writePockets(&stdout_writer.interface, result.pockets, result.spheres) catch |err| {
                 cli.stderrPrint("error: failed to write JSON: {s}\n", .{@errorName(err)});
                 std.process.exit(1);
@@ -302,7 +302,7 @@ pub fn main(init: std.process.Init) !void {
                 cli.fatal("output path too long");
             };
 
-        zpocket.fpocket_output.writeAll(gpa, out_dir, pdb_code, atoms, result.pockets, result.spheres, result.atom_sasa, energy_grids_owned, .{
+        zpocket.fpocket_output.writeAll(gpa, io, out_dir, pdb_code, atoms, result.pockets, result.spheres, result.atom_sasa, energy_grids_owned, .{
             .use_stp = use_stp,
             .has_energy = has_energy,
         }) catch |err| {
@@ -315,17 +315,17 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// Print usage text to stdout.
-fn printUsage() !void {
+fn printUsage(io: std.Io) !void {
     var buf: [2048]u8 = undefined;
-    var w = std.fs.File.Writer.initStreaming(std.fs.File.stdout(), &buf);
+    var w = std.Io.File.stdout().writerStreaming(io, &buf);
     try w.interface.writeAll(usage_text);
     try w.interface.flush();
 }
 
 /// Print version to stdout.
-fn printVersion() !void {
+fn printVersion(io: std.Io) !void {
     var buf: [64]u8 = undefined;
-    var w = std.fs.File.Writer.initStreaming(std.fs.File.stdout(), &buf);
+    var w = std.Io.File.stdout().writerStreaming(io, &buf);
     try w.interface.print("zpocket {s}\n", .{version});
     try w.interface.flush();
 }

@@ -33,7 +33,7 @@ fn fmtAtomName(buf: *[4]u8, name: []const u8) void {
 
 /// Write a single ATOM record to `w`.
 fn writeAtomRecord(
-    w: *std.io.Writer,
+    w: *std.Io.Writer,
     serial: u32,
     atom_name: []const u8,
     res_name: []const u8,
@@ -98,7 +98,7 @@ fn fmtInt5(buf: *[6]u8, value: i32) []const u8 {
 /// Write the HEADER block that describes a pocket, matching fpocket's
 /// `write_pocket_pdb` format (including intentional "writen"/"programm" typos).
 fn writeHeader(
-    w: *std.io.Writer,
+    w: *std.Io.Writer,
     pocket_rank: u32,
     pocket: types.Pocket,
 ) !void {
@@ -164,7 +164,7 @@ fn writeHeader(
 ///
 /// `allocator` is used only for temporary deduplication storage.
 pub fn writePocketAtoms(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     allocator: std.mem.Allocator,
     pocket_rank: u32,
     pocket_data: types.Pocket,
@@ -252,7 +252,7 @@ fn makeAtoms(allocator: std.mem.Allocator) !types.AtomData {
 
 test "header-only pocket: no spheres produces HEADER + TER + END" {
     const allocator = std.testing.allocator;
-    var aw = std.io.Writer.Allocating.init(allocator);
+    var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
     const atoms = try makeAtoms(allocator);
@@ -287,7 +287,7 @@ test "header-only pocket: no spheres produces HEADER + TER + END" {
 
 test "contacted atoms are deduplicated and sorted" {
     const allocator = std.testing.allocator;
-    var aw = std.io.Writer.Allocating.init(allocator);
+    var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
     // Build 4-atom AtomData
@@ -379,7 +379,7 @@ test "contacted atoms are deduplicated and sorted" {
 
 test "header with descriptors formats all 15 lines correctly" {
     const allocator = std.testing.allocator;
-    var aw = std.io.Writer.Allocating.init(allocator);
+    var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
     const atoms = try makeAtoms(allocator);
@@ -442,7 +442,7 @@ test "header with descriptors formats all 15 lines correctly" {
 
 test "ABPA atom fields are written for contacted atoms" {
     const allocator = std.testing.allocator;
-    var aw = std.io.Writer.Allocating.init(allocator);
+    var aw = std.Io.Writer.Allocating.init(allocator);
     defer aw.deinit();
 
     var xs = [_]f64{1.0};

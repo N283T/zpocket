@@ -56,7 +56,7 @@ fn elementSymbol(atomic_number: u8) []const u8 {
 
 /// Write a protein ATOM record as a single mmCIF atom_site line.
 fn writeAtomLine(
-    w: *std.io.Writer,
+    w: *std.Io.Writer,
     id: usize,
     element: u8,
     atom_name: []const u8,
@@ -86,7 +86,7 @@ fn writeAtomLine(
 
 /// Write an alpha sphere HETATM record as a single mmCIF atom_site line.
 fn writeSphereLine(
-    w: *std.io.Writer,
+    w: *std.Io.Writer,
     id: usize,
     sphere: types.AlphaSphere,
     default_comp_id: []const u8,
@@ -143,7 +143,7 @@ fn writeSphereLine(
 /// `use_stp`: when true uses "STP" as the residue name for alpha spheres
 /// (fpocket compatibility mode). When false uses "01".
 pub fn writeMmcif(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pdb_code: []const u8,
     atoms: types.AtomData,
     pockets: []const types.Pocket,
@@ -223,7 +223,7 @@ pub fn writeMmcif(
 test "writeMmcif: empty atoms and pockets produces valid header and footer" {
     const allocator = std.testing.allocator;
 
-    var out: std.io.Writer.Allocating = .init(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
 
     const empty_atoms = types.AtomData{
@@ -263,7 +263,7 @@ test "writeMmcif: empty atoms and pockets produces valid header and footer" {
 test "writeMmcif: protein atoms produce ATOM lines with correct fields" {
     const allocator = std.testing.allocator;
 
-    var out: std.io.Writer.Allocating = .init(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
 
     // Build a minimal two-atom AtomData on the stack (no heap allocation needed
@@ -321,7 +321,7 @@ test "writeMmcif: protein atoms produce ATOM lines with correct fields" {
 test "writeMmcif: alpha spheres produce HETATM lines grouped by pocket rank" {
     const allocator = std.testing.allocator;
 
-    var out: std.io.Writer.Allocating = .init(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
 
     const empty_atoms = types.AtomData{
@@ -365,7 +365,7 @@ test "writeMmcif: alpha spheres produce HETATM lines grouped by pocket rank" {
     // comp_id "01" (use_stp=false).
     try std.testing.expect(std.mem.find(u8, result, " 01 ") != null);
     // use_stp=true should produce "STP" instead.
-    var out2: std.io.Writer.Allocating = .init(allocator);
+    var out2: std.Io.Writer.Allocating = .init(allocator);
     defer out2.deinit();
     try writeMmcif(&out2.writer, "mini", empty_atoms, &pockets, &spheres, true, false);
     const result2 = out2.written();

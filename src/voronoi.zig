@@ -101,7 +101,7 @@ pub fn extractAlphaSpheres(
     std.debug.assert(atom_elements.len == points.len);
     std.debug.assert(bfactors.len == points.len);
 
-    var spheres = std.ArrayList(types.AlphaSphere){};
+    var spheres = std.ArrayList(types.AlphaSphere).empty;
     defer spheres.deinit(allocator);
 
     for (delaunay_result.tetrahedra) |tet| {

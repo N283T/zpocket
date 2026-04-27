@@ -17,7 +17,7 @@ const energy_mod = @import("energy.zig");
 // ---------------------------------------------------------------------------
 
 /// Write the two-line boilerplate HEADER that starts every PQR file.
-fn writeFileHeader(writer: *std.io.Writer) !void {
+fn writeFileHeader(writer: *std.Io.Writer) !void {
     try writer.print(
         \\HEADER
         \\HEADER This is a pqr format file writen by the programm fpocket.
@@ -35,7 +35,7 @@ fn writeFileHeader(writer: *std.io.Writer) !void {
 /// - resName: "STP" (use_stp=true) or "01 " (use_stp=false), 3 chars
 /// - resSeq: pocket rank, 4 chars right-justified
 fn writeAtomLine(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     serial: u32,
     sphere: types.AlphaSphere,
     pocket_rank: u32,
@@ -98,7 +98,7 @@ fn writeAtomLine(
 /// `spheres`   — global alpha-sphere array; pocket.sphere_indices index into it.
 /// `use_stp`   — use residue name "STP" instead of "01 " (matches fpocket default).
 pub fn writeAllPocketsPqr(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
     use_stp: bool,
@@ -134,7 +134,7 @@ pub fn writeAllPocketsPqr(
 /// `spheres`     — global alpha-sphere array; pocket.sphere_indices index into it.
 /// `use_stp`     — use residue name "STP" instead of "01 ".
 pub fn writeSinglePocketPqr(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pocket_rank: u32,
     pocket: types.Pocket,
     spheres: []const types.AlphaSphere,
@@ -185,7 +185,7 @@ pub fn writeSinglePocketPqr(
 // ---------------------------------------------------------------------------
 
 test "writeAllPocketsPqr: empty pocket list produces header and terminator" {
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
     try writeAllPocketsPqr(&aw.writer, &.{}, &.{}, true, false);
@@ -212,7 +212,7 @@ test "writeAllPocketsPqr: two pockets write correct serial numbers and residue n
         .{ .sphere_indices = &indices_p2, .score = 0.2, .drug_score = 0.1, .center = .{ 0, 0, 0 }, .n_alpha_apol = 1, .n_alpha_pol = 1, .descriptors = null },
     };
 
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
     try writeAllPocketsPqr(&aw.writer, &pockets, &spheres, true, false);
@@ -280,7 +280,7 @@ test "writeSinglePocketPqr: header block contains descriptor values" {
         .descriptors = desc,
     };
 
-    var aw = std.io.Writer.Allocating.init(std.testing.allocator);
+    var aw = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer aw.deinit();
 
     try writeSinglePocketPqr(&aw.writer, 1, pocket, &.{sphere}, false, false);

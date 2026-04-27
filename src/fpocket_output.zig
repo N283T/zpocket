@@ -45,6 +45,7 @@ pub const OutputConfig = struct {
 /// `pdb_code` is the base name (e.g., "tiny").
 pub fn writeAll(
     allocator: std.mem.Allocator,
+    io: std.Io,
     out_dir: []const u8,
     pdb_code: []const u8,
     atoms: types.AtomData,
@@ -54,10 +55,10 @@ pub fn writeAll(
     energy_grids: ?[]const energy.PocketEnergyGrids,
     config: OutputConfig,
 ) !void {
-    const cwd = std.fs.cwd();
+    const cwd = std.Io.Dir.cwd();
 
     // Create output directory and pockets subdirectory.
-    cwd.makePath(out_dir) catch |err| {
+    cwd.createDirPath(io, out_dir) catch |err| {
         return logAndFail("cannot create output directory", out_dir, err);
     };
 
@@ -65,34 +66,34 @@ pub fn writeAll(
     var pockets_dir_buf: [1024]u8 = undefined;
     const pockets_dir = std.fmt.bufPrint(&pockets_dir_buf, "{s}/pockets", .{out_dir}) catch
         return error.PathTooLong;
-    cwd.makePath(pockets_dir) catch |err| {
+    cwd.createDirPath(io, pockets_dir) catch |err| {
         return logAndFail("cannot create pockets directory", pockets_dir, err);
     };
 
     // Write each file. Errors in individual files are logged but don't stop other files.
     var failed: u32 = 0;
-    writeFile(cwd, out_dir, pdb_code, "_out.pdb", atoms, pockets, spheres, atom_sasa, config, writePdbFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_out.cif", atoms, pockets, spheres, atom_sasa, config, writeCifFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_info.txt", atoms, pockets, spheres, atom_sasa, config, writeInfoFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_pockets.pqr", atoms, pockets, spheres, atom_sasa, config, writePqrFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_pockets.json", atoms, pockets, spheres, atom_sasa, config, writeJsonFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, ".pml", atoms, pockets, spheres, atom_sasa, config, writePmlFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_PYMOL.sh", atoms, pockets, spheres, atom_sasa, config, writePymolShFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, ".tcl", atoms, pockets, spheres, atom_sasa, config, writeTclFile) catch { failed += 1; };
-    writeFile(cwd, out_dir, pdb_code, "_VMD.sh", atoms, pockets, spheres, atom_sasa, config, writeVmdShFile) catch { failed += 1; };
+    writeFile(cwd, io, out_dir, pdb_code, "_out.pdb", atoms, pockets, spheres, atom_sasa, config, writePdbFile) catch { failed += 1; };
+    writeFile(cwd, io, out_dir, pdb_code, "_out.cif", atoms, pockets, spheres, atom_sasa, config, writeCifFile) catch { failed += 1; };
+    writeFile(cwd, io, out_dir, pdb_code, "_info.txt", atoms, pockets, spheres, atom_sasa, config, writeInfoFile) catch { failed += 1; };
+    writeFile(cwd, io, out_dir, pdb_code, "_pockets.pqr", atoms, pockets, spheres, atom_sasa, config, writePqrFile) catch { failed += 1; };
+    writeFile(cwd, io, out_dir, pdb_code, "_pockets.json", atoms, pockets, spheres, atom_sasa, config, writeJsonFile) catch { failed += 1; };
+    writeFile(cwd, io, out_dir, pdb_code, ".pml", atoms, pockets, spheres, atom_sasa, config, writePmlFile) catch { failed += 1; };
+    writeFile(cwd, io, out_dir, pdb_code, "_PYMOL.sh", atoms, pockets, spheres, atom_sasa, config, writePymolShFile) catch { failed += 1; };
+    writeFile(cwd, io, out_dir, pdb_code, ".tcl", atoms, pockets, spheres, atom_sasa, config, writeTclFile) catch { failed += 1; };
+    writeFile(cwd, io, out_dir, pdb_code, "_VMD.sh", atoms, pockets, spheres, atom_sasa, config, writeVmdShFile) catch { failed += 1; };
 
     // Write per-pocket files.
     for (pockets, 0..) |pocket, i| {
         const rank: u32 = @intCast(i + 1);
-        writePocketFiles(allocator, cwd, pockets_dir, rank, pocket, spheres, atoms, atom_sasa, config) catch { failed += 1; };
+        writePocketFiles(allocator, io, cwd, pockets_dir, rank, pocket, spheres, atoms, atom_sasa, config) catch { failed += 1; };
     }
 
     // Write per-pocket energy grid DX files (if energy grids were computed).
     if (energy_grids) |grids| {
         for (grids, 0..) |grid, i| {
             const rank: u32 = @intCast(i + 1);
-            writeDxFile(cwd, pockets_dir, rank, grid.vdw, "vdw") catch { failed += 1; };
-            writeDxFile(cwd, pockets_dir, rank, grid.elec, "elec") catch { failed += 1; };
+            writeDxFile(cwd, io, pockets_dir, rank, grid.vdw, "vdw") catch { failed += 1; };
+            writeDxFile(cwd, io, pockets_dir, rank, grid.elec, "elec") catch { failed += 1; };
         }
     }
 
@@ -113,7 +114,7 @@ fn logAndFail(msg: []const u8, path: []const u8, err: anytype) OutputError {
 
 /// Callback type for writing a single output file.
 const WriteFn = *const fn (
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pdb_code: []const u8,
     atoms: types.AtomData,
     pockets: []const types.Pocket,
@@ -123,7 +124,8 @@ const WriteFn = *const fn (
 ) anyerror!void;
 
 fn writeFile(
-    cwd: std.fs.Dir,
+    cwd: std.Io.Dir,
+    io: std.Io,
     out_dir: []const u8,
     pdb_code: []const u8,
     suffix: []const u8,
@@ -138,14 +140,14 @@ fn writeFile(
     const path = std.fmt.bufPrint(&path_buf, "{s}/{s}{s}", .{ out_dir, pdb_code, suffix }) catch
         return error.PathTooLong;
 
-    const file = cwd.createFile(path, .{}) catch |err| {
+    const file = cwd.createFile(io, path, .{}) catch |err| {
         std.log.err("cannot create '{s}': {s}", .{ path, @errorName(err) });
         return err;
     };
-    defer file.close();
+    defer file.close(io);
 
     var buf: [65536]u8 = undefined;
-    var file_writer = file.writer(&buf);
+    var file_writer = file.writer(io, &buf);
     write_fn(&file_writer.interface, pdb_code, atoms, pockets, spheres, atom_sasa, config) catch |err| {
         std.log.err("error writing '{s}': {s}", .{ path, @errorName(err) });
         return err;
@@ -158,7 +160,8 @@ fn writeFile(
 
 fn writePocketFiles(
     allocator: std.mem.Allocator,
-    cwd: std.fs.Dir,
+    io: std.Io,
+    cwd: std.Io.Dir,
     pockets_dir: []const u8,
     rank: u32,
     pocket_data: types.Pocket,
@@ -173,14 +176,14 @@ fn writePocketFiles(
         const path = std.fmt.bufPrint(&path_buf, "{s}/pocket{d}_atm.pdb", .{ pockets_dir, rank }) catch
             return error.PathTooLong;
 
-        const file = cwd.createFile(path, .{}) catch |err| {
+        const file = cwd.createFile(io, path, .{}) catch |err| {
             std.log.err("cannot create '{s}': {s}", .{ path, @errorName(err) });
             return err;
         };
-        defer file.close();
+        defer file.close(io);
 
         var buf: [65536]u8 = undefined;
-        var fw = file.writer(&buf);
+        var fw = file.writer(io, &buf);
         pocket_writer.writePocketAtoms(&fw.interface, allocator, rank, pocket_data, spheres, atoms, atom_sasa) catch |err| {
             std.log.err("error writing '{s}': {s}", .{ path, @errorName(err) });
             return err;
@@ -197,14 +200,14 @@ fn writePocketFiles(
         const path = std.fmt.bufPrint(&path_buf, "{s}/pocket{d}_vert.pqr", .{ pockets_dir, rank }) catch
             return error.PathTooLong;
 
-        const file = cwd.createFile(path, .{}) catch |err| {
+        const file = cwd.createFile(io, path, .{}) catch |err| {
             std.log.err("cannot create '{s}': {s}", .{ path, @errorName(err) });
             return err;
         };
-        defer file.close();
+        defer file.close(io);
 
         var buf: [65536]u8 = undefined;
-        var fw = file.writer(&buf);
+        var fw = file.writer(io, &buf);
         pqr_writer.writeSinglePocketPqr(&fw.interface, rank, pocket_data, spheres, config.use_stp, config.has_energy) catch |err| {
             std.log.err("error writing '{s}': {s}", .{ path, @errorName(err) });
             return err;
@@ -218,7 +221,8 @@ fn writePocketFiles(
 
 /// Write a single DX grid file (VdW or electrostatic) for a pocket.
 fn writeDxFile(
-    cwd: std.fs.Dir,
+    cwd: std.Io.Dir,
+    io: std.Io,
     pockets_dir: []const u8,
     rank: u32,
     grid: energy.EnergyGrid,
@@ -228,14 +232,14 @@ fn writeDxFile(
     const path = std.fmt.bufPrint(&path_buf, "{s}/pocket{d}_{s}.dx", .{ pockets_dir, rank, kind }) catch
         return error.PathTooLong;
 
-    const file = cwd.createFile(path, .{}) catch |err| {
+    const file = cwd.createFile(io, path, .{}) catch |err| {
         std.log.err("cannot create '{s}': {s}", .{ path, @errorName(err) });
         return err;
     };
-    defer file.close();
+    defer file.close(io);
 
     var buf: [65536]u8 = undefined;
-    var fw = file.writer(&buf);
+    var fw = file.writer(io, &buf);
     dx_writer.writeDx(&fw.interface, grid) catch |err| {
         std.log.err("error writing '{s}': {s}", .{ path, @errorName(err) });
         return err;
@@ -249,7 +253,7 @@ fn writeDxFile(
 // ===== Individual File Writers =====
 
 fn writePdbFile(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     _: []const u8,
     atoms: types.AtomData,
     pockets: []const types.Pocket,
@@ -261,7 +265,7 @@ fn writePdbFile(
 }
 
 fn writeCifFile(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pdb_code: []const u8,
     atoms: types.AtomData,
     pockets: []const types.Pocket,
@@ -273,7 +277,7 @@ fn writeCifFile(
 }
 
 fn writeInfoFile(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     _: []const u8,
     _: types.AtomData,
     pockets: []const types.Pocket,
@@ -285,7 +289,7 @@ fn writeInfoFile(
 }
 
 fn writePqrFile(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     _: []const u8,
     _: types.AtomData,
     pockets: []const types.Pocket,
@@ -297,7 +301,7 @@ fn writePqrFile(
 }
 
 fn writeJsonFile(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     _: []const u8,
     _: types.AtomData,
     pockets: []const types.Pocket,
@@ -309,7 +313,7 @@ fn writeJsonFile(
 }
 
 fn writePmlFile(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pdb_code: []const u8,
     _: types.AtomData,
     _: []const types.Pocket,
@@ -323,7 +327,7 @@ fn writePmlFile(
 }
 
 fn writePymolShFile(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pdb_code: []const u8,
     _: types.AtomData,
     _: []const types.Pocket,
@@ -337,7 +341,7 @@ fn writePymolShFile(
 }
 
 fn writeTclFile(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pdb_code: []const u8,
     _: types.AtomData,
     _: []const types.Pocket,
@@ -353,7 +357,7 @@ fn writeTclFile(
 }
 
 fn writeVmdShFile(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pdb_code: []const u8,
     _: types.AtomData,
     _: []const types.Pocket,

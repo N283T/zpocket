@@ -24,13 +24,13 @@
 const std = @import("std");
 const types = @import("types.zig");
 
-/// Write an array of pockets to the given `std.io.Writer`.
+/// Write an array of pockets to the given `std.Io.Writer`.
 ///
 /// `pockets`  — slice of pockets in rank order (index 0 = rank 1).
 /// `spheres`  — the global alpha-sphere array; pocket.sphere_indices index into it.
-/// `writer`   — output destination; any `*std.io.Writer` is accepted.
+/// `writer`   — output destination; any `*std.Io.Writer` is accepted.
 pub fn writePockets(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
 ) !void {
@@ -136,7 +136,7 @@ fn writeDescriptors(jw: *std.json.Stringify, desc: types.Descriptors) !void {
 ///
 /// Produces: `{"file":"<path>","n_pockets":N,"pockets":[...]}\n`
 pub fn writeBatchLine(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     file_path: []const u8,
     pockets: []const types.Pocket,
     spheres: []const types.AlphaSphere,
@@ -164,7 +164,7 @@ pub fn writeBatchLine(
 ///
 /// Produces: `{"file":"<path>","error":"<message>"}\n`
 pub fn writeBatchError(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     file_path: []const u8,
     error_msg: []const u8,
 ) !void {
@@ -187,7 +187,7 @@ pub fn writeBatchError(
 ///
 /// Produces: `{"frame":N,"step":S,"time":T,"n_pockets":P,"pockets":[...]}\n`
 pub fn writeMdLine(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     frame_idx: u32,
     step: i32,
     time: f32,
@@ -222,7 +222,7 @@ pub fn writeMdLine(
 ///
 /// Produces: `{"frame":N,"file":"path","n_pockets":P,"pockets":[...]}\n`
 pub fn writeMdListLine(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     frame_idx: u32,
     file_path: []const u8,
     pockets: []const types.Pocket,
@@ -253,7 +253,7 @@ pub fn writeMdListLine(
 ///
 /// Produces: `{"frame":N,"file":"path","error":"message"}\n`
 pub fn writeMdError(
-    writer: *std.io.Writer,
+    writer: *std.Io.Writer,
     frame_idx: u32,
     file_path: []const u8,
     error_msg: []const u8,
@@ -360,7 +360,7 @@ fn makePocket(indices: []u32) types.Pocket {
 }
 
 test "writePockets: empty pocket list produces minimal JSON" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     try writePockets(&out.writer, &.{}, &.{});
@@ -370,7 +370,7 @@ test "writePockets: empty pocket list produces minimal JSON" {
 }
 
 test "writePockets: single pocket with no spheres and no descriptors" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     // Empty sphere_indices slice — pocket references no spheres in this test.
@@ -393,7 +393,7 @@ test "writePockets: single pocket with no spheres and no descriptors" {
 test "writePockets: output starts with '{'" {
     const allocator = std.testing.allocator;
 
-    var out: std.io.Writer.Allocating = .init(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
 
     // Provide one sphere and a pocket referencing it.
@@ -414,7 +414,7 @@ test "writePockets: output starts with '{'" {
 }
 
 test "writePockets: pocket with descriptors emits descriptor fields" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     const desc = types.Descriptors{
@@ -487,7 +487,7 @@ test "writePockets: round-trip structure check" {
     // Write pockets and confirm the output can be parsed back as valid JSON.
     const allocator = std.testing.allocator;
 
-    var out: std.io.Writer.Allocating = .init(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
 
     try writePockets(&out.writer, &.{}, &.{});
@@ -504,7 +504,7 @@ test "writePockets: round-trip structure check" {
 }
 
 test "writeBatchLine: produces valid JSON with file and pockets keys" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     var indices = [_]u32{};
@@ -518,7 +518,7 @@ test "writeBatchLine: produces valid JSON with file and pockets keys" {
     try std.testing.expect(result[result.len - 1] == '\n');
 
     // Parse the line (without trailing newline) as JSON.
-    const line = std.mem.trimRight(u8, result, "\n");
+    const line = std.mem.trimEnd(u8, result, "\n");
     const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
     defer reparsed.deinit();
 
@@ -529,12 +529,12 @@ test "writeBatchLine: produces valid JSON with file and pockets keys" {
 }
 
 test "writeBatchLine: empty pockets" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     try writeBatchLine(&out.writer, "empty.pdb", &.{}, &.{});
 
-    const line = std.mem.trimRight(u8, out.written(), "\n");
+    const line = std.mem.trimEnd(u8, out.written(), "\n");
     const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
     defer reparsed.deinit();
 
@@ -544,7 +544,7 @@ test "writeBatchLine: empty pockets" {
 }
 
 test "writeBatchLine: n_pockets matches pockets slice length" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     var idx0 = [_]u32{};
@@ -558,7 +558,7 @@ test "writeBatchLine: n_pockets matches pockets slice length" {
 
     try writeBatchLine(&out.writer, "multi.pdb", &pockets, &.{});
 
-    const line = std.mem.trimRight(u8, out.written(), "\n");
+    const line = std.mem.trimEnd(u8, out.written(), "\n");
     const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
     defer reparsed.deinit();
 
@@ -568,7 +568,7 @@ test "writeBatchLine: n_pockets matches pockets slice length" {
 }
 
 test "writeBatchError: produces valid JSON with file and error keys" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     try writeBatchError(&out.writer, "bad.pdb", "failed to parse PDB");
@@ -576,7 +576,7 @@ test "writeBatchError: produces valid JSON with file and error keys" {
     const result = out.written();
     try std.testing.expect(result[result.len - 1] == '\n');
 
-    const line = std.mem.trimRight(u8, result, "\n");
+    const line = std.mem.trimEnd(u8, result, "\n");
     const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
     defer reparsed.deinit();
 
@@ -589,7 +589,7 @@ test "writeBatchError: produces valid JSON with file and error keys" {
 }
 
 test "writeMdLine: produces valid JSON with frame, step, time" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     try writeMdLine(&out.writer, 3, 300, 3.0, &.{}, &.{});
@@ -598,7 +598,7 @@ test "writeMdLine: produces valid JSON with frame, step, time" {
     try std.testing.expect(result.len > 0);
     try std.testing.expect(result[result.len - 1] == '\n');
 
-    const line = std.mem.trimRight(u8, result, "\n");
+    const line = std.mem.trimEnd(u8, result, "\n");
     const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
     defer reparsed.deinit();
 
@@ -611,7 +611,7 @@ test "writeMdLine: produces valid JSON with frame, step, time" {
 }
 
 test "writeMdListLine: produces valid JSON with frame and file" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     try writeMdListLine(&out.writer, 1, "frame_001.pdb", &.{}, &.{});
@@ -620,7 +620,7 @@ test "writeMdListLine: produces valid JSON with frame and file" {
     try std.testing.expect(result.len > 0);
     try std.testing.expect(result[result.len - 1] == '\n');
 
-    const line = std.mem.trimRight(u8, result, "\n");
+    const line = std.mem.trimEnd(u8, result, "\n");
     const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
     defer reparsed.deinit();
 
@@ -631,7 +631,7 @@ test "writeMdListLine: produces valid JSON with frame and file" {
 }
 
 test "writeMdError: produces valid JSON with frame, file, and error" {
-    var out: std.io.Writer.Allocating = .init(std.testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
     try writeMdError(&out.writer, 5, "bad.pdb", "parse error");
@@ -640,7 +640,7 @@ test "writeMdError: produces valid JSON with frame, file, and error" {
     try std.testing.expect(result.len > 0);
     try std.testing.expect(result[result.len - 1] == '\n');
 
-    const line = std.mem.trimRight(u8, result, "\n");
+    const line = std.mem.trimEnd(u8, result, "\n");
     const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, line, .{});
     defer reparsed.deinit();
 

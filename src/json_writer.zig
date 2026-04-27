@@ -385,9 +385,9 @@ test "writePockets: single pocket with no spheres and no descriptors" {
     try std.testing.expect(result.len > 0);
     try std.testing.expect(result[0] == '{');
     // Must contain rank 1.
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"rank\":1") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"rank\":1") != null);
     // Must contain the score.
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"score\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"score\"") != null);
 }
 
 test "writePockets: output starts with '{'" {
@@ -453,26 +453,26 @@ test "writePockets: pocket with descriptors emits descriptor fields" {
 
     const result = out.written();
     // Must contain descriptor field names rather than null.
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"volume\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"mean_alpha_radius\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"hydrophobicity_score\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"polarity_score\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"aa_composition\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"volume\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"mean_alpha_radius\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"hydrophobicity_score\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"polarity_score\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"aa_composition\"") != null);
     // Normalized and solvent accessibility fields must be present.
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"mean_asph_solv_access\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"nas_norm\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"prop_asapol_norm\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"mean_loc_hyd_dens_norm\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"as_density_norm\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"as_max_dst_norm\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"polarity_score_norm\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"mean_asph_solv_access\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"nas_norm\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"prop_asapol_norm\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"mean_loc_hyd_dens_norm\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"as_density_norm\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"as_max_dst_norm\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"polarity_score_norm\"") != null);
     // New SASA descriptor fields must be present.
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_pol_vdw22\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_apol_vdw22\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_vdw22\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_pol_vdw14\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_apol_vdw14\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\"surf_vdw14\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"surf_pol_vdw22\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"surf_apol_vdw22\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"surf_vdw22\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"surf_pol_vdw14\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"surf_apol_vdw14\"") != null);
+    try std.testing.expect(std.mem.find(u8, result, "\"surf_vdw14\"") != null);
     // Must NOT contain "null" for descriptors (it has a value).
     // Parse to verify it's valid JSON.
     const reparsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, result, .{});

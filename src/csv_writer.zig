@@ -83,12 +83,12 @@ test "writeHeader: produces correct header line" {
     try std.testing.expect(result.len > 0);
     try std.testing.expect(result[result.len - 1] == '\n');
     // Must contain all column names
-    try std.testing.expect(std.mem.indexOf(u8, result, "score") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "drug_score") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "volume") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "n_alpha_spheres") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "surf_apol_vdw14") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "surf_pol_vdw14") != null);
+    try std.testing.expect(std.mem.find(u8, result, "score") != null);
+    try std.testing.expect(std.mem.find(u8, result, "drug_score") != null);
+    try std.testing.expect(std.mem.find(u8, result, "volume") != null);
+    try std.testing.expect(std.mem.find(u8, result, "n_alpha_spheres") != null);
+    try std.testing.expect(std.mem.find(u8, result, "surf_apol_vdw14") != null);
+    try std.testing.expect(std.mem.find(u8, result, "surf_pol_vdw14") != null);
 }
 
 test "writeFrameRows: empty pockets produces no rows" {
@@ -143,13 +143,13 @@ test "writeFrameRows: single pocket with descriptors" {
     // Must start with "5,1," (frame=5, rank=1)
     try std.testing.expect(std.mem.startsWith(u8, result, "5,1,"));
     // Must contain the volume value
-    try std.testing.expect(std.mem.indexOf(u8, result, "456.78") != null);
+    try std.testing.expect(std.mem.find(u8, result, "456.78") != null);
     // Must end with newline
     try std.testing.expect(result.len > 0);
     try std.testing.expect(result[result.len - 1] == '\n');
     // Must contain only one line (one pocket)
     const trimmed = std.mem.trimRight(u8, result, "\n");
-    try std.testing.expect(std.mem.indexOf(u8, trimmed, "\n") == null);
+    try std.testing.expect(std.mem.find(u8, trimmed, "\n") == null);
 }
 
 test "writeFrameRows: pocket without descriptors uses zeros" {

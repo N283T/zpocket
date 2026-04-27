@@ -119,10 +119,10 @@ test "writePymol with STP" {
     defer aw.deinit();
     try writePymol(&aw.writer, "tiny_out.pdb", true);
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "load tiny_out.pdb") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "resn STP") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "resn 01") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "sphere_transparency") != null);
+    try std.testing.expect(std.mem.find(u8, out, "load tiny_out.pdb") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resn STP") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resn 01") == null);
+    try std.testing.expect(std.mem.find(u8, out, "sphere_transparency") != null);
 }
 
 test "writePymol without STP" {
@@ -130,9 +130,9 @@ test "writePymol without STP" {
     defer aw.deinit();
     try writePymol(&aw.writer, "tiny_out.pdb", false);
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "resn 01") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "resn STP") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "residues 01") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resn 01") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resn STP") == null);
+    try std.testing.expect(std.mem.find(u8, out, "residues 01") != null);
 }
 
 test "writePymolSh" {
@@ -140,8 +140,8 @@ test "writePymolSh" {
     defer aw.deinit();
     try writePymolSh(&aw.writer, "tiny.pml");
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "#!/bin/bash") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "pymol tiny.pml") != null);
+    try std.testing.expect(std.mem.find(u8, out, "#!/bin/bash") != null);
+    try std.testing.expect(std.mem.find(u8, out, "pymol tiny.pml") != null);
 }
 
 test "writeVmd with STP" {
@@ -149,10 +149,10 @@ test "writeVmd with STP" {
     defer aw.deinit();
     try writeVmd(&aw.writer, "tiny_out.pdb", "tiny_pockets.pqr", true);
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "mol new tiny_out.pdb type pdb") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "mol new tiny_pockets.pqr type pqr") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "resname STP") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "display rendermode GLSL") != null);
+    try std.testing.expect(std.mem.find(u8, out, "mol new tiny_out.pdb type pdb") != null);
+    try std.testing.expect(std.mem.find(u8, out, "mol new tiny_pockets.pqr type pqr") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resname STP") != null);
+    try std.testing.expect(std.mem.find(u8, out, "display rendermode GLSL") != null);
 }
 
 test "writeVmd without STP" {
@@ -160,8 +160,8 @@ test "writeVmd without STP" {
     defer aw.deinit();
     try writeVmd(&aw.writer, "tiny_out.pdb", "tiny_pockets.pqr", false);
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "resname 01") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "resname STP") == null);
+    try std.testing.expect(std.mem.find(u8, out, "resname 01") != null);
+    try std.testing.expect(std.mem.find(u8, out, "resname STP") == null);
 }
 
 test "writeVmdSh" {
@@ -169,6 +169,6 @@ test "writeVmdSh" {
     defer aw.deinit();
     try writeVmdSh(&aw.writer, "tiny_out.pdb", "tiny.tcl");
     const out = aw.writer.buffer[0..aw.writer.end];
-    try std.testing.expect(std.mem.indexOf(u8, out, "#!/bin/bash") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "vmd tiny_out.pdb -e tiny.tcl") != null);
+    try std.testing.expect(std.mem.find(u8, out, "#!/bin/bash") != null);
+    try std.testing.expect(std.mem.find(u8, out, "vmd tiny_out.pdb -e tiny.tcl") != null);
 }

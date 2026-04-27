@@ -329,11 +329,11 @@ test "protein atoms only — ATOM records written, no HETATM" {
     const out = aw.written();
 
     try std.testing.expect(std.mem.startsWith(u8, out, "ATOM  "));
-    try std.testing.expect(std.mem.indexOf(u8, out, "HETATM") == null);
+    try std.testing.expect(std.mem.find(u8, out, "HETATM") == null);
     // Check serial "    1" appears
-    try std.testing.expect(std.mem.indexOf(u8, out, "    1") != null);
+    try std.testing.expect(std.mem.find(u8, out, "    1") != null);
     // Check coordinates
-    try std.testing.expect(std.mem.indexOf(u8, out, "11.321") != null);
+    try std.testing.expect(std.mem.find(u8, out, "11.321") != null);
 }
 
 test "protein atoms + alpha spheres — HETATM records with STP and 01 res names" {
@@ -398,14 +398,14 @@ test "protein atoms + alpha spheres — HETATM records with STP and 01 res names
         defer aw.deinit();
         try writePdb(&aw.writer, atoms, &pockets, &spheres, &.{}, true, false);
         const out = aw.written();
-        try std.testing.expect(std.mem.indexOf(u8, out, "HETATM") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, "STP") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, "APOL") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, " POL") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, "-9.040") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, "Ve") != null);
+        try std.testing.expect(std.mem.find(u8, out, "HETATM") != null);
+        try std.testing.expect(std.mem.find(u8, out, "STP") != null);
+        try std.testing.expect(std.mem.find(u8, out, "APOL") != null);
+        try std.testing.expect(std.mem.find(u8, out, " POL") != null);
+        try std.testing.expect(std.mem.find(u8, out, "-9.040") != null);
+        try std.testing.expect(std.mem.find(u8, out, "Ve") != null);
         // Pocket rank 1 appears in resSeq column
-        try std.testing.expect(std.mem.indexOf(u8, out, "   1") != null);
+        try std.testing.expect(std.mem.find(u8, out, "   1") != null);
     }
 
     // Test default (01 ) mode
@@ -414,7 +414,7 @@ test "protein atoms + alpha spheres — HETATM records with STP and 01 res names
         defer aw.deinit();
         try writePdb(&aw.writer, atoms, &pockets, &spheres, &.{}, false, false);
         const out = aw.written();
-        try std.testing.expect(std.mem.indexOf(u8, out, "01 ") != null);
-        try std.testing.expect(std.mem.indexOf(u8, out, "STP") == null);
+        try std.testing.expect(std.mem.find(u8, out, "01 ") != null);
+        try std.testing.expect(std.mem.find(u8, out, "STP") == null);
     }
 }

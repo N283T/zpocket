@@ -248,16 +248,16 @@ test "writeMmcif: empty atoms and pockets produces valid header and footer" {
     // Must start with the data_ header.
     try std.testing.expect(std.mem.startsWith(u8, result, "data_test_out\n"));
     // Must contain the loop_ block.
-    try std.testing.expect(std.mem.indexOf(u8, result, "loop_") != null);
+    try std.testing.expect(std.mem.find(u8, result, "loop_") != null);
     // Must contain the required field declarations.
-    try std.testing.expect(std.mem.indexOf(u8, result, "_atom_site.group_PDB") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "_atom_site.Cartn_x") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "_atom_site.auth_asym_id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "_atom_site.group_PDB") != null);
+    try std.testing.expect(std.mem.find(u8, result, "_atom_site.Cartn_x") != null);
+    try std.testing.expect(std.mem.find(u8, result, "_atom_site.auth_asym_id") != null);
     // Must end with the trailing separator.
     try std.testing.expect(std.mem.endsWith(u8, result, "# \n"));
     // No ATOM or HETATM lines expected.
-    try std.testing.expect(std.mem.indexOf(u8, result, "\nATOM ") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\nHETATM ") == null);
+    try std.testing.expect(std.mem.find(u8, result, "\nATOM ") == null);
+    try std.testing.expect(std.mem.find(u8, result, "\nHETATM ") == null);
 }
 
 test "writeMmcif: protein atoms produce ATOM lines with correct fields" {
@@ -309,13 +309,13 @@ test "writeMmcif: protein atoms produce ATOM lines with correct fields" {
     const result = out.written();
 
     // Both ATOM lines must be present.
-    try std.testing.expect(std.mem.indexOf(u8, result, "ATOM 1 N") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "ATOM 2 C") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ATOM 1 N") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ATOM 2 C") != null);
     // Coordinates must appear formatted to 3 decimal places.
-    try std.testing.expect(std.mem.indexOf(u8, result, "11.321") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "-3.340") != null);
+    try std.testing.expect(std.mem.find(u8, result, "11.321") != null);
+    try std.testing.expect(std.mem.find(u8, result, "-3.340") != null);
     // No HETATM lines (no pockets given).
-    try std.testing.expect(std.mem.indexOf(u8, result, "HETATM") == null);
+    try std.testing.expect(std.mem.find(u8, result, "HETATM") == null);
 }
 
 test "writeMmcif: alpha spheres produce HETATM lines grouped by pocket rank" {
@@ -355,19 +355,19 @@ test "writeMmcif: alpha spheres produce HETATM lines grouped by pocket rank" {
     const result = out.written();
 
     // HETATM lines must be present.
-    try std.testing.expect(std.mem.indexOf(u8, result, "HETATM") != null);
+    try std.testing.expect(std.mem.find(u8, result, "HETATM") != null);
     // Apolar sphere → "APOL".
-    try std.testing.expect(std.mem.indexOf(u8, result, "APOL") != null);
+    try std.testing.expect(std.mem.find(u8, result, "APOL") != null);
     // Polar sphere → "POL".
-    try std.testing.expect(std.mem.indexOf(u8, result, "POL") != null);
+    try std.testing.expect(std.mem.find(u8, result, "POL") != null);
     // Coordinate from first sphere must appear.
-    try std.testing.expect(std.mem.indexOf(u8, result, "-5.155") != null);
+    try std.testing.expect(std.mem.find(u8, result, "-5.155") != null);
     // comp_id "01" (use_stp=false).
-    try std.testing.expect(std.mem.indexOf(u8, result, " 01 ") != null);
+    try std.testing.expect(std.mem.find(u8, result, " 01 ") != null);
     // use_stp=true should produce "STP" instead.
     var out2: std.io.Writer.Allocating = .init(allocator);
     defer out2.deinit();
     try writeMmcif(&out2.writer, "mini", empty_atoms, &pockets, &spheres, true, false);
     const result2 = out2.written();
-    try std.testing.expect(std.mem.indexOf(u8, result2, " STP ") != null);
+    try std.testing.expect(std.mem.find(u8, result2, " STP ") != null);
 }

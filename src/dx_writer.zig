@@ -98,7 +98,7 @@ test "writeDx: 2x2x2 grid produces valid output" {
     const content = try tmp_dir.dir.readFileAlloc(allocator, "test.dx", 65536);
     defer allocator.free(content);
 
-    try std.testing.expect(std.mem.indexOf(u8, content, "# Data calculated by zpocket") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "counts 2 2 2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "items 8") != null);
+    try std.testing.expect(std.mem.find(u8, content, "# Data calculated by zpocket") != null);
+    try std.testing.expect(std.mem.find(u8, content, "counts 2 2 2") != null);
+    try std.testing.expect(std.mem.find(u8, content, "items 8") != null);
 }

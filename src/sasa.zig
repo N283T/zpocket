@@ -113,13 +113,13 @@ pub fn calcPocketSasa(
 
     // Step 1: Collect unique atoms (Delaunay neighbors of pocket spheres).
     // fpocket: get_unique_atoms_DEPRECATED()
-    var unique_set = std.AutoHashMap(u32, void).init(allocator);
-    defer unique_set.deinit();
+    var unique_set: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer unique_set.deinit(allocator);
 
     for (indices) |idx| {
         for (spheres[idx].neighbor_atoms) |atom_idx| {
             std.debug.assert(atom_idx < atoms.atomCount());
-            try unique_set.put(atom_idx, {});
+            try unique_set.put(allocator, atom_idx, {});
         }
     }
 
@@ -299,12 +299,12 @@ pub fn calcPocketSasaFull(
         for (indices) |idx| std.debug.assert(idx < spheres.len);
     }
 
-    var unique_set = std.AutoHashMap(u32, void).init(allocator);
-    defer unique_set.deinit();
+    var unique_set: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer unique_set.deinit(allocator);
     for (indices) |idx| {
         for (spheres[idx].neighbor_atoms) |atom_idx| {
             std.debug.assert(atom_idx < atoms.atomCount());
-            try unique_set.put(atom_idx, {});
+            try unique_set.put(allocator, atom_idx, {});
         }
     }
 
@@ -508,8 +508,8 @@ fn collectSurroundingAtoms(
     indices: []const u32,
     atoms: types.AtomData,
 ) ![]u32 {
-    var surrounding = std.AutoHashMap(u32, void).init(allocator);
-    defer surrounding.deinit();
+    var surrounding: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer surrounding.deinit(allocator);
 
     for (0..atoms.atomCount()) |ai| {
         // Skip hydrogen atoms (element 1).
@@ -536,7 +536,7 @@ fn collectSurroundingAtoms(
             const sray: f32 = @floatCast(s.radius);
             const threshold: f64 = @as(f64, sray) + M_PADDING;
             if (@as(f64, dsq) < threshold * threshold) {
-                try surrounding.put(@intCast(ai), {});
+                try surrounding.put(allocator, @intCast(ai), {});
                 break; // atom already added, move to next
             }
         }

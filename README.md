@@ -18,7 +18,7 @@ Pure Zig port of [fpocket](https://github.com/Discngine/fpocket) protein pocket 
 
 ## Requirements
 
-- Zig 0.15.2
+- Zig 0.16.0
 
 ## Build
 

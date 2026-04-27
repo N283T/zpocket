@@ -43,7 +43,8 @@ const batch_usage_text =
 ;
 
 /// Entry point for `zpocket batch ...`. Parses batch-specific args and runs the batch loop.
-pub fn runBatch(allocator: std.mem.Allocator, raw_args: []const []const u8) !void {
+pub fn runBatch(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const u8) !void {
+    _ = io;
     var params = BatchParams{};
     var list_path: ?[]const u8 = null;
     var dir_path: ?[]const u8 = null;

@@ -26,15 +26,9 @@ fn eprint(comptime fmt: []const u8, args: anytype) void {
     w.interface.flush() catch {};
 }
 
-pub fn main() !void {
-    var gpa_impl: std.heap.DebugAllocator(.{}) = .init;
-    const gpa = gpa_impl.allocator();
-    defer if (gpa_impl.deinit() != .ok) {
-        @panic("memory leak detected");
-    };
-
-    const args = try std.process.argsAlloc(gpa);
-    defer std.process.argsFree(gpa, args);
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     if (args.len < 2) {
         eprint("Usage: zpocket-bench <input.json> [iterations]\n", .{});

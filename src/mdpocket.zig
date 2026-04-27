@@ -63,7 +63,8 @@ const md_usage_text =
 
 /// Entry point for `zpocket md ...`. Parses MD-specific args and dispatches to
 /// trajectory mode or PDB-list mode.
-pub fn runMd(allocator: std.mem.Allocator, raw_args: []const []const u8) !void {
+pub fn runMd(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const u8) !void {
+    _ = io;
     var params = MdParams{};
     var positional = std.ArrayListUnmanaged([]const u8){};
     defer positional.deinit(allocator);

@@ -48,23 +48,18 @@ const usage_text =
     \\
 ;
 
-pub fn main() !void {
-    var gpa_impl: std.heap.DebugAllocator(.{}) = .init;
-    const gpa = gpa_impl.allocator();
-    defer if (gpa_impl.deinit() != .ok) {
-        @panic("memory leak detected");
-    };
-
-    const args = try std.process.argsAlloc(gpa);
-    defer std.process.argsFree(gpa, args);
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     // Subcommand dispatch: check if first arg (after argv[0]) is a subcommand.
     if (args.len > 1 and cli.eql(args[1], "batch")) {
-        try zpocket.batch.runBatch(gpa, args[2..]);
+        try zpocket.batch.runBatch(gpa, io, args[2..]);
         return;
     }
     if (args.len > 1 and cli.eql(args[1], "md")) {
-        try zpocket.mdpocket.runMd(gpa, args[2..]);
+        try zpocket.mdpocket.runMd(gpa, io, args[2..]);
         return;
     }
 

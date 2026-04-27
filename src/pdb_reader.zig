@@ -45,27 +45,27 @@ pub fn parsePdbAtomDataEx(
 ) (ParseError || std.mem.Allocator.Error)!types.AtomData {
     const estimated_atoms = pdb_bytes.len / 80;
 
-    var x_list = std.ArrayListUnmanaged(f64){};
+    var x_list: std.ArrayListUnmanaged(f64) = .empty;
     defer x_list.deinit(allocator);
-    var y_list = std.ArrayListUnmanaged(f64){};
+    var y_list: std.ArrayListUnmanaged(f64) = .empty;
     defer y_list.deinit(allocator);
-    var z_list = std.ArrayListUnmanaged(f64){};
+    var z_list: std.ArrayListUnmanaged(f64) = .empty;
     defer z_list.deinit(allocator);
-    var vdw_list = std.ArrayListUnmanaged(f64){};
+    var vdw_list: std.ArrayListUnmanaged(f64) = .empty;
     defer vdw_list.deinit(allocator);
-    var bfac_list = std.ArrayListUnmanaged(f64){};
+    var bfac_list: std.ArrayListUnmanaged(f64) = .empty;
     defer bfac_list.deinit(allocator);
-    var aname_list = std.ArrayListUnmanaged(types.FixedString4){};
+    var aname_list: std.ArrayListUnmanaged(types.FixedString4) = .empty;
     defer aname_list.deinit(allocator);
-    var rname_list = std.ArrayListUnmanaged(types.FixedString5){};
+    var rname_list: std.ArrayListUnmanaged(types.FixedString5) = .empty;
     defer rname_list.deinit(allocator);
-    var chain_list = std.ArrayListUnmanaged(types.FixedString4){};
+    var chain_list: std.ArrayListUnmanaged(types.FixedString4) = .empty;
     defer chain_list.deinit(allocator);
-    var rnum_list = std.ArrayListUnmanaged(i32){};
+    var rnum_list: std.ArrayListUnmanaged(i32) = .empty;
     defer rnum_list.deinit(allocator);
-    var elem_list = std.ArrayListUnmanaged(u8){};
+    var elem_list: std.ArrayListUnmanaged(u8) = .empty;
     defer elem_list.deinit(allocator);
-    var polar_list = std.ArrayListUnmanaged(bool){};
+    var polar_list: std.ArrayListUnmanaged(bool) = .empty;
     defer polar_list.deinit(allocator);
 
     try x_list.ensureTotalCapacity(allocator, estimated_atoms);

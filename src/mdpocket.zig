@@ -66,7 +66,7 @@ const md_usage_text =
 pub fn runMd(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const u8) !void {
     _ = io;
     var params = MdParams{};
-    var positional = std.ArrayListUnmanaged([]const u8){};
+    var positional: std.ArrayListUnmanaged([]const u8) = .empty;
     defer positional.deinit(allocator);
 
     // Parse MD-specific arguments (raw_args excludes argv[0] and "md").
@@ -584,7 +584,7 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, params: MdParams) !void {
 
     // Pre-read phase: read ALL frames into memory, filtering by stride/start/end.
     cli.stderrPrint("Pre-reading trajectory frames...\n", .{});
-    var pre_read_frames = std.ArrayListUnmanaged(PreReadFrame){};
+    var pre_read_frames: std.ArrayListUnmanaged(PreReadFrame) = .empty;
     defer {
         for (pre_read_frames.items) |f| allocator.free(f.coords);
         pre_read_frames.deinit(allocator);
@@ -915,9 +915,9 @@ fn runListMode(allocator: std.mem.Allocator, params: MdParams) !void {
     };
     defer allocator.free(content);
 
-    var frame_paths = std.ArrayListUnmanaged([]const u8){};
+    var frame_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer frame_paths.deinit(allocator);
-    var owned_strings = std.ArrayListUnmanaged([]const u8){};
+    var owned_strings: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned_strings.items) |s| allocator.free(s);
         owned_strings.deinit(allocator);
@@ -941,7 +941,7 @@ fn runListMode(allocator: std.mem.Allocator, params: MdParams) !void {
     }
 
     // Pre-filter: build list of (frame_idx, path) pairs that pass stride/start/end.
-    var filtered_items = std.ArrayListUnmanaged(ListItem){};
+    var filtered_items: std.ArrayListUnmanaged(ListItem) = .empty;
     defer filtered_items.deinit(allocator);
     for (frame_paths.items, 0..) |path, raw_idx| {
         const frame_idx: u32 = @intCast(raw_idx);

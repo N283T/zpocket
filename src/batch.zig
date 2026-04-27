@@ -48,7 +48,7 @@ pub fn runBatch(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []co
     var params = BatchParams{};
     var list_path: ?[]const u8 = null;
     var dir_path: ?[]const u8 = null;
-    var positional = std.ArrayListUnmanaged([]const u8){};
+    var positional: std.ArrayListUnmanaged([]const u8) = .empty;
     defer positional.deinit(allocator);
 
     // Parse batch-specific arguments (raw_args excludes argv[0] and "batch").
@@ -110,11 +110,11 @@ pub fn runBatch(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []co
     };
 
     // Build file list from the various input sources.
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
 
     // Track which entries are owned allocations so we can free them.
-    var owned_strings = std.ArrayListUnmanaged([]const u8){};
+    var owned_strings: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned_strings.items) |s| allocator.free(s);
         owned_strings.deinit(allocator);
@@ -577,9 +577,9 @@ test "expandFileList: parses lines, skips comments and blanks" {
     const content = "# comment\nfile1.pdb\n  file2.cif  \n\n# another comment\nfile3.ent\n";
     try tmp_dir.dir.writeFile(.{ .sub_path = "list.txt", .data = content });
 
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
-    var owned = std.ArrayListUnmanaged([]const u8){};
+    var owned: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned.items) |s| allocator.free(s);
         owned.deinit(allocator);
@@ -606,9 +606,9 @@ test "expandFileList: all-comments file produces zero entries" {
     const content = "# only comments\n# nothing here\n\n   \n";
     try tmp_dir.dir.writeFile(.{ .sub_path = "empty.txt", .data = content });
 
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
-    var owned = std.ArrayListUnmanaged([]const u8){};
+    var owned: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned.items) |s| allocator.free(s);
         owned.deinit(allocator);
@@ -631,9 +631,9 @@ test "expandFileList: handles CRLF line endings" {
     const content = "file1.pdb\r\nfile2.cif\r\n";
     try tmp_dir.dir.writeFile(.{ .sub_path = "crlf.txt", .data = content });
 
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
-    var owned = std.ArrayListUnmanaged([]const u8){};
+    var owned: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned.items) |s| allocator.free(s);
         owned.deinit(allocator);
@@ -675,9 +675,9 @@ test "expandDirectory: finds files with known extensions" {
     try tmp_dir.dir.writeFile(.{ .sub_path = "c.txt", .data = "" });
     try tmp_dir.dir.writeFile(.{ .sub_path = "d.ent", .data = "" });
 
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
-    var owned = std.ArrayListUnmanaged([]const u8){};
+    var owned: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned.items) |s| allocator.free(s);
         owned.deinit(allocator);
@@ -707,9 +707,9 @@ test "expandDirectory: empty directory produces zero entries" {
     var tmp_dir = std.testing.tmpDir(.{});
     defer tmp_dir.cleanup();
 
-    var file_paths = std.ArrayListUnmanaged([]const u8){};
+    var file_paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer file_paths.deinit(allocator);
-    var owned = std.ArrayListUnmanaged([]const u8){};
+    var owned: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
         for (owned.items) |s| allocator.free(s);
         owned.deinit(allocator);

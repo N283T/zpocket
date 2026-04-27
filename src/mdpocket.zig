@@ -589,7 +589,7 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, io: std.Io, params: MdParams)
 
     switch (fmt) {
         .xtc_fmt => {
-            var reader = xtc.XtcReader.open(allocator, traj_path) catch |err| {
+            var reader = xtc.XtcReader.open(io, allocator, traj_path) catch |err| {
                 cli.stderrPrint("error: cannot open XTC '{s}': {s}\n", .{ traj_path, @errorName(err) });
                 return err;
             };

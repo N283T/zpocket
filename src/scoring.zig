@@ -152,6 +152,22 @@ pub fn normalizeDescriptors(
     return result;
 }
 
+/// Scale applied to SASA terms before they enter fpocket's score models.
+///
+/// This is not a physical factor. fpocket's burial test never skips the
+/// atom itself (`a != cura` compares the wrong indices), so about half of
+/// each atom's test points are buried by the atom it belongs to, and every
+/// SASA it reports is roughly half the true value. The score weights below
+/// were fitted on those areas. zpocket reports the corrected areas, and
+/// feeds them to the scores scaled back to the scale the weights expect.
+///
+/// Measured ratio corrected/fpocket, median per pocket, on the mini_bench
+/// set plus 1ss8, 1aon and 1jj2: 1.90-2.07 per structure at the 1.4 A probe
+/// (2.01 pooled), 1.92 pooled for the polar 2.2 A area. The two are close
+/// enough to share one constant. Remove this when the weights are refitted
+/// on corrected areas.
+pub const fpocket_sasa_calibration: f64 = 0.5;
+
 /// Pocket binding score — fpocket's ACTIVE formula (pscoring.c:241-247).
 ///
 /// This replaces the older PLS formula from the 2009 paper.  fpocket's
@@ -160,8 +176,11 @@ pub fn normalizeDescriptors(
 ///
 /// Uses raw (unnormalized) as_density, convex_hull_volume,
 /// surf_pol_vdw14, and surf_apol_vdw14.  Only nas_norm is normalized.
+/// The SASA terms are scaled by `fpocket_sasa_calibration`.
 pub fn pocketScore(d: types.Descriptors, norms: NormParams) f64 {
-    return -0.03783394 + 0.48461469 * norms.nas_norm + 0.09093926 * d.alpha_density + 0.0004155899 * d.convex_hull_volume - 0.003995233 * d.surf_pol_vdw14 - 0.004072336 * d.surf_apol_vdw14;
+    const pol14 = fpocket_sasa_calibration * d.surf_pol_vdw14;
+    const apol14 = fpocket_sasa_calibration * d.surf_apol_vdw14;
+    return -0.03783394 + 0.48461469 * norms.nas_norm + 0.09093926 * d.alpha_density + 0.0004155899 * d.convex_hull_volume - 0.003995233 * pol14 - 0.004072336 * apol14;
 }
 
 /// Logistic drug-score in (0, 1) — higher means more drug-like.
@@ -170,8 +189,10 @@ pub fn pocketScore(d: types.Descriptors, norms: NormParams) f64 {
 /// Reference: Schmidtke & Barril, "Understanding and predicting druggability.
 /// A high-throughput method for detection of drug binding sites",
 /// J. Med. Chem. 53:5858–5867 (2010), Table 3 — logistic regression coefficients.
+/// The SASA term is scaled by `fpocket_sasa_calibration`.
 pub fn drugScore(d: types.Descriptors, norms: NormParams) f64 {
-    const z = -9.5698768 + 7.479844 * norms.mean_loc_hyd_dens_norm + 0.3696134 * d.max_alpha_distance - 0.04671833 * d.surf_pol_vdw22;
+    const pol22 = fpocket_sasa_calibration * d.surf_pol_vdw22;
+    const z = -9.5698768 + 7.479844 * norms.mean_loc_hyd_dens_norm + 0.3696134 * d.max_alpha_distance - 0.04671833 * pol22;
     return 1.0 / (1.0 + @exp(-z));
 }
 
@@ -373,7 +394,7 @@ test "drug score: known inputs produce known output" {
     //   z = -9.5698768
     //       + 7.479844  * 0.8   =  5.9838752
     //       + 0.3696134 * 20.0  =  7.392268
-    //       - 0.04671833 * 50.0 = -2.3359165
+    //       - 0.04671833 * (0.5 * 100.0) = -2.3359165
     //   z = -9.5698768 + 5.9838752 + 7.392268 - 2.3359165 = 1.4703499
     //   drugScore = 1 / (1 + exp(-1.4703499))
     const norms = NormParams{
@@ -397,7 +418,7 @@ test "drug score: known inputs produce known output" {
         .prop_polar_atoms = 0.0,
         .prop_apolar_alpha = 0.0,
         .flexibility = 0.0,
-        .surf_pol_vdw22 = 50.0,
+        .surf_pol_vdw22 = 100.0,
         .surf_apol_vdw22 = 0.0,
         .surf_vdw22 = 0.0,
         .surf_pol_vdw14 = 0.0,
@@ -417,8 +438,8 @@ test "pocket score: known inputs produce known output" {
     //     + 0.48461469  * 0.6 (nas_norm)       = 0.290768814
     //     + 0.09093926  * 1.5 (alpha_density)   = 0.13640889
     //     + 0.0004155899 * 500.0 (volume)       = 0.20779495
-    //     - 0.003995233 * 30.0 (surf_pol_vdw14) = -0.11985699
-    //     - 0.004072336 * 20.0 (surf_apol_vdw14)= -0.08144672
+    //     - 0.003995233 * 0.5 * 60.0 (surf_pol_vdw14) = -0.11985699
+    //     - 0.004072336 * 0.5 * 40.0 (surf_apol_vdw14)= -0.08144672
     const norms = NormParams{
         .nas_norm = 0.6,
         .prop_asapol_norm = 0.3,
@@ -443,9 +464,9 @@ test "pocket score: known inputs produce known output" {
         .surf_pol_vdw22 = 0.0,
         .surf_apol_vdw22 = 0.0,
         .surf_vdw22 = 0.0,
-        .surf_pol_vdw14 = 30.0,
-        .surf_apol_vdw14 = 20.0,
-        .surf_vdw14 = 50.0,
+        .surf_pol_vdw14 = 60.0,
+        .surf_apol_vdw14 = 40.0,
+        .surf_vdw14 = 100.0,
         .aa_composition = @splat(0),
         .convex_hull_volume = 500.0,
     };

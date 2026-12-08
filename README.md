@@ -93,10 +93,13 @@ rounding boundary. See `plans/notes/fpocket-verification-patches-README.md`.
   shrunk by 1.6 Å, the region fpocket's Monte Carlo estimate samples.
   `--volume mc` keeps the estimate, with fpocket's bounding box bug fixed and
   a seed per pocket. fpocket's own estimate scatters by 1.5-2% (95th
-  percentile) around the exact value, without bias. Open: ztopo's
-  union-of-balls volume is off by up to about 2% on rare pockets with
-  near-coincident spheres (2 of about 1000 checked); a fix in ztopo is
-  pending.
+  percentile) around the exact value, without bias. The exact value comes
+  from ztopo's `measure.unionOfBallsOf`, which perturbs each squared radius
+  by at most a relative 2^-27 (volume within about 1e-8). When ztopo cannot
+  vouch for a result (`error.Unreliable`) or rejects the input, the pocket
+  gets the Monte Carlo estimate and `volume_method` says `monte_carlo`. On
+  the 4390 pockets of the nine benchmark structures no pocket fell back,
+  and every exact volume agrees with a grid quadrature to 4e-6.
 - **mmCIF input** uses the same radii as PDB input, and HETATM atoms bury
   surface for every input path, batch mode included.
 - **Residues** are told apart by chain and number.
@@ -108,33 +111,33 @@ Apple M4 (4 performance + 6 efficiency cores, 32 GB), macOS, ReleaseFast.
 `zpocket-bench` wall time of the pipeline (triangulation to ranking; read,
 parse and output excluded), minimum over the iterations given. Inputs:
 `test_data/mini_bench/*.pdb` and the wwPDB mmCIF files of 1ss8, 1aon, 1jj2
-and 4v6x. Measured while other jobs kept about four cores busy (load
-average 6-7), so the 10-thread column is pessimistic.
+and 4v6x. Measured while other jobs kept about three cores busy (load
+average about 3), so the 10-thread column is somewhat pessimistic.
 
 | structure | atoms | pockets | 1 thread (ms) | 10 threads (ms) | triangulation (ms) |
 |---|---|---|---|---|---|
-| tiny | 122 | 1 | 0.2 | 0.2 | 0.2 |
-| small | 440 | 4 | 1.2 | 1.3 | 0.7 |
-| medium | 2122 | 15 | 7.2 | 5.6 | 3.4 |
-| large | 5804 | 52 | 24.1 | 13.2 | 10.4 |
-| huge | 17331 | 151 | 74.4 | 43.0 | 29.2 |
-| 1ss8 | 26957 | 283 | 151.1 | 67.8 | 48.4 |
-| 1aon | 58674 | 739 | 378.3 | 164.4 | 98.9 |
-| 1jj2 | 90418 | 781 | 821.1 | 324.3 | 157.1 |
-| 4v6x | 237685 | 2364 | 2094.5 | 805.5 | 378.4 |
+| tiny | 122 | 1 | 0.2 | 0.2 | 0.1 |
+| small | 440 | 4 | 1.2 | 0.9 | 0.5 |
+| medium | 2122 | 15 | 7.4 | 4.8 | 3.1 |
+| large | 5804 | 52 | 24.0 | 13.1 | 8.7 |
+| huge | 17331 | 151 | 70.5 | 39.4 | 25.2 |
+| 1ss8 | 26957 | 283 | 142.0 | 66.6 | 40.4 |
+| 1aon | 58674 | 739 | 361.2 | 151.7 | 86.6 |
+| 1jj2 | 90418 | 781 | 746.8 | 295.1 | 134.5 |
+| 4v6x | 237685 | 2364 | 2140.3 | 772.1 | 366.2 |
 
 The triangulation (ztopo, single-threaded) is the same with any thread
-count; with 10 threads it is 46-73% of the wall time from huge upwards.
-With one thread the per-pocket descriptors are the largest part (53-74%
-from huge upwards): the exact volume (about 23-29% of the total) and the two
-SASA passes (18-32%). Parsing (not in the table) reads the file once for
-both atom sets: 21 ms on 1aon, 79 ms on 4v6x.
+count; with 10 threads it is 46-64% of the wall time from huge upwards.
+With one thread the per-pocket descriptors are the largest part (56-76%
+from huge upwards): the exact volume (27-33% of the total) and the two
+SASA passes (17-32%). Parsing (not in the table) reads the file once for
+both atom sets: 17 ms on 1aon, 69 ms on 4v6x.
 
 For reference, the patched fpocket (single-threaded, writing its output
-directory, same machine load) took 0.65 s on medium, 7.3 s on huge, 14.8 s
-on 1ss8 and 58 s on 1aon; `zpocket` in directory mode took 0.02 s, 0.16 s,
-0.29 s and 0.80 s with 1 thread, and 0.02 s, 0.13 s, 0.23 s and 0.60 s with
-10.
+directory, measured at a load average of about 7) took 0.65 s on medium,
+7.3 s on huge, 14.8 s on 1ss8 and 58 s on 1aon; `zpocket` in directory mode
+took 0.02 s, 0.14 s, 0.28 s and 0.72 s with 1 thread, and 0.02 s, 0.11 s,
+0.20 s and 0.47 s with 10.
 
 Reproduce:
 

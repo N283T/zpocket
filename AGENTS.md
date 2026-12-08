@@ -28,7 +28,7 @@ bug-for-bug port.
 | single-linkage clustering through a cell list | `clustering`, `spatial` |
 | pockets: minimum size, grouping | `pocket` |
 | descriptors per kept cluster, in parallel (`--threads`) | `descriptors`, `sasa`, `convex_hull` |
-| volume: exact union of spheres shrunk by 1.6 Å (default) or Monte Carlo | `descriptors` (ztopo `measure.unionOfBalls`) |
+| volume: exact union of spheres shrunk by 1.6 Å (default) or Monte Carlo | `descriptors` (ztopo `measure.unionOfBallsOf`) |
 | normalisation, scores, quality filter, ranking | `scoring`, `pocket` |
 | output: fpocket-style directory, `--json`, batch JSON Lines, md CSV | `fpocket_output`, `*_writer` |
 
@@ -89,9 +89,15 @@ cd proofs && lake build
   scales the SASA terms of `pocketScore` and `drugScore` back to the halved
   areas the weights were fitted on. Reported SASA is not scaled. Remove the
   constant only together with refitted weights.
-- **Exact volume.** ztopo's union-of-balls volume is occasionally wrong by up
-  to about 2% on pockets with near-coincident spheres (2 of about 1000
-  pockets checked against quadrature). `--volume mc` is the cross-check.
+- **Exact volume.** One call, `ztopo.measure.unionOfBallsOf(points,
+  weights)`; it triangulates, builds the dual complex and measures with the
+  same (relatively perturbed) weights. Every error, `error.Unreliable`
+  included, must fall back to Monte Carlo with `volume_method =
+  monte_carlo`; never report a flagged value as exact. Do not go back to the
+  separate `regular.triangulate`, `alpha.buildCells`, `measure.unionOfBalls`
+  sequence: its triangulation perturbs weights the measure does not see.
+  Tests compare against closed forms within 1.5 * 2^-27 relative, and a
+  pocket of huge.pdb with nearly flat tetrahedra against quadrature.
 - **Grid scans and the proofs.** `linkNearPairs` and
   `collectSurroundingAtomsGrid` are only correct because of the theorems in
   `proofs/`. Keep: the same float expression in the grid scan and the

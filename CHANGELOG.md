@@ -12,8 +12,8 @@
   rank 1 or 2 on the test set, top-10 overlap 3-9 of 10).
 - `volume` is the exact volume of the union of the alpha spheres shrunk by
   1.6 Å (ztopo) instead of a Monte Carlo estimate. New JSON field
-  `volume_method` (`exact`, or `monte_carlo` when requested or when ztopo
-  rejects a pocket).
+  `volume_method` (`exact`, or `monte_carlo` when requested, or when ztopo
+  rejects a pocket's spheres or cannot vouch for the result).
 - Zig 0.17.1 is required; ztopo (`../ztopo`) is a path dependency; ztraj's
   `ztraj-io` reads XTC/DCD.
 
@@ -35,6 +35,11 @@
   the range of ztopo's exact predicates are an error (`InputOutOfRange`) for
   the atom triangulation, and fall back to the flagged Monte Carlo estimate
   for a pocket's exact volume.
+- Exact volume through ztopo's `measure.unionOfBallsOf`, which flags what it
+  cannot certify (`error.Unreliable`, then the Monte Carlo fallback). Fixes
+  pockets whose nearly flat tetrahedra got wrong orthospheres: up to 15% low
+  on 4v6x, 0.9% on huge. Other volumes move by about 1e-8 relative (the
+  weight perturbation). The volume stage is about 23% slower.
 - PDB and mmCIF input is parsed once for both atom sets (detection and SASA
   burial) instead of twice.
 - 4v6x (238k atoms): 55 s to 2.1 s with one thread, 0.8 s with ten.
@@ -68,8 +73,6 @@
 
 - Refit the pocket and drug score weights on corrected SASA, then drop
   `fpocket_sasa_calibration`.
-- ztopo's union-of-balls volume is wrong by up to about 2% on rare pockets
-  with near-coincident spheres; the fix is pending in ztopo.
 
 Earlier unreleased changes, before the ztopo port:
 

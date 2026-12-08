@@ -26,37 +26,38 @@ const BoundingBox = struct {
     }
 };
 
-/// Compute bounding box that encompasses all sphere centers ± (radius + correction).
+/// Bounding box of the corrected spheres: centre ± |radius + correction|
+/// per axis, the region a point must lie in to pass `isInsidePocket`.
 ///
-/// Replicates fpocket's bounding box logic in get_verts_volume_ptr (voronoi.c:1166-1197),
-/// including the if/else-if pattern where updating min in one dimension skips the max
-/// check for that same vertex.
+/// fpocket's box (voronoi.c:1166-1197) differs in two ways, both fixed here:
+/// an else-if skips the max update whenever the min moved, which can cut off
+/// part of the pocket, and the min is `c - r + correction`, 2|correction|
+/// lower than needed.
 fn computeBoundingBox(spheres: []const types.AlphaSphere, indices: []const u32, correction: f64) BoundingBox {
     std.debug.assert(indices.len > 0);
-    var bb: BoundingBox = undefined;
-
-    for (indices, 0..) |idx, i| {
+    var bb: BoundingBox = .{ .min = @splat(std.math.inf(f64)), .max = @splat(-std.math.inf(f64)) };
+    for (indices) |idx| {
         const s = &spheres[idx];
-        if (i == 0) {
-            for (0..3) |d| {
-                bb.min[d] = s.center[d] - s.radius + correction;
-                bb.max[d] = s.center[d] + s.radius + correction;
-            }
-        } else {
-            for (0..3) |d| {
-                const lo = s.center[d] - s.radius + correction;
-                if (bb.min[d] > lo) {
-                    bb.min[d] = lo;
-                } else {
-                    const hi = s.center[d] + s.radius + correction;
-                    if (bb.max[d] < hi) {
-                        bb.max[d] = hi;
-                    }
-                }
-            }
+        const r = @abs(s.radius + correction);
+        for (0..3) |d| {
+            bb.min[d] = @min(bb.min[d], s.center[d] - r);
+            bb.max[d] = @max(bb.max[d], s.center[d] + r);
         }
     }
     return bb;
+}
+
+/// PRNG seed for a pocket's Monte Carlo volume, derived from its spheres so
+/// that pockets do not share one sample set and the result does not depend
+/// on thread count or pocket order.
+fn monteCarloSeed(spheres: []const types.AlphaSphere, indices: []const u32) u64 {
+    var h = std.hash.Wyhash.init(0);
+    for (indices) |idx| {
+        const s = &spheres[idx];
+        for (s.center) |c| h.update(std.mem.asBytes(&c));
+        h.update(std.mem.asBytes(&s.radius));
+    }
+    return h.final();
 }
 
 /// Return true if point p is inside any corrected sphere in the pocket.
@@ -338,11 +339,11 @@ pub fn calcVolumeExact(
 
 /// Estimate pocket volume via Monte Carlo sampling.
 ///
-/// Matches fpocket's get_verts_volume_ptr (voronoi.c:1150-1233):
-///   - Each alpha sphere radius is shrunk by 1.6 Å (correct = -1.6) for both
-///     the bounding box and point-in-sphere check.
-///   - Averages 100 repetitions of mc_iterations samples each.
-///   - Uses a fixed PRNG seed for reproducibility (fpocket uses time-seeded rand()).
+/// Follows fpocket's get_verts_volume_ptr (voronoi.c:1150-1233): each alpha
+/// sphere radius is shrunk by 1.6 Å, and the result averages 100 repetitions
+/// of mc_iterations samples each. Differences: the bounding box is the
+/// corrected one (see `computeBoundingBox`), and the PRNG seed comes from
+/// the pocket's spheres (fpocket uses time-seeded rand()).
 fn calcVolumeMC(
     spheres: []const types.AlphaSphere,
     indices: []const u32,
@@ -359,7 +360,7 @@ fn calcVolumeMC(
     // fpocket averages 100 repetitions (nreps=100 in voronoi.c:1161).
     const nreps: u32 = 100;
 
-    var prng = std.Random.DefaultPrng.init(42);
+    var prng = std.Random.DefaultPrng.init(monteCarloSeed(spheres, indices));
     const rng = prng.random();
 
     var sum_volume: f64 = 0.0;
@@ -754,6 +755,29 @@ test "volume MC: single sphere at origin (corrected radius)" {
     const tol = expected * 0.15;
     try std.testing.expect(vol >= expected - tol);
     try std.testing.expect(vol <= expected + tol);
+}
+
+test "volume MC: bounding box covers every corrected sphere" {
+    // The second sphere lowers the x min and raises the x max at once;
+    // fpocket's else-if would skip the max update.
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 0.5, 0, 0 }, .radius = 5.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+    const bb = computeBoundingBox(&spheres, &.{ 0, 1 }, volume_correction);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5 - 3.4), bb.min[0], 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5 + 3.4), bb.max[0], 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, -3.4), bb.min[1], 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.4), bb.max[2], 1e-12);
+}
+
+test "volume MC: seed depends on the pocket's spheres" {
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+        .{ .center = .{ 1, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = true },
+    };
+    try std.testing.expectEqual(monteCarloSeed(&spheres, &.{0}), monteCarloSeed(&spheres, &.{0}));
+    try std.testing.expect(monteCarloSeed(&spheres, &.{0}) != monteCarloSeed(&spheres, &.{1}));
 }
 
 test "hydrophobicity_score: ALA and PHE" {

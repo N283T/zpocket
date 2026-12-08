@@ -1,0 +1,16 @@
+name = "zpocket_proofs"
+version = "0.1.0"
+defaultTargets = ["ZpocketProofs"]
+
+[leanOptions]
+pp.unicode.fun = true
+relaxedAutoImplicit = false
+autoImplicit = false
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.36.0"
+
+[[lean_lib]]
+name = "ZpocketProofs"

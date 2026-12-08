@@ -22,7 +22,7 @@ bug-for-bug port.
 
 | Stage | Module |
 |---|---|
-| parse: ATOM records for detection; ATOM + non-water HETATM for SASA burial (`cli.parseSasaAtoms`) | `pdb_reader`, `mmcif_reader`, `json_reader` |
+| parse: ATOM records for detection; ATOM + non-water HETATM for SASA burial (one pass: `cli.parseAtoms`) | `pdb_reader`, `mmcif_reader`, `json_reader` |
 | Delaunay triangulation of atom centres | `triangulation` (ztopo `regular.triangulate`) |
 | alpha spheres: circumsphere radius filter, B-factor, barycentre and polarity filters | `voronoi` |
 | single-linkage clustering through a cell list | `clustering`, `spatial` |

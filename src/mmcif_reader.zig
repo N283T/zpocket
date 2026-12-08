@@ -48,6 +48,39 @@ pub fn parseMmcifAtomDataEx(
     source: []const u8,
     include_hetatm: bool,
 ) (ParseError || std.mem.Allocator.Error)!types.AtomData {
+    var sinks = [_]Sink{.{ .include_hetatm = include_hetatm }};
+    defer sinks[0].atoms.deinit(allocator);
+    try parseInto(allocator, source, &sinks);
+    if (sinks[0].atoms.len() == 0) return ParseError.NoAtomsFound;
+    return sinks[0].atoms.toOwned(allocator);
+}
+
+/// Parse both atom sets in one pass: `detection` as `parseMmcifAtomData`
+/// returns it, `sasa` as `parseMmcifAtomDataEx(.., true)` does. Each set
+/// keeps its own first alternate location, exactly as two separate parses
+/// would.
+///
+/// The caller owns the returned `AtomSets` and must call `deinit()` on it.
+pub fn parseMmcifAtomSets(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+) (ParseError || std.mem.Allocator.Error)!types.AtomSets {
+    var sinks = [_]Sink{ .{ .include_hetatm = false }, .{ .include_hetatm = true } };
+    defer for (&sinks) |*sink| sink.atoms.deinit(allocator);
+    try parseInto(allocator, source, &sinks);
+    if (sinks[0].atoms.len() == 0 or sinks[1].atoms.len() == 0) return ParseError.NoAtomsFound;
+    var detection = try sinks[0].atoms.toOwned(allocator);
+    errdefer detection.deinit();
+    return .{ .detection = detection, .sasa = try sinks[1].atoms.toOwned(allocator) };
+}
+
+/// Find the `_atom_site` loop and append each row's atom to every sink that
+/// takes it.
+fn parseInto(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    sinks: []Sink,
+) (ParseError || std.mem.Allocator.Error)!void {
     var tokenizer = cif.Tokenizer.init(source);
 
     // Phase 1: find the _atom_site loop and collect column indices.
@@ -57,11 +90,20 @@ pub fn parseMmcifAtomDataEx(
         return ParseError.MissingCoordinateField;
     }
 
-    // Phase 2: parse row values and build SoA arrays.
-    return parseAtomData(allocator, &tokenizer, loop_info.columns, loop_info.num_cols, include_hetatm);
+    // Phase 2: parse row values into the sinks.
+    try parseRows(allocator, &tokenizer, loop_info.columns, loop_info.num_cols, sinks);
 }
 
 // ===== Private types =====
+
+/// An atom set being collected: ATOM rows, plus HETATM ones if
+/// `include_hetatm`, with its own alternate-location state.
+const Sink = struct {
+    include_hetatm: bool,
+    /// First non-null alt loc among the rows this sink takes.
+    first_alt_loc: ?u8 = null,
+    atoms: types.AtomDataBuilder = .{},
+};
 
 /// Column indices for every _atom_site field we care about.
 /// All fields are optional; missing columns simply fall back to defaults.
@@ -222,43 +264,19 @@ fn mapColumn(field: []const u8, col_index: usize, cols: *AtomSiteColumns) void {
     }
 }
 
-/// Read loop values and build SoA arrays.
-fn parseAtomData(
+/// Read loop values and append rows to the sinks.
+fn parseRows(
     allocator: std.mem.Allocator,
     tokenizer: *cif.Tokenizer,
     columns: AtomSiteColumns,
     num_cols: usize,
-    include_hetatm: bool,
-) (ParseError || std.mem.Allocator.Error)!types.AtomData {
-    var x_list: std.ArrayListUnmanaged(f64) = .empty;
-    defer x_list.deinit(allocator);
-    var y_list: std.ArrayListUnmanaged(f64) = .empty;
-    defer y_list.deinit(allocator);
-    var z_list: std.ArrayListUnmanaged(f64) = .empty;
-    defer z_list.deinit(allocator);
-    var vdw_list: std.ArrayListUnmanaged(f64) = .empty;
-    defer vdw_list.deinit(allocator);
-    var bfac_list: std.ArrayListUnmanaged(f64) = .empty;
-    defer bfac_list.deinit(allocator);
-    var aname_list: std.ArrayListUnmanaged(types.FixedString4) = .empty;
-    defer aname_list.deinit(allocator);
-    var rname_list: std.ArrayListUnmanaged(types.FixedString5) = .empty;
-    defer rname_list.deinit(allocator);
-    var chain_list: std.ArrayListUnmanaged(types.FixedString4) = .empty;
-    defer chain_list.deinit(allocator);
-    var rnum_list: std.ArrayListUnmanaged(i32) = .empty;
-    defer rnum_list.deinit(allocator);
-    var elem_list: std.ArrayListUnmanaged(u8) = .empty;
-    defer elem_list.deinit(allocator);
-    var polar_list: std.ArrayListUnmanaged(bool) = .empty;
-    defer polar_list.deinit(allocator);
-
+    sinks: []Sink,
+) std.mem.Allocator.Error!void {
     // Temporary row buffer: holds column values for the current row.
     var row_values = try allocator.alloc([]const u8, num_cols);
     defer allocator.free(row_values);
 
     var col: usize = 0;
-    var first_alt_loc: ?u8 = null; // first non-null alt loc seen
 
     while (true) {
         const token = tokenizer.next();
@@ -270,24 +288,7 @@ fn parseAtomData(
 
                 if (col >= num_cols) {
                     // Full row assembled — apply filters and optionally append.
-                    try processRow(
-                        allocator,
-                        row_values,
-                        columns,
-                        include_hetatm,
-                        &first_alt_loc,
-                        &x_list,
-                        &y_list,
-                        &z_list,
-                        &vdw_list,
-                        &bfac_list,
-                        &aname_list,
-                        &rname_list,
-                        &chain_list,
-                        &rnum_list,
-                        &elem_list,
-                        &polar_list,
-                    );
+                    try processRow(allocator, row_values, columns, sinks);
                     col = 0;
                 }
             },
@@ -297,78 +298,31 @@ fn parseAtomData(
             .save_begin, .save_end => {},
         }
     }
-
-    if (x_list.items.len == 0) {
-        return ParseError.NoAtomsFound;
-    }
-
-    // Convert lists to owned slices with a careful errdefer chain so that
-    // partially-built AtomData is cleaned up on allocation failure.
-    const x = try x_list.toOwnedSlice(allocator);
-    errdefer allocator.free(x);
-    const y = try y_list.toOwnedSlice(allocator);
-    errdefer allocator.free(y);
-    const z = try z_list.toOwnedSlice(allocator);
-    errdefer allocator.free(z);
-    const vdw = try vdw_list.toOwnedSlice(allocator);
-    errdefer allocator.free(vdw);
-    const bfac = try bfac_list.toOwnedSlice(allocator);
-    errdefer allocator.free(bfac);
-    const aname = try aname_list.toOwnedSlice(allocator);
-    errdefer allocator.free(aname);
-    const rname = try rname_list.toOwnedSlice(allocator);
-    errdefer allocator.free(rname);
-    const chain = try chain_list.toOwnedSlice(allocator);
-    errdefer allocator.free(chain);
-    const rnum = try rnum_list.toOwnedSlice(allocator);
-    errdefer allocator.free(rnum);
-    const elem = try elem_list.toOwnedSlice(allocator);
-    errdefer allocator.free(elem);
-    const polar = try polar_list.toOwnedSlice(allocator);
-    errdefer allocator.free(polar);
-
-    return types.AtomData{
-        .x = x,
-        .y = y,
-        .z = z,
-        .vdw_radius = vdw,
-        .bfactor = bfac,
-        .atom_name = aname,
-        .residue_name = rname,
-        .chain_id = chain,
-        .residue_num = rnum,
-        .element = elem,
-        .is_polar = polar,
-        .allocator = allocator,
-    };
 }
 
-/// Apply all filters for one row and, if it passes, append to the SoA lists.
+/// Bit set of the sinks (at most two) that take the current row.
+const SinkMask = u2;
+
+/// Apply all filters for one row and append it to each sink that takes it.
 fn processRow(
     allocator: std.mem.Allocator,
     row: []const []const u8,
     cols: AtomSiteColumns,
-    include_hetatm: bool,
-    first_alt_loc: *?u8,
-    x_list: *std.ArrayListUnmanaged(f64),
-    y_list: *std.ArrayListUnmanaged(f64),
-    z_list: *std.ArrayListUnmanaged(f64),
-    vdw_list: *std.ArrayListUnmanaged(f64),
-    bfac_list: *std.ArrayListUnmanaged(f64),
-    aname_list: *std.ArrayListUnmanaged(types.FixedString4),
-    rname_list: *std.ArrayListUnmanaged(types.FixedString5),
-    chain_list: *std.ArrayListUnmanaged(types.FixedString4),
-    rnum_list: *std.ArrayListUnmanaged(i32),
-    elem_list: *std.ArrayListUnmanaged(u8),
-    polar_list: *std.ArrayListUnmanaged(bool),
+    sinks: []Sink,
 ) !void {
-    // --- Filter 1: ATOM only, or ATOM and HETATM ---
-    if (cols.group_pdb) |gc| {
-        const group = row[gc];
-        const keep = std.mem.eql(u8, group, "ATOM") or
-            (include_hetatm and std.mem.eql(u8, group, "HETATM"));
-        if (!keep) return;
+    std.debug.assert(sinks.len <= @bitSizeOf(SinkMask));
+
+    // --- Filter 1: ATOM only, or ATOM and HETATM (per sink) ---
+    var takers: SinkMask = 0;
+    for (sinks, 0..) |sink, i| {
+        const keep = if (cols.group_pdb) |gc|
+            std.mem.eql(u8, row[gc], "ATOM") or
+                (sink.include_hetatm and std.mem.eql(u8, row[gc], "HETATM"))
+        else
+            true;
+        if (keep) takers |= @as(SinkMask, 1) << @intCast(i);
     }
+    if (takers == 0) return;
 
     // --- Filter 2: element / hydrogen / deuterium ---
     var atomic_num: u8 = 0;
@@ -384,16 +338,21 @@ fn processRow(
     if (atomic_num == 0) return;
     if (atomic_num == 1) return; // hydrogen
 
-    // --- Filter 3: alt loc ---
+    // --- Filter 3: alt loc (per sink, against its own first alt loc) ---
     if (cols.label_alt_id) |ac| {
         const alt = row[ac];
         if (!cif.isNull(alt) and alt.len > 0) {
             const alt_char = alt[0];
-            if (first_alt_loc.*) |first| {
-                if (alt_char != first) return;
-            } else {
-                first_alt_loc.* = alt_char;
+            for (sinks, 0..) |*sink, i| {
+                const bit = @as(SinkMask, 1) << @intCast(i);
+                if (takers & bit == 0) continue;
+                if (sink.first_alt_loc) |first| {
+                    if (alt_char != first) takers &= ~bit;
+                } else {
+                    sink.first_alt_loc = alt_char;
+                }
             }
+            if (takers == 0) return;
         }
     }
 
@@ -458,17 +417,22 @@ fn processRow(
         break :blk 0;
     };
 
-    try x_list.append(allocator, x);
-    try y_list.append(allocator, y);
-    try z_list.append(allocator, z);
-    try vdw_list.append(allocator, periodic_table.vdwRadius(atomic_num));
-    try bfac_list.append(allocator, bfactor);
-    try aname_list.append(allocator, types.FixedString4.fromSlice(atom_name));
-    try rname_list.append(allocator, types.FixedString5.fromSlice(residue_name));
-    try chain_list.append(allocator, types.FixedString4.fromSlice(chain_id));
-    try rnum_list.append(allocator, residue_num);
-    try elem_list.append(allocator, atomic_num);
-    try polar_list.append(allocator, periodic_table.electronegativity(atomic_num) >= 2.8);
+    const atom: types.AtomDataBuilder.Atom = .{
+        .x = x,
+        .y = y,
+        .z = z,
+        .vdw_radius = periodic_table.vdwRadius(atomic_num),
+        .bfactor = bfactor,
+        .atom_name = types.FixedString4.fromSlice(atom_name),
+        .residue_name = types.FixedString5.fromSlice(residue_name),
+        .chain_id = types.FixedString4.fromSlice(chain_id),
+        .residue_num = residue_num,
+        .element = atomic_num,
+        .is_polar = periodic_table.electronegativity(atomic_num) >= 2.8,
+    };
+    for (sinks, 0..) |*sink, i| {
+        if (takers & (@as(SinkMask, 1) << @intCast(i)) != 0) try sink.atoms.append(allocator, atom);
+    }
 }
 
 // ===== Utility helpers =====
@@ -893,4 +857,67 @@ test "startsWithIgnoreCase: basic" {
     try std.testing.expect(startsWithIgnoreCase("_ATOM_SITE.Cartn_x", "_atom_site."));
     try std.testing.expect(!startsWithIgnoreCase("_cell.length_a", "_atom_site."));
     try std.testing.expect(!startsWithIgnoreCase("_atom", "_atom_site."));
+}
+
+test "parseMmcifAtomSets: each set keeps its own first alt loc" {
+    const allocator = std.testing.allocator;
+    // The first alt-loc row is a HETATM with alt B: the HETATM-inclusive set
+    // then keeps alt B, the ATOM-only set (which never sees that row) alt A,
+    // exactly as two separate parses do.
+    const source =
+        \\data_TEST
+        \\loop_
+        \\_atom_site.group_PDB
+        \\_atom_site.type_symbol
+        \\_atom_site.label_atom_id
+        \\_atom_site.label_comp_id
+        \\_atom_site.label_alt_id
+        \\_atom_site.Cartn_x
+        \\_atom_site.Cartn_y
+        \\_atom_site.Cartn_z
+        \\HETATM C C1  LIG B 8.000 8.000 8.000
+        \\ATOM   N N   ALA . 11.104 6.134 -6.504
+        \\ATOM   C CA  ALA A 11.639 6.071 -5.147
+        \\ATOM   C CA  ALA B 11.700 6.100 -5.200
+        \\HETATM O O   HOH . 5.000 5.000 5.000
+        \\HETATM C C2  LIG . 9.000 8.000 8.000
+        \\#
+    ;
+
+    var sets = try parseMmcifAtomSets(allocator, source);
+    defer sets.deinit();
+    var detection = try parseMmcifAtomData(allocator, source);
+    defer detection.deinit();
+    var sasa = try parseMmcifAtomDataEx(allocator, source, true);
+    defer sasa.deinit();
+
+    try types.expectEqualAtomData(detection, sets.detection);
+    try types.expectEqualAtomData(sasa, sets.sasa);
+    // ATOM-only: N, CA(A). Inclusive: C1(B), N, CA(B), C2.
+    try std.testing.expectEqual(@as(usize, 2), sets.detection.atomCount());
+    try std.testing.expectEqual(@as(f64, 11.639), sets.detection.x[1]);
+    try std.testing.expectEqual(@as(usize, 4), sets.sasa.atomCount());
+    try std.testing.expectEqual(@as(f64, 11.700), sets.sasa.x[2]);
+}
+
+test "parseMmcifAtomSets: no group_PDB column puts every row in both sets" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\data_TEST
+        \\loop_
+        \\_atom_site.type_symbol
+        \\_atom_site.label_atom_id
+        \\_atom_site.label_comp_id
+        \\_atom_site.Cartn_x
+        \\_atom_site.Cartn_y
+        \\_atom_site.Cartn_z
+        \\N N  ALA 11.104 6.134 -6.504
+        \\C C1 LIG 8.000 8.000 8.000
+        \\#
+    ;
+
+    var sets = try parseMmcifAtomSets(allocator, source);
+    defer sets.deinit();
+    try std.testing.expectEqual(@as(usize, 2), sets.detection.atomCount());
+    try types.expectEqualAtomData(sets.detection, sets.sasa);
 }

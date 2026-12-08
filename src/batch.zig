@@ -178,15 +178,10 @@ fn processOneFileToBytes(
 
     // Parse atom data.
     const format = cli.detectFormat(path);
-    var atoms = switch (format) {
-        .pdb => try zpocket.pdb_reader.parsePdbAtomData(work_allocator, file_bytes),
-        .mmcif => try zpocket.mmcif_reader.parseMmcifAtomData(work_allocator, file_bytes),
-        .json => try zpocket.json_reader.parseAtomData(work_allocator, file_bytes),
-    };
-    defer atoms.deinit();
-    var sasa_atoms_owned = try cli.parseSasaAtoms(work_allocator, format, file_bytes);
-    defer if (sasa_atoms_owned) |*sa| sa.deinit();
-    const sasa_atoms = if (sasa_atoms_owned) |sa| sa else atoms;
+    var parsed = try cli.parseAtoms(work_allocator, format, file_bytes);
+    defer parsed.deinit();
+    const atoms = parsed.detection;
+    const sasa_atoms = parsed.sasa();
 
     // Run the pocket-detection pipeline.
     var result = try zpocket.pipeline.detectPockets(work_allocator, atoms, sasa_atoms, params);
@@ -466,15 +461,10 @@ fn processOneFile(
 
     // Parse atom data.
     const format = cli.detectFormat(path);
-    var atoms = switch (format) {
-        .pdb => try zpocket.pdb_reader.parsePdbAtomData(allocator, file_bytes),
-        .mmcif => try zpocket.mmcif_reader.parseMmcifAtomData(allocator, file_bytes),
-        .json => try zpocket.json_reader.parseAtomData(allocator, file_bytes),
-    };
-    defer atoms.deinit();
-    var sasa_atoms_owned = try cli.parseSasaAtoms(allocator, format, file_bytes);
-    defer if (sasa_atoms_owned) |*sa| sa.deinit();
-    const sasa_atoms = if (sasa_atoms_owned) |sa| sa else atoms;
+    var parsed = try cli.parseAtoms(allocator, format, file_bytes);
+    defer parsed.deinit();
+    const atoms = parsed.detection;
+    const sasa_atoms = parsed.sasa();
 
     // Run the pocket-detection pipeline.
     var result = try zpocket.pipeline.detectPockets(allocator, atoms, sasa_atoms, params);

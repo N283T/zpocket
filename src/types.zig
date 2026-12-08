@@ -130,6 +130,98 @@ pub const AtomData = struct {
     }
 };
 
+/// The two atom sets of one structure: ATOM records for pocket detection,
+/// and ATOM plus non-water HETATM records for SASA burial (fpocket's
+/// pdb_w_lig). Both come from a single pass over the file.
+pub const AtomSets = struct {
+    detection: AtomData,
+    sasa: AtomData,
+
+    pub fn deinit(self: *AtomSets) void {
+        self.detection.deinit();
+        self.sasa.deinit();
+        self.* = undefined;
+    }
+};
+
+/// Growable Structure-of-Arrays lists that become an `AtomData`.
+pub const AtomDataBuilder = struct {
+    x: std.ArrayListUnmanaged(f64) = .empty,
+    y: std.ArrayListUnmanaged(f64) = .empty,
+    z: std.ArrayListUnmanaged(f64) = .empty,
+    vdw_radius: std.ArrayListUnmanaged(f64) = .empty,
+    bfactor: std.ArrayListUnmanaged(f64) = .empty,
+    atom_name: std.ArrayListUnmanaged(FixedString4) = .empty,
+    residue_name: std.ArrayListUnmanaged(FixedString5) = .empty,
+    chain_id: std.ArrayListUnmanaged(FixedString4) = .empty,
+    residue_num: std.ArrayListUnmanaged(i32) = .empty,
+    element: std.ArrayListUnmanaged(u8) = .empty,
+    is_polar: std.ArrayListUnmanaged(bool) = .empty,
+
+    const builder_fields = @typeInfo(AtomDataBuilder).@"struct".field_names;
+
+    /// One atom's fields.
+    pub const Atom = struct {
+        x: f64,
+        y: f64,
+        z: f64,
+        vdw_radius: f64,
+        bfactor: f64,
+        atom_name: FixedString4,
+        residue_name: FixedString5,
+        chain_id: FixedString4,
+        residue_num: i32,
+        element: u8,
+        is_polar: bool,
+    };
+
+    pub fn len(self: AtomDataBuilder) usize {
+        return self.x.items.len;
+    }
+
+    pub fn ensureTotalCapacity(self: *AtomDataBuilder, allocator: std.mem.Allocator, n: usize) std.mem.Allocator.Error!void {
+        inline for (builder_fields) |name| {
+            try @field(self, name).ensureTotalCapacity(allocator, n);
+        }
+    }
+
+    pub fn append(self: *AtomDataBuilder, allocator: std.mem.Allocator, atom: Atom) std.mem.Allocator.Error!void {
+        inline for (builder_fields) |name| {
+            try @field(self, name).append(allocator, @field(atom, name));
+        }
+    }
+
+    pub fn deinit(self: *AtomDataBuilder, allocator: std.mem.Allocator) void {
+        inline for (builder_fields) |name| {
+            @field(self, name).deinit(allocator);
+        }
+        self.* = undefined;
+    }
+
+    /// Move the lists into an `AtomData` owned by the caller. The builder is
+    /// left empty (still valid for `deinit`).
+    pub fn toOwned(self: *AtomDataBuilder, allocator: std.mem.Allocator) std.mem.Allocator.Error!AtomData {
+        var result: AtomData = undefined;
+        result.allocator = allocator;
+        var done: usize = 0;
+        errdefer inline for (builder_fields, 0..) |name, i| {
+            if (i < done) allocator.free(@field(result, name));
+        };
+        inline for (builder_fields) |name| {
+            @field(result, name) = try @field(self, name).toOwnedSlice(allocator);
+            done += 1;
+        }
+        return result;
+    }
+};
+
+/// Test helper: fail unless `a` and `b` hold the same atoms, field by field.
+pub fn expectEqualAtomData(a: AtomData, b: AtomData) !void {
+    inline for (@typeInfo(AtomDataBuilder).@"struct".field_names) |name| {
+        try std.testing.expectEqualSlices(@typeInfo(@TypeOf(@field(a, name))).pointer.child, @field(a, name), @field(b, name));
+    }
+}
+
 /// A Voronoi alpha sphere used in pocket detection.
 /// Each sphere is the circumsphere of a Delaunay tetrahedron formed by four neighboring atoms.
 pub const AlphaSphere = struct {
@@ -522,4 +614,30 @@ test "AtomData deinit no leaks" {
 
     // deinit frees all slices; std.testing.allocator detects leaks
     data.deinit();
+}
+
+test "AtomDataBuilder: toOwned moves the atoms and leaves the builder empty" {
+    const allocator = std.testing.allocator;
+    var builder: AtomDataBuilder = .{};
+    defer builder.deinit(allocator);
+    try builder.append(allocator, .{
+        .x = 1,
+        .y = 2,
+        .z = 3,
+        .vdw_radius = 1.7,
+        .bfactor = 10,
+        .atom_name = FixedString4.fromSlice("CA"),
+        .residue_name = FixedString5.fromSlice("ALA"),
+        .chain_id = FixedString4.fromSlice("A"),
+        .residue_num = 7,
+        .element = 6,
+        .is_polar = false,
+    });
+    var data = try builder.toOwned(allocator);
+    defer data.deinit();
+    try std.testing.expectEqual(@as(usize, 0), builder.len());
+    try std.testing.expectEqual(@as(usize, 1), data.atomCount());
+    try std.testing.expectEqual(@as(f64, 2), data.y[0]);
+    try std.testing.expectEqualStrings("ALA", data.residue_name[0].slice());
+    try std.testing.expectEqual(@as(i32, 7), data.residue_num[0]);
 }

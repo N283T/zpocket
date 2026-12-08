@@ -57,18 +57,11 @@ pub fn main(init: std.process.Init) !void {
     lap.mark(.read);
 
     const format = zpocket.cli.detectFormat(input_path);
-    var atoms = switch (format) {
-        .pdb => try zpocket.pdb_reader.parsePdbAtomData(gpa, bytes),
-        .mmcif => try zpocket.mmcif_reader.parseMmcifAtomData(gpa, bytes),
-        .json => try zpocket.json_reader.parseAtomData(gpa, bytes),
-    };
-    defer atoms.deinit();
+    var parsed = try zpocket.cli.parseAtoms(gpa, format, bytes);
+    defer parsed.deinit();
+    const atoms = parsed.detection;
+    const sasa_atoms = parsed.sasa();
     lap.mark(.parse);
-
-    var sasa_atoms_owned = try zpocket.cli.parseSasaAtoms(gpa, format, bytes);
-    defer if (sasa_atoms_owned) |*sa| sa.deinit();
-    const sasa_atoms = if (sasa_atoms_owned) |sa| sa else atoms;
-    lap.mark(.parse_sasa_atoms);
 
     const params = zpocket.types.PipelineParams{ .n_threads = n_threads };
 

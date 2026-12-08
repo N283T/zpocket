@@ -176,31 +176,21 @@ pub fn main(init: std.process.Init) !void {
 
     // Parse atom data: auto-detect format from file extension.
     const format = cli.detectFormat(in_path);
-    var atoms = switch (format) {
-        .pdb => zpocket.pdb_reader.parsePdbAtomData(gpa, file_bytes) catch |err| {
-            cli.stderrPrint("error: failed to parse PDB '{s}': {s}\n", .{ in_path, @errorName(err) });
-            std.process.exit(1);
-        },
-        .mmcif => zpocket.mmcif_reader.parseMmcifAtomData(gpa, file_bytes) catch |err| {
-            cli.stderrPrint("error: failed to parse mmCIF '{s}': {s}\n", .{ in_path, @errorName(err) });
-            std.process.exit(1);
-        },
-        .json => zpocket.json_reader.parseAtomData(gpa, file_bytes) catch |err| {
-            cli.stderrPrint("error: failed to parse JSON '{s}': {s}\n", .{ in_path, @errorName(err) });
-            std.process.exit(1);
-        },
-    };
-    defer atoms.deinit();
-    lap.mark(.parse);
-
-    // ATOM plus non-water HETATM records bury surface in the SASA check.
-    var sasa_atoms_owned = cli.parseSasaAtoms(gpa, format, file_bytes) catch |err| {
-        cli.stderrPrint("error: failed to parse HETATM atoms: {s}\n", .{@errorName(err)});
+    // ATOM records for detection; ATOM plus non-water HETATM records bury
+    // surface in the SASA check.
+    var parsed = cli.parseAtoms(gpa, format, file_bytes) catch |err| {
+        const label = switch (format) {
+            .pdb => "PDB",
+            .mmcif => "mmCIF",
+            .json => "JSON",
+        };
+        cli.stderrPrint("error: failed to parse {s} '{s}': {s}\n", .{ label, in_path, @errorName(err) });
         std.process.exit(1);
     };
-    defer if (sasa_atoms_owned) |*sa| sa.deinit();
-    const sasa_atoms = if (sasa_atoms_owned) |sa| sa else atoms;
-    lap.mark(.parse_sasa_atoms);
+    defer parsed.deinit();
+    const atoms = parsed.detection;
+    const sasa_atoms = parsed.sasa();
+    lap.mark(.parse);
 
     // Run the pocket-detection pipeline.
     var result = zpocket.pipeline.detectPocketsTimed(gpa, atoms, sasa_atoms, params, timing) catch |err| {

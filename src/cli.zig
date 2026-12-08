@@ -7,6 +7,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const pdb_reader = @import("pdb_reader.zig");
 const mmcif_reader = @import("mmcif_reader.zig");
+const json_reader = @import("json_reader.zig");
 
 /// Supported input file formats.
 pub const Format = enum { pdb, mmcif, json };
@@ -31,19 +32,38 @@ pub fn detectFormat(path: []const u8) Format {
     return .json;
 }
 
-/// Parse the atom set used for SASA burial: ATOM plus non-water HETATM
-/// records (fpocket's pdb_w_lig). Returns null for JSON input, which has no
-/// HETATM records; the caller then uses the protein atoms.
-pub fn parseSasaAtoms(
+/// Atoms parsed from one input file.
+pub const ParsedAtoms = struct {
+    /// ATOM records: the atoms pockets are detected in.
+    detection: types.AtomData,
+    /// ATOM plus non-water HETATM records, which bury surface in the SASA
+    /// check (fpocket's pdb_w_lig). Null for JSON input, which has no HETATM
+    /// records; `sasa()` then returns `detection`.
+    sasa_owned: ?types.AtomData,
+
+    pub fn sasa(self: *const ParsedAtoms) types.AtomData {
+        return self.sasa_owned orelse self.detection;
+    }
+
+    pub fn deinit(self: *ParsedAtoms) void {
+        self.detection.deinit();
+        if (self.sasa_owned) |*sa| sa.deinit();
+        self.* = undefined;
+    }
+};
+
+/// Parse both atom sets of `bytes` in a single pass over the file.
+pub fn parseAtoms(
     allocator: std.mem.Allocator,
     format: Format,
     bytes: []const u8,
-) !?types.AtomData {
-    return switch (format) {
-        .pdb => try pdb_reader.parsePdbAtomDataEx(allocator, bytes, true),
-        .mmcif => try mmcif_reader.parseMmcifAtomDataEx(allocator, bytes, true),
-        .json => null,
+) !ParsedAtoms {
+    const sets: types.AtomSets = switch (format) {
+        .pdb => try pdb_reader.parsePdbAtomSets(allocator, bytes),
+        .mmcif => try mmcif_reader.parseMmcifAtomSets(allocator, bytes),
+        .json => return .{ .detection = try json_reader.parseAtomData(allocator, bytes), .sasa_owned = null },
     };
+    return .{ .detection = sets.detection, .sasa_owned = sets.sasa };
 }
 
 /// Parse a f64 from a string, calling fatal() on failure.

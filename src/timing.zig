@@ -15,7 +15,6 @@ const std = @import("std");
 pub const Stage = enum {
     read,
     parse,
-    parse_sasa_atoms,
     triangulation,
     alpha_spheres,
     clustering,
@@ -35,7 +34,6 @@ pub const Stage = enum {
         return switch (self) {
             .read => "read file",
             .parse => "parse",
-            .parse_sasa_atoms => "parse (+HETATM for SASA)",
             .triangulation => "triangulation",
             .alpha_spheres => "alpha spheres",
             .clustering => "clustering",

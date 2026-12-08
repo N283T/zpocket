@@ -43,42 +43,49 @@ pub fn parsePdbAtomDataEx(
     pdb_bytes: []const u8,
     include_hetatm: bool,
 ) (ParseError || std.mem.Allocator.Error)!types.AtomData {
+    var sinks = [_]Sink{.{ .include_hetatm = include_hetatm }};
+    defer sinks[0].atoms.deinit(allocator);
+    try parseInto(allocator, pdb_bytes, &sinks);
+    if (sinks[0].atoms.len() == 0) return ParseError.NoAtomsFound;
+    return sinks[0].atoms.toOwned(allocator);
+}
+
+/// Parse both atom sets in one pass: `detection` as `parsePdbAtomData`
+/// returns it, `sasa` as `parsePdbAtomDataEx(.., true)` does.
+///
+/// The caller owns the returned `AtomSets` and must call `deinit()` on it.
+pub fn parsePdbAtomSets(
+    allocator: std.mem.Allocator,
+    pdb_bytes: []const u8,
+) (ParseError || std.mem.Allocator.Error)!types.AtomSets {
+    var sinks = [_]Sink{ .{ .include_hetatm = false }, .{ .include_hetatm = true } };
+    defer for (&sinks) |*sink| sink.atoms.deinit(allocator);
+    try parseInto(allocator, pdb_bytes, &sinks);
+    if (sinks[0].atoms.len() == 0 or sinks[1].atoms.len() == 0) return ParseError.NoAtomsFound;
+    var detection = try sinks[0].atoms.toOwned(allocator);
+    errdefer detection.deinit();
+    return .{ .detection = detection, .sasa = try sinks[1].atoms.toOwned(allocator) };
+}
+
+/// An atom set being collected: ATOM records, plus HETATM ones if
+/// `include_hetatm`.
+const Sink = struct {
+    include_hetatm: bool,
+    atoms: types.AtomDataBuilder = .{},
+};
+
+/// Parse `pdb_bytes` once, appending each atom to every sink that takes it.
+fn parseInto(
+    allocator: std.mem.Allocator,
+    pdb_bytes: []const u8,
+    sinks: []Sink,
+) std.mem.Allocator.Error!void {
     const estimated_atoms = pdb_bytes.len / 80;
-
-    var x_list: std.ArrayListUnmanaged(f64) = .empty;
-    defer x_list.deinit(allocator);
-    var y_list: std.ArrayListUnmanaged(f64) = .empty;
-    defer y_list.deinit(allocator);
-    var z_list: std.ArrayListUnmanaged(f64) = .empty;
-    defer z_list.deinit(allocator);
-    var vdw_list: std.ArrayListUnmanaged(f64) = .empty;
-    defer vdw_list.deinit(allocator);
-    var bfac_list: std.ArrayListUnmanaged(f64) = .empty;
-    defer bfac_list.deinit(allocator);
-    var aname_list: std.ArrayListUnmanaged(types.FixedString4) = .empty;
-    defer aname_list.deinit(allocator);
-    var rname_list: std.ArrayListUnmanaged(types.FixedString5) = .empty;
-    defer rname_list.deinit(allocator);
-    var chain_list: std.ArrayListUnmanaged(types.FixedString4) = .empty;
-    defer chain_list.deinit(allocator);
-    var rnum_list: std.ArrayListUnmanaged(i32) = .empty;
-    defer rnum_list.deinit(allocator);
-    var elem_list: std.ArrayListUnmanaged(u8) = .empty;
-    defer elem_list.deinit(allocator);
-    var polar_list: std.ArrayListUnmanaged(bool) = .empty;
-    defer polar_list.deinit(allocator);
-
-    try x_list.ensureTotalCapacity(allocator, estimated_atoms);
-    try y_list.ensureTotalCapacity(allocator, estimated_atoms);
-    try z_list.ensureTotalCapacity(allocator, estimated_atoms);
-    try vdw_list.ensureTotalCapacity(allocator, estimated_atoms);
-    try bfac_list.ensureTotalCapacity(allocator, estimated_atoms);
-    try aname_list.ensureTotalCapacity(allocator, estimated_atoms);
-    try rname_list.ensureTotalCapacity(allocator, estimated_atoms);
-    try chain_list.ensureTotalCapacity(allocator, estimated_atoms);
-    try rnum_list.ensureTotalCapacity(allocator, estimated_atoms);
-    try elem_list.ensureTotalCapacity(allocator, estimated_atoms);
-    try polar_list.ensureTotalCapacity(allocator, estimated_atoms);
+    var any_hetatm = false;
+    for (sinks) |*sink| {
+        try sink.atoms.ensureTotalCapacity(allocator, estimated_atoms);
+        any_hetatm = any_hetatm or sink.include_hetatm;
+    }
 
     var lines = std.mem.splitScalar(u8, pdb_bytes, '\n');
     while (lines.next()) |line| {
@@ -93,7 +100,7 @@ pub fn parsePdbAtomDataEx(
 
         // Process ATOM records; optionally include HETATM.
         const is_atom = std.mem.startsWith(u8, line, "ATOM  ");
-        const is_hetatm = include_hetatm and std.mem.startsWith(u8, line, "HETATM");
+        const is_hetatm = any_hetatm and std.mem.startsWith(u8, line, "HETATM");
         if (!is_atom and !is_hetatm) continue;
 
         // Minimum length for coordinates (column 54, 0-indexed)
@@ -150,63 +157,25 @@ pub fn parsePdbAtomDataEx(
         const chain_char: u8 = if (line.len > 21) line[21] else ' ';
         const res_num_str = if (line.len >= 26) std.mem.trim(u8, line[22..26], " ") else "";
         const residue_num = std.fmt.parseInt(i32, res_num_str, 10) catch 0;
-
-        // Append to SoA lists
-        try x_list.append(allocator, x);
-        try y_list.append(allocator, y);
-        try z_list.append(allocator, z);
-        try vdw_list.append(allocator, periodic_table.vdwRadius(atomic_num));
-        try bfac_list.append(allocator, bfactor);
-        try aname_list.append(allocator, types.FixedString4.fromSlice(atom_name));
-        try rname_list.append(allocator, types.FixedString5.fromSlice(residue));
         const chain_slice: []const u8 = if (chain_char != ' ') line[21..22] else "";
-        try chain_list.append(allocator, types.FixedString4.fromSlice(chain_slice));
-        try rnum_list.append(allocator, residue_num);
-        try elem_list.append(allocator, atomic_num);
-        try polar_list.append(allocator, periodic_table.electronegativity(atomic_num) >= 2.8);
+
+        const atom: types.AtomDataBuilder.Atom = .{
+            .x = x,
+            .y = y,
+            .z = z,
+            .vdw_radius = periodic_table.vdwRadius(atomic_num),
+            .bfactor = bfactor,
+            .atom_name = types.FixedString4.fromSlice(atom_name),
+            .residue_name = types.FixedString5.fromSlice(residue),
+            .chain_id = types.FixedString4.fromSlice(chain_slice),
+            .residue_num = residue_num,
+            .element = atomic_num,
+            .is_polar = periodic_table.electronegativity(atomic_num) >= 2.8,
+        };
+        for (sinks) |*sink| {
+            if (is_atom or sink.include_hetatm) try sink.atoms.append(allocator, atom);
+        }
     }
-
-    if (x_list.items.len == 0) {
-        return ParseError.NoAtomsFound;
-    }
-
-    const x = try x_list.toOwnedSlice(allocator);
-    errdefer allocator.free(x);
-    const y = try y_list.toOwnedSlice(allocator);
-    errdefer allocator.free(y);
-    const z = try z_list.toOwnedSlice(allocator);
-    errdefer allocator.free(z);
-    const vdw = try vdw_list.toOwnedSlice(allocator);
-    errdefer allocator.free(vdw);
-    const bfac = try bfac_list.toOwnedSlice(allocator);
-    errdefer allocator.free(bfac);
-    const aname = try aname_list.toOwnedSlice(allocator);
-    errdefer allocator.free(aname);
-    const rname = try rname_list.toOwnedSlice(allocator);
-    errdefer allocator.free(rname);
-    const chain = try chain_list.toOwnedSlice(allocator);
-    errdefer allocator.free(chain);
-    const rnum = try rnum_list.toOwnedSlice(allocator);
-    errdefer allocator.free(rnum);
-    const elem = try elem_list.toOwnedSlice(allocator);
-    errdefer allocator.free(elem);
-    const polar = try polar_list.toOwnedSlice(allocator);
-    errdefer allocator.free(polar);
-
-    return types.AtomData{
-        .x = x,
-        .y = y,
-        .z = z,
-        .vdw_radius = vdw,
-        .bfactor = bfac,
-        .atom_name = aname,
-        .residue_name = rname,
-        .chain_id = chain,
-        .residue_num = rnum,
-        .element = elem,
-        .is_polar = polar,
-        .allocator = allocator,
-    };
 }
 
 // ===== Private helpers =====
@@ -636,4 +605,37 @@ test "parsePdbAtomData: no model markers (single model)" {
     defer data.deinit();
 
     try std.testing.expectEqual(@as(usize, 3), data.atomCount());
+}
+
+test "parsePdbAtomSets: same sets as two separate parses" {
+    const allocator = std.testing.allocator;
+    const pdb =
+        \\ATOM      1  N   ALA A   1      11.104   6.134  -6.504  1.00 11.68           N
+        \\HETATM  100  O   HOH A 101       5.000   5.000   5.000  1.00 20.00           O
+        \\HETATM  101  C1  LIG A 201       8.000   8.000   8.000  1.00 15.00           C
+        \\ATOM      2  CA AALA A   1      11.639   6.071  -5.147  1.00 11.68           C
+        \\ATOM      3  CA BALA A   1      11.700   6.100  -5.200  1.00 11.68           C
+        \\HETATM  102  C2 BLIG A 201       9.000   8.000   8.000  1.00 15.00           C
+        \\END
+    ;
+
+    var sets = try parsePdbAtomSets(allocator, pdb);
+    defer sets.deinit();
+    var detection = try parsePdbAtomData(allocator, pdb);
+    defer detection.deinit();
+    var sasa = try parsePdbAtomDataEx(allocator, pdb, true);
+    defer sasa.deinit();
+
+    try std.testing.expectEqual(@as(usize, 2), sets.detection.atomCount());
+    try std.testing.expectEqual(@as(usize, 3), sets.sasa.atomCount());
+    try types.expectEqualAtomData(detection, sets.detection);
+    try types.expectEqualAtomData(sasa, sets.sasa);
+}
+
+test "parsePdbAtomSets: no ATOM records returns NoAtomsFound" {
+    const pdb =
+        \\HETATM  101  C1  LIG A 201       8.000   8.000   8.000  1.00 15.00           C
+        \\END
+    ;
+    try std.testing.expectError(ParseError.NoAtomsFound, parsePdbAtomSets(std.testing.allocator, pdb));
 }

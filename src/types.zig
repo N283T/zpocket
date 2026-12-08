@@ -261,6 +261,10 @@ pub const PipelineParams = struct {
     /// Minimum proportion of apolar alpha spheres to keep a pocket during
     /// the quality filter (fpocket's refine_min_apolar_asphere_prop).
     refine_min_apolar_proportion: f64 = 0.0,
+    /// Worker threads for the per-pocket descriptors (1 = no threads). With
+    /// more than one, the pipeline's allocator must be thread-safe. Results
+    /// do not depend on the thread count.
+    n_threads: u32 = 1,
 
     /// Validation error returned by validate().
     pub const ValidationError = error{InvalidParams};
@@ -284,6 +288,7 @@ pub const PipelineParams = struct {
         if (self.refine_min_apolar_proportion < 0.0) return error.InvalidParams;
         if (!std.math.isFinite(self.apolar_electroneg_threshold)) return error.InvalidParams;
         if (self.apolar_electroneg_threshold < 0.0) return error.InvalidParams;
+        if (self.n_threads == 0) return error.InvalidParams;
     }
 };
 

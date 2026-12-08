@@ -83,6 +83,13 @@ pub const Timing = struct {
     io: std.Io,
     ns: [n_stages]u64 = @splat(0),
     counts: Counts = .{},
+    /// Threads of the per-pocket descriptor section (see `recordParallel`).
+    threads: usize = 1,
+    /// Wall time of that section and the sum of its per-pocket stage times.
+    /// With more than one thread the stage rows show summed thread time, and
+    /// totals count the section by its wall time.
+    parallel_wall: u64 = 0,
+    parallel_sum: u64 = 0,
 
     pub fn init(io: std.Io) Timing {
         return .{ .io = io };
@@ -92,24 +99,47 @@ pub const Timing = struct {
         return self.ns[@backingInt(stage)];
     }
 
+    /// Wall time of all stages.
     pub fn total(self: *const Timing) u64 {
         var sum: u64 = 0;
         for (self.ns) |v| sum += v;
-        return sum;
+        return self.wallAdjusted(sum);
     }
 
+    /// Wall time of the descriptor stages.
     pub fn descriptorTotal(self: *const Timing) u64 {
         var sum: u64 = 0;
         for (all_stages) |s| {
             if (s.isDescriptor()) sum += self.get(s);
         }
-        return sum;
+        return self.wallAdjusted(sum);
+    }
+
+    fn wallAdjusted(self: *const Timing, sum: u64) u64 {
+        if (self.threads <= 1) return sum;
+        return sum - self.parallel_sum + self.parallel_wall;
+    }
+
+    /// Add the per-pocket timings of a section that ran on `threads`
+    /// threads in `wall` nanoseconds.
+    pub fn recordParallel(self: *Timing, parts: []const Timing, threads: usize, wall: u64) void {
+        for (parts) |*p| {
+            for (&self.ns, p.ns) |*a, b| {
+                a.* += b;
+                self.parallel_sum += b;
+            }
+        }
+        self.threads = threads;
+        self.parallel_wall += wall;
     }
 
     /// Element-wise sum, for averaging repeated runs.
     pub fn add(self: *Timing, other: *const Timing) void {
         for (&self.ns, other.ns) |*a, b| a.* += b;
         self.counts = other.counts;
+        self.threads = other.threads;
+        self.parallel_wall += other.parallel_wall;
+        self.parallel_sum += other.parallel_sum;
     }
 
     /// Print the stage table. `divisor` averages accumulated runs (1 for one run).
@@ -123,6 +153,12 @@ pub const Timing = struct {
         for (all_stages) |s| {
             if (s == .desc_mc_volume) try row(w, "descriptors", self.descriptorTotal(), all, divisor);
             try row(w, s.label(), self.get(s), all, divisor);
+            if (s == .desc_sasa22 and self.threads > 1) {
+                try w.print("  (kept pockets on {d} threads: {d:.3} ms wall; rows above are summed thread time)\n", .{
+                    self.threads,
+                    @as(f64, @floatFromInt(self.parallel_wall)) / @as(f64, @floatFromInt(divisor)) / 1e6,
+                });
+            }
         }
         try row(w, "total", all, all, divisor);
     }

@@ -43,6 +43,7 @@ const usage_text =
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
     \\  -d, --distance <f64>    Clustering distance (default: 2.4)
     \\  -n, --min-spheres <u32> Min spheres per pocket (default: 15)
+    \\  --threads <N>           Threads for per-pocket descriptors (default: CPU count)
     \\  --timing                Print per-stage wall time to stderr
     \\  -h, --help              Show this help message
     \\  -v, --version           Show version
@@ -72,6 +73,7 @@ pub fn main(init: std.process.Init) !void {
     var use_stp = false;
     var enable_energy = false;
     var show_timing = false;
+    var n_threads: u32 = 0; // 0 = auto-detect CPU count
     var params = zpocket.types.PipelineParams{};
 
     var i: usize = 1; // skip argv[0]
@@ -116,6 +118,11 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -n/--min-spheres");
             params.min_spheres_per_pocket = cli.parseU32(args[i], "-n/--min-spheres");
+        } else if (cli.eql(arg, "--threads")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --threads");
+            n_threads = cli.parseU32(args[i], "--threads");
+            if (n_threads == 0) cli.fatal("--threads must be >= 1");
         } else if (arg.len > 0 and arg[0] == '-') {
             var msg_buf: [256]u8 = undefined;
             const msg = std.fmt.bufPrint(&msg_buf, "unknown option: {s}", .{arg}) catch "unknown option";
@@ -136,6 +143,8 @@ pub fn main(init: std.process.Init) !void {
 
     // -y/--topology implies --energy.
     if (topology_path != null) enable_energy = true;
+
+    params.n_threads = if (n_threads == 0) @intCast(std.Thread.getCpuCount() catch 1) else n_threads;
 
     // Validate parameters early so the user gets a clear error message.
     params.validate() catch |err| {

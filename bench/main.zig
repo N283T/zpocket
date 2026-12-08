@@ -3,7 +3,9 @@
 //! Measures wall-clock time for the full pocket-detection pipeline and its
 //! stages (see src/timing.zig).
 //! Build with: zig build bench
-//! Usage: zig build bench -- <input.pdb|input.cif|input.json> [iterations]
+//! Usage: zig build bench -- <input.pdb|input.cif|input.json> [iterations] [threads]
+//!
+//! `threads` is PipelineParams.n_threads (default 1; 0 = CPU count).
 //!
 //! PDB input uses ATOM + non-water HETATM atoms for the SASA burial check,
 //! as the CLI does. Read and parse are timed once; pipeline stages are
@@ -26,7 +28,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     if (args.len < 2) {
-        eprint("Usage: zpocket-bench <input.pdb|input.cif|input.json> [iterations]\n", .{});
+        eprint("Usage: zpocket-bench <input.pdb|input.cif|input.json> [iterations] [threads]\n", .{});
         std.process.exit(1);
     }
 
@@ -39,6 +41,13 @@ pub fn main(init: std.process.Init) !void {
         }
         break :blk n;
     } else default_iterations;
+    const n_threads: u32 = if (args.len >= 4) blk: {
+        const n = std.fmt.parseInt(u32, args[3], 10) catch {
+            eprint("error: invalid thread count '{s}'\n", .{args[3]});
+            std.process.exit(1);
+        };
+        break :blk if (n == 0) @intCast(std.Thread.getCpuCount() catch 1) else n;
+    } else 1;
 
     var load: Timing = .init(io);
     var lap = zpocket.timing.Lap.start(&load);
@@ -64,7 +73,7 @@ pub fn main(init: std.process.Init) !void {
     const sasa_atoms = if (sasa_atoms_owned) |sa| sa else atoms;
     lap.mark(.parse_sasa_atoms);
 
-    const params = zpocket.types.PipelineParams{};
+    const params = zpocket.types.PipelineParams{ .n_threads = n_threads };
 
     // Warm-up run (not timed).
     {
@@ -90,7 +99,7 @@ pub fn main(init: std.process.Init) !void {
     var buf: [4096]u8 = undefined;
     var w = std.Io.File.stdout().writerStreaming(io, &buf);
     const out = &w.interface;
-    try out.print("zpocket benchmark: {s}, {d} iterations\n", .{ input_path, iterations });
+    try out.print("zpocket benchmark: {s}, {d} iterations, {d} threads\n", .{ input_path, iterations, n_threads });
     try out.print("pipeline min {d:.3} ms, max {d:.3} ms\n", .{
         @as(f64, @floatFromInt(min_ns)) / 1e6,
         @as(f64, @floatFromInt(max_ns)) / 1e6,

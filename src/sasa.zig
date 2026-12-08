@@ -121,6 +121,38 @@ pub fn buildGrid(
     return spatial.Grid.init(allocator, pts, reach);
 }
 
+/// One write of a pocket into the per-atom SASA table.
+pub const AtomSasaWrite = struct {
+    atom: u32,
+    value: types.AtomSasa,
+    /// Replace the whole record; otherwise only `abpa_prob` is written.
+    full: bool,
+};
+
+/// The per-atom SASA writes of one pocket, in the order the sequential
+/// fpocket code makes them. Pockets write to shared atoms, so each pocket
+/// logs its writes and the logs are applied in pocket order (`apply`),
+/// which gives the same table whichever order the pockets were computed in.
+pub const AtomSasaLog = struct {
+    writes: std.ArrayList(AtomSasaWrite) = .empty,
+
+    pub fn deinit(self: *AtomSasaLog, allocator: std.mem.Allocator) void {
+        self.writes.deinit(allocator);
+    }
+
+    /// Replay the writes onto `atom_sasa`. Atoms outside it are skipped.
+    pub fn apply(self: *const AtomSasaLog, atom_sasa: []types.AtomSasa) void {
+        for (self.writes.items) |wr| {
+            if (wr.atom >= atom_sasa.len) continue;
+            if (wr.full) {
+                atom_sasa[wr.atom] = wr.value;
+            } else {
+                atom_sasa[wr.atom].abpa_prob = wr.value.abpa_prob;
+            }
+        }
+    }
+};
+
 /// Compute pocket-facing SASA for a pocket.
 ///
 /// This implements fpocket's `set_ASA()` algorithm:
@@ -314,7 +346,7 @@ pub fn calcPocketSasa(
 /// Combined SASA calculation for both 1.4 Å and 2.2 Å probes.
 ///
 /// Computes per-atom a0 (1.4 Å area), dA (2.2 Å area - 1.4 Å area), and ABPA flag.
-/// Updates `atom_sasa` in place for atoms contacted by this pocket.
+/// Appends this pocket's per-atom SASA writes to `log` (if given), in order.
 /// Matches fpocket's `set_ASA()` in asa.c which processes both probes in one function.
 ///
 /// ABPA condition (fpocket asa.c:390-392): polar atom where
@@ -324,7 +356,7 @@ pub fn calcPocketSasaFull(
     structure: Structure,
     spheres: []const types.AlphaSphere,
     indices: []const u32,
-    atom_sasa: []types.AtomSasa,
+    log: ?*AtomSasaLog,
     timing: ?*timing_mod.Timing,
 ) !FullSasaResult {
     const atoms = structure.atoms;
@@ -390,10 +422,10 @@ pub fn calcPocketSasaFull(
         const result = try calcAtomSasa(atoms, sasa_atoms, spheres, indices, sa_list, &scratch, &pts, atom_idx, 1.4);
         area14_buf[ui] = result.area;
         prob_buf[ui] = result.abpa_prob;
-        if (atom_idx < atom_sasa.len) {
+        if (log) |l| {
             // Match fpocket: abpa_sourrounding_prob is overwritten on every
             // 1.4A pocket pass, even when the atom does not end up flagged ABPA.
-            atom_sasa[atom_idx].abpa_prob = result.abpa_prob;
+            try l.writes.append(allocator, .{ .atom = atom_idx, .value = .{ .abpa_prob = result.abpa_prob }, .full = false });
         }
         if (atoms.is_polar[atom_idx]) {
             surf14_pol += result.area;
@@ -418,13 +450,11 @@ pub fn calcPocketSasaFull(
             // fpocket asa.c:390: if(area < abpatmp[i] && abpatmp[i] <= 10.0 && area >= 0.0)
             if (result.area < area14_buf[ui] and area14_buf[ui] <= 10.0 and result.area >= 0.0) {
                 n_abpa += 1;
-                if (atom_idx < atom_sasa.len) {
-                    atom_sasa[atom_idx] = .{
-                        .a0 = area14_buf[ui],
-                        .abpa_prob = prob_buf[ui],
-                        .abpa = true,
-                    };
-                }
+                if (log) |l| try l.writes.append(allocator, .{
+                    .atom = atom_idx,
+                    .value = .{ .a0 = area14_buf[ui], .abpa_prob = prob_buf[ui], .abpa = true },
+                    .full = true,
+                });
             }
             surf22_pol += result.area;
         }
@@ -955,7 +985,7 @@ test "calcPocketSasaFull matches the brute-force calcPocketSasa" {
     var grid = (try buildGrid(allocator, atoms, &spheres)).?;
     defer grid.deinit(allocator);
     for ([_]?*const spatial.Grid{ &grid, null }) |g| {
-        const full = try calcPocketSasaFull(allocator, .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = g }, &spheres, &indices, &.{}, null);
+        const full = try calcPocketSasaFull(allocator, .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = g }, &spheres, &indices, null, null);
         const ref14 = try calcPocketSasa(allocator, &spheres, &indices, atoms, atoms, 1.4);
         const ref22 = try calcPocketSasa(allocator, &spheres, &indices, atoms, atoms, 2.2);
         try std.testing.expect(ref14.surf_total > 0.0);

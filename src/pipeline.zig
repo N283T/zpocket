@@ -23,6 +23,7 @@ const descriptors = @import("descriptors.zig");
 const sasa = @import("sasa.zig");
 const scoring = @import("scoring.zig");
 const timing_mod = @import("timing.zig");
+const thread_pool = @import("thread_pool.zig");
 
 pub const Timing = timing_mod.Timing;
 
@@ -207,10 +208,7 @@ pub fn detectPocketsTimed(
     // now and compute volume, convex hull and SASA for kept pockets only.
     // The expensive fields of dropped clusters stay zero; they would only
     // have entered those clusters' own (discarded) scores.
-    for (pocket_result.pockets) |*p| {
-        if (pocket.isLowQuality(p.*, params)) continue;
-        try descriptors.addExpensive(allocator, desc_ctx, p.*, spheres, &p.descriptors.?, atom_sasa, timing);
-    }
+    try addExpensiveDescriptors(allocator, desc_ctx, pocket_result.pockets, spheres, atom_sasa, params.n_threads, timing);
     lap = timing_mod.Lap.start(timing);
     if (timing) |t| {
         t.counts.pockets_scored = pocket_result.pockets.len;
@@ -276,6 +274,95 @@ pub fn detectPocketsTimed(
         .atom_sasa = atom_sasa,
         .allocator = allocator,
     };
+}
+
+/// Work of `addExpensiveDescriptors`: pockets `kept[start..end]`.
+const ExpensiveJob = struct {
+    allocator: std.mem.Allocator,
+    ctx: descriptors.Context,
+    pockets: []types.Pocket,
+    spheres: []const types.AlphaSphere,
+    kept: []const u32,
+    logs: []sasa.AtomSasaLog,
+    /// One per kept pocket, or empty when not timing.
+    timings: []Timing,
+
+    fn run(job: *const ExpensiveJob, start: usize, end: usize) ?anyerror {
+        for (start..end) |k| {
+            const p = &job.pockets[job.kept[k]];
+            const t: ?*Timing = if (job.timings.len > 0) &job.timings[k] else null;
+            descriptors.addExpensive(job.allocator, job.ctx, p.*, job.spheres, &p.descriptors.?, &job.logs[k], t) catch |err| return err;
+        }
+        return null;
+    }
+};
+
+/// Volume, convex hull and SASA descriptors of the pockets the quality
+/// filter keeps, on up to `n_threads` threads.
+///
+/// Each pocket only writes its own descriptors and its own log of per-atom
+/// SASA writes; the logs are then applied to `atom_sasa` in pocket order,
+/// as the sequential code would write them, so the output does not depend
+/// on the thread count.
+fn addExpensiveDescriptors(
+    allocator: std.mem.Allocator,
+    ctx: descriptors.Context,
+    pockets: []types.Pocket,
+    spheres: []const types.AlphaSphere,
+    atom_sasa: []types.AtomSasa,
+    n_threads: u32,
+    timing: ?*Timing,
+) !void {
+    var kept: std.ArrayList(u32) = .empty;
+    defer kept.deinit(allocator);
+    for (pockets, 0..) |p, i| {
+        if (!pocket.isLowQuality(p, ctx.params)) try kept.append(allocator, @intCast(i));
+    }
+
+    const logs = try allocator.alloc(sasa.AtomSasaLog, kept.items.len);
+    @memset(logs, .{});
+    defer {
+        for (logs) |*l| l.deinit(allocator);
+        allocator.free(logs);
+    }
+    const timings = try allocator.alloc(Timing, if (timing != null) kept.items.len else 0);
+    defer allocator.free(timings);
+    if (timing) |t| @memset(timings, .init(t.io));
+
+    const job: ExpensiveJob = .{
+        .allocator = allocator,
+        .ctx = ctx,
+        .pockets = pockets,
+        .spheres = spheres,
+        .kept = kept.items,
+        .logs = logs,
+        .timings = timings,
+    };
+    const t0 = if (timing) |t| std.Io.Clock.Timestamp.now(t.io, .awake) else undefined;
+    const threads = @max(1, @min(n_threads, kept.items.len));
+    if (threads <= 1) {
+        if (job.run(0, kept.items.len)) |err| return err;
+    } else {
+        // One pocket per chunk: pocket sizes vary a lot.
+        var pool = try thread_pool.ThreadPool(*const ExpensiveJob, ?anyerror).init(
+            allocator,
+            threads,
+            ExpensiveJob.run,
+            &job,
+            kept.items.len,
+            1,
+        );
+        defer pool.deinit();
+        try pool.run();
+        for (pool.getResults()) |r| if (r) |err| return err;
+    }
+
+    if (timing) |t| {
+        const wall = t0.durationTo(std.Io.Clock.Timestamp.now(t.io, .awake)).raw.nanoseconds;
+        t.recordParallel(timings, threads, @intCast(@max(wall, 0)));
+    }
+
+    for (logs) |*l| l.apply(atom_sasa);
 }
 
 // ===== Tests =====
@@ -400,5 +487,29 @@ test "detectPockets: basic structure — pipeline completes without error" {
         for (p.sphere_indices) |idx| {
             try std.testing.expect(idx < result.spheres.len);
         }
+    }
+}
+
+test "detectPockets: results do not depend on the thread count" {
+    const allocator = std.testing.allocator;
+    const pdb_reader = @import("pdb_reader.zig");
+    const bytes = std.Io.Dir.cwd().readFileAlloc(std.testing.io, "test_data/mini_bench/medium.pdb", allocator, .limited(1 << 24)) catch return error.SkipZigTest;
+    defer allocator.free(bytes);
+    var atoms = try pdb_reader.parsePdbAtomData(allocator, bytes);
+    defer atoms.deinit();
+
+    var one = try detectPockets(allocator, atoms, atoms, .{ .n_threads = 1 });
+    defer one.deinit();
+    for ([_]u32{ 2, 5 }) |n| {
+        var many = try detectPockets(allocator, atoms, atoms, .{ .n_threads = n });
+        defer many.deinit();
+        try std.testing.expect(one.pockets.len > 1);
+        try std.testing.expectEqual(one.pockets.len, many.pockets.len);
+        for (one.pockets, many.pockets) |a, b| {
+            try std.testing.expectEqualSlices(u32, a.sphere_indices, b.sphere_indices);
+            try std.testing.expectEqual(a.score, b.score);
+            try std.testing.expectEqual(a.descriptors.?, b.descriptors.?);
+        }
+        try std.testing.expectEqualSlices(types.AtomSasa, one.atom_sasa, many.atom_sasa);
     }
 }

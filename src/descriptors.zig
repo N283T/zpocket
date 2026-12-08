@@ -489,7 +489,10 @@ pub fn calculate(
     timing: ?*timing_mod.Timing,
 ) !types.Descriptors {
     var desc = try calculateBasic(allocator, ctx, pocket, spheres, timing);
-    try addExpensive(allocator, ctx, pocket, spheres, &desc, atom_sasa, timing);
+    var log: sasa.AtomSasaLog = .{};
+    defer log.deinit(allocator);
+    try addExpensive(allocator, ctx, pocket, spheres, &desc, if (atom_sasa != null) &log else null, timing);
+    if (atom_sasa) |a| log.apply(a);
     return desc;
 }
 
@@ -568,15 +571,16 @@ pub fn calculateBasic(
 /// itself, never the normalisation across pockets, so clusters the quality
 /// filter drops do not need them.
 ///
-/// If `atom_sasa` is given, per-atom ABPA data of this pocket's atoms is
-/// written into it (see `sasa.calcPocketSasaFull`).
+/// If `log` is given, the per-atom SASA writes of this pocket are appended
+/// to it (see `sasa.calcPocketSasaFull`). Pockets share nothing else, so
+/// they can be computed concurrently.
 pub fn addExpensive(
     allocator: std.mem.Allocator,
     ctx: Context,
     pocket: types.Pocket,
     spheres: []const types.AlphaSphere,
     desc: *types.Descriptors,
-    atom_sasa: ?[]types.AtomSasa,
+    log: ?*sasa.AtomSasaLog,
     timing: ?*timing_mod.Timing,
 ) !void {
     const indices = pocket.sphere_indices;
@@ -601,7 +605,7 @@ pub fn addExpensive(
         ctx.structure,
         spheres,
         indices,
-        atom_sasa orelse &.{},
+        log,
         timing,
     );
     desc.surf_pol_vdw22 = full_sasa.sasa22.surf_pol;

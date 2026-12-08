@@ -20,6 +20,7 @@ const voronoi = @import("voronoi.zig");
 const clustering = @import("clustering.zig");
 const pocket = @import("pocket.zig");
 const descriptors = @import("descriptors.zig");
+const sasa = @import("sasa.zig");
 const scoring = @import("scoring.zig");
 const timing_mod = @import("timing.zig");
 
@@ -183,17 +184,17 @@ pub fn detectPocketsTimed(
     errdefer allocator.free(atom_sasa);
     @memset(atom_sasa, types.AtomSasa{});
 
+    // Structure-wide descriptor inputs, built once and shared by all pockets.
+    var sasa_grid = try sasa.buildGrid(allocator, sasa_atoms);
+    defer sasa_grid.deinit(allocator);
+    const desc_ctx: descriptors.Context = .{
+        .structure = .{ .atoms = atoms, .sasa_atoms = sasa_atoms, .sasa_grid = &sasa_grid },
+        .params = params,
+    };
+    lap.mark(.atom_grid);
+
     for (pocket_result.pockets) |*p| {
-        p.descriptors = try descriptors.calculate(
-            allocator,
-            p.*,
-            spheres,
-            atoms,
-            sasa_atoms,
-            params,
-            atom_sasa,
-            timing,
-        );
+        p.descriptors = try descriptors.calculate(allocator, desc_ctx, p.*, spheres, atom_sasa, timing);
     }
     lap = timing_mod.Lap.start(timing);
     if (timing) |t| {

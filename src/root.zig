@@ -3,6 +3,7 @@ const std = @import("std");
 
 pub const types = @import("types.zig");
 pub const geometry = @import("geometry.zig");
+pub const spatial = @import("spatial.zig");
 pub const triangulation = @import("triangulation.zig");
 pub const periodic_table = @import("periodic_table.zig");
 pub const voronoi = @import("voronoi.zig");
@@ -58,6 +59,7 @@ pub fn bufferedPrint(io: std.Io) !void {
 test {
     _ = types;
     _ = geometry;
+    _ = spatial;
     _ = triangulation;
     _ = periodic_table;
     _ = voronoi;

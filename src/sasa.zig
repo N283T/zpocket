@@ -12,6 +12,7 @@
 const std = @import("std");
 const types = @import("types.zig");
 const timing_mod = @import("timing.zig");
+const spatial = @import("spatial.zig");
 
 // ===== Constants (matching fpocket asa.h) =====
 
@@ -79,6 +80,28 @@ fn getPointsOnSphere() [M_NSPIRAL][3]f32 {
 }
 
 // ===== Public API =====
+
+/// The structure-wide inputs of the SASA calculation, shared by all pockets.
+pub const Structure = struct {
+    /// Detection atoms; the atoms whose SASA is computed index into these.
+    atoms: types.AtomData,
+    /// Surrounding atoms for the burial check (fpocket's pdb_w_lig).
+    sasa_atoms: types.AtomData,
+    /// Grid over `sasa_atoms` (see `buildGrid`).
+    sasa_grid: *const spatial.Grid,
+};
+
+/// Cell size of the surrounding-atom grid: about half the largest query
+/// radius (alpha sphere radius + padding, or two probe-expanded atoms).
+pub const grid_cell_threshold: f64 = 4.0;
+
+/// Grid over the coordinates of `sasa_atoms`, built once per structure.
+pub fn buildGrid(allocator: std.mem.Allocator, sasa_atoms: types.AtomData) !spatial.Grid {
+    const pts = try allocator.alloc([3]f64, sasa_atoms.atomCount());
+    defer allocator.free(pts);
+    for (pts, 0..) |*p, i| p.* = .{ sasa_atoms.x[i], sasa_atoms.y[i], sasa_atoms.z[i] };
+    return spatial.Grid.init(allocator, pts, spatial.cellSize(grid_cell_threshold));
+}
 
 /// Compute pocket-facing SASA for a pocket.
 ///
@@ -280,13 +303,14 @@ pub fn calcPocketSasa(
 ///   area22 < area14 && area14 <= 10.0 && area22 >= 0.0
 pub fn calcPocketSasaFull(
     allocator: std.mem.Allocator,
+    structure: Structure,
     spheres: []const types.AlphaSphere,
     indices: []const u32,
-    atoms: types.AtomData,
-    sasa_atoms: types.AtomData,
     atom_sasa: []types.AtomSasa,
     timing: ?*timing_mod.Timing,
 ) !FullSasaResult {
+    const atoms = structure.atoms;
+    const sasa_atoms = structure.sasa_atoms;
     var lap = timing_mod.Lap.start(timing);
     if (indices.len == 0) return .{
         .sasa14 = .{ .surf_pol = 0.0, .surf_apol = 0.0, .surf_total = 0.0 },
@@ -324,7 +348,7 @@ pub fn calcPocketSasaFull(
     std.mem.sort(u32, unique_atoms, {}, std.sort.asc(u32));
 
     // Step 2: Collect surrounding atoms.
-    const sa_list = try collectSurroundingAtoms(allocator, spheres, indices, sasa_atoms);
+    const sa_list = try collectSurroundingAtomsGrid(allocator, spheres, indices, sasa_atoms, structure.sasa_grid);
     defer allocator.free(sa_list);
     lap.mark(.desc_sasa_surrounding);
 
@@ -562,6 +586,49 @@ fn collectSurroundingAtoms(
     return result;
 }
 
+/// `collectSurroundingAtoms` through the grid: the same atoms (the same
+/// f32 test), found by querying the cells around each sphere instead of
+/// scanning every atom for every sphere.
+fn collectSurroundingAtomsGrid(
+    allocator: std.mem.Allocator,
+    spheres: []const types.AlphaSphere,
+    indices: []const u32,
+    atoms: types.AtomData,
+    grid: *const spatial.Grid,
+) ![]u32 {
+    var found: std.ArrayList(u32) = .empty;
+    defer found.deinit(allocator);
+
+    for (indices) |idx| {
+        const s = &spheres[idx];
+        const sx: f32 = @floatCast(s.center[0]);
+        const sy: f32 = @floatCast(s.center[1]);
+        const sz: f32 = @floatCast(s.center[2]);
+        const sray: f32 = @floatCast(s.radius);
+        const threshold: f64 = @as(f64, sray) + M_PADDING;
+        var it = grid.iterate(grid.range(s.center, spatial.queryReach(threshold)));
+        while (it.next()) |ai| {
+            if (atoms.element[ai] == 1) continue;
+            const dx = @as(f32, @floatCast(atoms.x[ai])) - sx;
+            const dy = @as(f32, @floatCast(atoms.y[ai])) - sy;
+            const dz = @as(f32, @floatCast(atoms.z[ai])) - sz;
+            const dsq: f32 = (dx * dx) + (dy * dy) + (dz * dz);
+            if (@as(f64, dsq) < threshold * threshold) try found.append(allocator, ai);
+        }
+    }
+
+    // Sorted and without duplicates, like the full scan.
+    std.mem.sort(u32, found.items, {}, std.sort.asc(u32));
+    var n: usize = 0;
+    for (found.items) |ai| {
+        if (n > 0 and found.items[n - 1] == ai) continue;
+        found.items[n] = ai;
+        n += 1;
+    }
+    found.shrinkRetainingCapacity(n);
+    return found.toOwnedSlice(allocator);
+}
+
 // ===== Tests =====
 
 test "getPointsOnSphere: 100 points on unit sphere" {
@@ -751,4 +818,36 @@ fn makeSasaTestAtoms(allocator: std.mem.Allocator, n: usize) !types.AtomData {
         data.is_polar[i] = false;
     }
     return data;
+}
+
+test "collectSurroundingAtomsGrid matches the full scan" {
+    const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(11);
+    const rng = prng.random();
+    const n = 400;
+    var atoms = try makeSasaTestAtoms(allocator, n);
+    defer atoms.deinit();
+    for (0..n) |i| {
+        atoms.x[i] = rng.float(f64) * 30.0 + 10.0;
+        atoms.y[i] = rng.float(f64) * 30.0 - 40.0;
+        atoms.z[i] = rng.float(f64) * 30.0;
+        if (i % 17 == 0) atoms.element[i] = 1; // hydrogens are skipped
+    }
+    var grid = try buildGrid(allocator, atoms);
+    defer grid.deinit(allocator);
+
+    var spheres: [40]types.AlphaSphere = undefined;
+    for (&spheres, 0..) |*sp, i| sp.* = .{
+        .center = .{ atoms.x[i * 7], atoms.y[i * 7] + 0.5, atoms.z[i * 7] - 0.3 },
+        .radius = 3.4 + rng.float(f64) * 2.8,
+        .neighbor_atoms = .{ 0, 1, 2, 3 },
+        .is_apolar = false,
+    };
+    const all = [_]u32{ 0, 3, 5, 6, 7, 11, 20, 21, 39 };
+    const expected = try collectSurroundingAtoms(allocator, &spheres, &all, atoms);
+    defer allocator.free(expected);
+    const got = try collectSurroundingAtomsGrid(allocator, &spheres, &all, atoms, &grid);
+    defer allocator.free(got);
+    try std.testing.expect(expected.len > 0);
+    try std.testing.expectEqualSlices(u32, expected, got);
 }

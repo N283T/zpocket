@@ -468,20 +468,27 @@ fn calcAAComposition(residues: anytype) [20]u32 {
 
 // ===== Public API =====
 
+/// Structure-wide inputs shared by the descriptor calculation of all
+/// pockets. Owned by the pipeline (it also owns the grid).
+pub const Context = struct {
+    structure: sasa.Structure,
+    params: types.PipelineParams,
+};
+
 /// Calculate all pocket descriptors.
 ///
 /// Returns a Descriptors struct with all fields computed, including SASA-based
 /// surface area descriptors at both 1.4 Å and 2.2 Å probe radii.
 pub fn calculate(
     allocator: std.mem.Allocator,
+    ctx: Context,
     pocket: types.Pocket,
     spheres: []const types.AlphaSphere,
-    atoms: types.AtomData,
-    sasa_atoms: types.AtomData,
-    params: types.PipelineParams,
     atom_sasa: ?[]types.AtomSasa,
     timing: ?*timing_mod.Timing,
 ) !types.Descriptors {
+    const atoms = ctx.structure.atoms;
+    const params = ctx.params;
     const indices = pocket.sphere_indices;
     var lap = timing_mod.Lap.start(timing);
 
@@ -528,10 +535,9 @@ pub fn calculate(
     // If atom_sasa is provided, per-atom a0/dA values are written for ABPA atoms.
     const full_sasa = try sasa.calcPocketSasaFull(
         allocator,
+        ctx.structure,
         spheres,
         indices,
-        atoms,
-        sasa_atoms,
         atom_sasa orelse &.{},
         timing,
     );
@@ -857,7 +863,10 @@ test "empty pocket: all zeros" {
     };
 
     const params = types.PipelineParams{};
-    const desc = try calculate(allocator, pocket, &.{}, atoms, atoms, params, null, null);
+    var grid = try sasa.buildGrid(allocator, atoms);
+    defer grid.deinit(allocator);
+    const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid }, .params = params };
+    const desc = try calculate(allocator, ctx, pocket, &.{}, null, null);
 
     try std.testing.expectEqual(@as(f64, 0.0), desc.volume);
     try std.testing.expectEqual(@as(f64, 0.0), desc.mean_alpha_radius);
@@ -919,7 +928,10 @@ test "calculate: full integration with known atoms" {
     };
 
     const params = types.PipelineParams{};
-    const desc = try calculate(allocator, pocket, &spheres, atoms, atoms, params, null, null);
+    var grid = try sasa.buildGrid(allocator, atoms);
+    defer grid.deinit(allocator);
+    const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid }, .params = params };
+    const desc = try calculate(allocator, ctx, pocket, &spheres, null, null);
 
     // mean radius = (4 + 5) / 2 = 4.5
     try std.testing.expectApproxEqAbs(@as(f64, 4.5), desc.mean_alpha_radius, 1e-12);
@@ -1033,7 +1045,10 @@ test "volume_score: ALA (2.0) and ARG (7.0) average to 4.5" {
         .descriptors = null,
     };
 
-    const desc = try calculate(allocator, pocket_val, &spheres, atoms, atoms, params, null, null);
+    var grid = try sasa.buildGrid(allocator, atoms);
+    defer grid.deinit(allocator);
+    const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid }, .params = params };
+    const desc = try calculate(allocator, ctx, pocket_val, &spheres, null, null);
     // ALA=2.0, ARG=7.0 → average = 4.5
     try std.testing.expectApproxEqAbs(@as(f64, 4.5), desc.volume_score, 1e-10);
 }

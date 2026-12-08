@@ -22,8 +22,34 @@ index 3334771..109e704 100644
  
  #include "atom.h"
  #include "pertable.h"
+diff --git a/src/asa.c b/src/asa.c
+index 1355d9e..9d40f36 100644
+--- a/src/asa.c
++++ b/src/asa.c
+@@ -312,7 +312,9 @@ void set_ASA(s_desc *desc,s_pdb *pdb, s_vvertice **tvert,int nvert)
+             }
+             while(!burried && j< n_sa && !vrefburried){
+                 a=pdb->latoms_p[sa[j]];
+-                if(a!=cura){
++                /* cura comes from the protein-only s_pdb and a from pdb_w_lig, so
++                   a!=cura never holds the atom itself out: compare positions. */
++                if(a->x!=cura->x || a->y!=cura->y || a->z!=cura->z){
+                     dsq=ddist(tx,ty,tz,a->x,a->y,a->z);
+                     if(dsq<(a->radius+M_PROBE_SIZE)*(a->radius+M_PROBE_SIZE)) {
+                         burried=1;
+@@ -371,7 +373,9 @@ void set_ASA(s_desc *desc,s_pdb *pdb, s_vvertice **tvert,int nvert)
+             }
+             while(!burried && j< n_sa && !vrefburried){
+                 a=pdb->latoms_p[sa[j]];
+-                if(a!=cura){
++                /* cura comes from the protein-only s_pdb and a from pdb_w_lig, so
++                   a!=cura never holds the atom itself out: compare positions. */
++                if(a->x!=cura->x || a->y!=cura->y || a->z!=cura->z){
+                     dsq=ddist(tx,ty,tz,a->x,a->y,a->z);
+                     if(dsq<(a->radius+M_PROBE_SIZE2)*(a->radius+M_PROBE_SIZE2)) burried=1;
+                 }
 diff --git a/src/descriptors.c b/src/descriptors.c
-index 2ee2815..6c9adc2 100644
+index 2ee2815..581dd2a 100644
 --- a/src/descriptors.c
 +++ b/src/descriptors.c
 @@ -257,11 +257,12 @@ void set_descriptors(s_atm **atoms, int natoms, s_vvertice **tvert, int nvert,
@@ -43,6 +69,36 @@ index 2ee2815..6c9adc2 100644
          }
          
  }
+@@ -361,6 +362,8 @@ void set_atom_based_descriptors(s_atm **atoms, int natoms, s_desc *desc,s_atm *a
+                 curChar = 0, 
+ 		res_ids[natoms],	/* Maximum natoms residues contacting the pocket */
+ 		nb_res_ids = 0 ;	/* Current number of residus */
++	s_atm *res_atms[natoms] ;	/* One atom per residue, for its chain */
++	int r, seen ;
+ 
+ 	int nb_polar_atm = 0 ;
+         char *curChainName = (char*)my_malloc(255*sizeof(char));
+@@ -405,9 +408,19 @@ void set_atom_based_descriptors(s_atm **atoms, int natoms, s_desc *desc,s_atm *a
+                         }
+                     }
+             /* Setting amino acid descriptor of the current atom */
+-                    if(in_tab(res_ids,  nb_res_ids, curatom->res_id) == 0) {
++                    /* A residue is its number within its chain: residues with
++                       equal numbers on different chains are distinct. */
++                    seen = 0 ;
++                    for(r = 0 ; r < nb_res_ids ; r++) {
++                            if(res_ids[r] == curatom->res_id && strcmp(res_atms[r]->chain, curatom->chain) == 0) {
++                                    seen = 1 ;
++                                    break ;
++                            }
++                    }
++                    if(!seen) {
+                             set_aa_desc(desc, atoms[i]->res_name) ;
+                             res_ids[nb_res_ids] = curatom->res_id ;
++                            res_atms[nb_res_ids] = curatom ;
+                             nb_res_ids ++ ;
+                     }
+ 
 diff --git a/src/fpout.c b/src/fpout.c
 index 26f501c..6ac4a6b 100644
 --- a/src/fpout.c
@@ -127,6 +183,80 @@ index 26f501c..6ac4a6b 100644
 +   fprintf(f, "\n]}\n");
 +   fclose(f);
 +}
+diff --git a/src/read_mmcif.c b/src/read_mmcif.c
+index 5c3de35..cdcd107 100644
+--- a/src/read_mmcif.c
++++ b/src/read_mmcif.c
+@@ -331,7 +331,8 @@ void read_mmcif(s_pdb *pdb, const char *ligan, const int keep_lig, int model_num
+ 
+                             atom->charge = at_in[i].charge;
+                             atom->mass = at_in[i].mass;
+-                            atom->radius = at_in[i].radius;
++                            /* Same radius table as PDB input (molfile radii differ, e.g. Mg). */
++                            atom->radius = pte_get_vdw_ray(atom->symbol);
+                             atom->electroneg = pte_get_enegativity(atom->symbol);
+                             guess_flag += 1;
+                             atom->sort_x = -1;
+@@ -370,7 +371,8 @@ void read_mmcif(s_pdb *pdb, const char *ligan, const int keep_lig, int model_num
+ 
+                             atom->charge = at_in[i].charge;
+                             atom->mass = at_in[i].mass;
+-                            atom->radius = at_in[i].radius;
++                            /* Same radius table as PDB input (molfile radii differ, e.g. Mg). */
++                            atom->radius = pte_get_vdw_ray(atom->symbol);
+ 
+                             atom->electroneg = pte_get_enegativity(atom->symbol);
+                             guess_flag += 1;
+@@ -419,7 +421,8 @@ void read_mmcif(s_pdb *pdb, const char *ligan, const int keep_lig, int model_num
+ 
+                         atom->charge = at_in[i].charge;
+                         atom->mass = at_in[i].mass;
+-                        atom->radius = at_in[i].radius;
++                        /* Same radius table as PDB input (molfile radii differ, e.g. Mg). */
++                        atom->radius = pte_get_vdw_ray(atom->symbol);
+ 
+                         atom->electroneg = pte_get_enegativity_from_number(at_in[i].atomicnumber);
+                         guess_flag += 1;
+@@ -491,7 +494,8 @@ void read_mmcif(s_pdb *pdb, const char *ligan, const int keep_lig, int model_num
+ 
+                         atom->charge = at_in[i].charge;
+                         atom->mass = at_in[i].mass;
+-                        atom->radius = at_in[i].radius;
++                        /* Same radius table as PDB input (molfile radii differ, e.g. Mg). */
++                        atom->radius = pte_get_vdw_ray(atom->symbol);
+                         atom->electroneg = pte_get_enegativity(atom->symbol);
+                         guess_flag += 1;
+                         atom->sort_x = -1;
+@@ -530,7 +534,8 @@ void read_mmcif(s_pdb *pdb, const char *ligan, const int keep_lig, int model_num
+ 
+                             atom->charge = at_in[i].charge;
+                             atom->mass = at_in[i].mass;
+-                            atom->radius = at_in[i].radius;
++                            /* Same radius table as PDB input (molfile radii differ, e.g. Mg). */
++                            atom->radius = pte_get_vdw_ray(atom->symbol);
+                             atom->electroneg = pte_get_enegativity(atom->symbol);
+                             guess_flag += 1;
+                             atom->sort_x = -1;
+@@ -571,7 +576,8 @@ void read_mmcif(s_pdb *pdb, const char *ligan, const int keep_lig, int model_num
+ 
+                             atom->charge = at_in[i].charge;
+                             atom->mass = at_in[i].mass;
+-                            atom->radius = at_in[i].radius;
++                            /* Same radius table as PDB input (molfile radii differ, e.g. Mg). */
++                            atom->radius = pte_get_vdw_ray(atom->symbol);
+                             atom->electroneg = pte_get_enegativity(atom->symbol);
+                             guess_flag += 1;
+                             atom->sort_x = -1;
+@@ -611,7 +617,8 @@ void read_mmcif(s_pdb *pdb, const char *ligan, const int keep_lig, int model_num
+ 
+                                     atom->charge = at_in[i].charge;
+                                     atom->mass = at_in[i].mass;
+-                                    atom->radius = at_in[i].radius;
++                                    /* Same radius table as PDB input (molfile radii differ, e.g. Mg). */
++                                    atom->radius = pte_get_vdw_ray(atom->symbol);
+                                     atom->electroneg = pte_get_enegativity(atom->symbol);
+                                     guess_flag += 1;
+                                     atom->sort_x = -1;
 diff --git a/src/rpdb.c b/src/rpdb.c
 index 2341e60..0217249 100644
 --- a/src/rpdb.c
@@ -152,7 +282,7 @@ index 2341e60..0217249 100644
      int num_h_atoms = get_number_of_h_atoms(pdb);
      pdb->natoms_h = num_h_atoms;
 diff --git a/src/voronoi.c b/src/voronoi.c
-index 2e36864..77d9c54 100644
+index 2e36864..66fbad5 100644
 --- a/src/voronoi.c
 +++ b/src/voronoi.c
 @@ -136,6 +136,7 @@ s_lst_vvertice *load_vvertices(s_pdb *pdb, s_fparams *params, float xshift, floa
@@ -163,3 +293,57 @@ index 2e36864..77d9c54 100644
          int status = M_VORONOI_SUCCESS;
  
          if (status == M_VORONOI_SUCCESS)
+@@ -1162,37 +1163,31 @@ float get_verts_volume_ptr(s_vvertice **verts, int nvert, int niter, float corre
+     float sum_volume = 0.0;
+     s_vvertice *vcur = NULL;
+ 
+-    /* First, search extreme coordinates to get a contour box of the molecule */
++    /* First, search extreme coordinates to get a contour box of the molecule.
++       Each sphere spans centre +/- |ray + correct|; min and max are updated
++       independently. */
+     for (i = 0; i < nvert; i++)
+     {
+         vcur = verts[i];
++        float rc = fabsf(vcur->ray + correct);
+ 
+         if (i == 0)
+         {
+-            xmin = vcur->x - vcur->ray + correct;
+-            xmax = vcur->x + vcur->ray + correct;
+-            ymin = vcur->y - vcur->ray + correct;
+-            ymax = vcur->y + vcur->ray + correct;
+-            zmin = vcur->z - vcur->ray + correct;
+-            zmax = vcur->z + vcur->ray + correct;
++            xmin = vcur->x - rc;
++            xmax = vcur->x + rc;
++            ymin = vcur->y - rc;
++            ymax = vcur->y + rc;
++            zmin = vcur->z - rc;
++            zmax = vcur->z + rc;
+         }
+         else
+         {
+-            /* Update the minimum and maximum extreme point */
+-            if (xmin > (xtmp = vcur->x - vcur->ray + correct))
+-                xmin = xtmp;
+-            else if (xmax < (xtmp = vcur->x + vcur->ray + correct))
+-                xmax = xtmp;
+-
+-            if (ymin > (ytmp = vcur->y - vcur->ray + correct))
+-                ymin = ytmp;
+-            else if (ymax < (ytmp = vcur->y + vcur->ray + correct))
+-                ymax = ytmp;
+-
+-            if (zmin > (ztmp = vcur->z - vcur->ray + correct))
+-                zmin = ztmp;
+-            else if (zmax < (ztmp = vcur->z + vcur->ray + correct))
+-                zmax = ztmp;
++            if (xmin > (xtmp = vcur->x - rc)) xmin = xtmp;
++            if (xmax < (xtmp = vcur->x + rc)) xmax = xtmp;
++            if (ymin > (ytmp = vcur->y - rc)) ymin = ytmp;
++            if (ymax < (ytmp = vcur->y + rc)) ymax = ytmp;
++            if (zmin > (ztmp = vcur->z - rc)) zmin = ztmp;
++            if (zmax < (ztmp = vcur->z + rc)) zmax = ztmp;
+         }
+     }
+ 

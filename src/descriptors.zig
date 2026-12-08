@@ -301,11 +301,14 @@ fn calcVolume(
 /// (a point counts if `(radius - 1.6)^2 > dist^2` for some sphere, so a
 /// sphere acts with radius `|radius - 1.6|`).
 ///
-/// The union's volume comes from the dual complex of the regular
-/// triangulation of the centres weighted by the squared radii. Null if
-/// ztopo rejects the input (non-finite values, values outside the range of
-/// its exact predicates, or a configuration it cannot triangulate); the
-/// caller then uses the Monte Carlo estimate.
+/// The union's volume comes from `ztopo.measure.unionOfBallsOf`: the dual
+/// complex of the regular triangulation of the centres weighted by the
+/// squared radii, with the weights perturbed by a relative 2^-27 per sphere
+/// (relative volume bias about 4e-9). Null if ztopo rejects the input
+/// (non-finite values, values outside the range of its exact predicates, or
+/// a configuration it cannot triangulate) or flags the result as unreliable
+/// (`error.Unreliable`); the caller then uses the Monte Carlo estimate and
+/// reports `volume_method = monte_carlo`.
 pub fn calcVolumeExact(
     allocator: std.mem.Allocator,
     spheres: []const types.AlphaSphere,
@@ -322,16 +325,17 @@ pub fn calcVolumeExact(
         w.* = r * r;
     }
 
-    var tri = ztopo.regular.triangulate(allocator, points, weights, .{}) catch |err| switch (err) {
+    var m = ztopo.measure.unionOfBallsOf(allocator, points, weights) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InsufficientPoints, error.DegenerateInput, error.NonFiniteInput, error.InputOutOfRange => return null,
-    };
-    defer tri.deinit(allocator);
-    var filtration = try ztopo.alpha.buildCells(allocator, points, weights, tri.cells(), tri.dim);
-    defer filtration.deinit(allocator);
-    var m = ztopo.measure.unionOfBalls(allocator, points, weights, filtration.simplices) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidInput => return null,
+        // ztopo could not vouch for the value (see `alpha.Filtration.uncertain`
+        // and `measure.Measure.uncertain`): never report it as exact.
+        error.Unreliable,
+        error.InvalidInput,
+        error.InsufficientPoints,
+        error.DegenerateInput,
+        error.NonFiniteInput,
+        error.InputOutOfRange,
+        => return null,
     };
     defer m.deinit(allocator);
     if (!std.math.isFinite(m.volume) or m.volume < 0.0) return null;
@@ -1381,6 +1385,11 @@ fn volumeTestSphere(c: [3]f64, r: f64) types.AlphaSphere {
     return .{ .center = c, .radius = r - volume_correction, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = false };
 }
 
+/// Relative tolerance of the exact volume: `unionOfBallsOf` perturbs each
+/// weight (squared radius) by at most a relative 2^-27, so a ball's volume
+/// moves by at most 1.5 * 2^-27 (1.1e-8).
+const volume_rel_tol = 1.5 * 0x1p-27;
+
 fn ballVolume(r: f64) f64 {
     return 4.0 / 3.0 * std.math.pi * r * r * r;
 }
@@ -1388,7 +1397,7 @@ fn ballVolume(r: f64) f64 {
 test "calcVolumeExact: one ball" {
     const spheres = [_]types.AlphaSphere{volumeTestSphere(.{ 1, 2, 3 }, 2.0)};
     const v = (try calcVolumeExact(std.testing.allocator, &spheres, &.{0})).?;
-    try std.testing.expectApproxEqRel(ballVolume(2.0), v, 1e-9);
+    try std.testing.expectApproxEqRel(ballVolume(2.0), v, volume_rel_tol);
 }
 
 test "calcVolumeExact: two overlapping balls" {
@@ -1398,7 +1407,7 @@ test "calcVolumeExact: two overlapping balls" {
     const spheres = [_]types.AlphaSphere{ volumeTestSphere(.{ 0, 0, 0 }, r), volumeTestSphere(.{ d, 0, 0 }, r) };
     const v = (try calcVolumeExact(std.testing.allocator, &spheres, &.{ 0, 1 })).?;
     const lens = std.math.pi * (4.0 * r + d) * (2.0 * r - d) * (2.0 * r - d) / 12.0;
-    try std.testing.expectApproxEqRel(2.0 * ballVolume(r) - lens, v, 1e-9);
+    try std.testing.expectApproxEqRel(2.0 * ballVolume(r) - lens, v, volume_rel_tol);
 
     // Unequal radii: V1 + V2 - lens with the general lens formula.
     const r1: f64 = 2.0;
@@ -1408,7 +1417,7 @@ test "calcVolumeExact: two overlapping balls" {
     const v2 = (try calcVolumeExact(std.testing.allocator, &s2, &.{ 0, 1 })).?;
     const lens2 = std.math.pi * (r1 + r2 - d2) * (r1 + r2 - d2) *
         (d2 * d2 + 2.0 * d2 * r2 - 3.0 * r2 * r2 + 2.0 * d2 * r1 + 6.0 * r1 * r2 - 3.0 * r1 * r1) / (12.0 * d2);
-    try std.testing.expectApproxEqRel(ballVolume(r1) + ballVolume(r2) - lens2, v2, 1e-9);
+    try std.testing.expectApproxEqRel(ballVolume(r1) + ballVolume(r2) - lens2, v2, volume_rel_tol);
 }
 
 test "calcVolumeExact: disjoint balls, one nested, duplicates, cospherical centres" {
@@ -1424,7 +1433,7 @@ test "calcVolumeExact: disjoint balls, one nested, duplicates, cospherical centr
     const v = (try calcVolumeExact(allocator, &disjoint, &.{ 0, 1, 2, 3, 4 })).?;
     var expected: f64 = 0.0;
     for (disjoint) |sp| expected += ballVolume(sp.radius + volume_correction);
-    try std.testing.expectApproxEqRel(expected, v, 1e-9);
+    try std.testing.expectApproxEqRel(expected, v, volume_rel_tol);
 
     // A ball inside another adds nothing; so does an exact duplicate.
     const nested = [_]types.AlphaSphere{
@@ -1434,7 +1443,7 @@ test "calcVolumeExact: disjoint balls, one nested, duplicates, cospherical centr
         volumeTestSphere(.{ 20, 0, 0 }, 2.0),
     };
     const vn = (try calcVolumeExact(allocator, &nested, &.{ 0, 1, 2, 3 })).?;
-    try std.testing.expectApproxEqRel(ballVolume(3.0) + ballVolume(2.0), vn, 1e-9);
+    try std.testing.expectApproxEqRel(ballVolume(3.0) + ballVolume(2.0), vn, volume_rel_tol);
 
     // Eight disjoint equal balls at the corners of a cube: all centres
     // cospherical (the triangulation is not unique).
@@ -1445,7 +1454,7 @@ test "calcVolumeExact: disjoint balls, one nested, duplicates, cospherical centr
         @floatFromInt(10 * ((i >> 2) & 1)),
     }, 2.0);
     const vc = (try calcVolumeExact(allocator, &cube, &.{ 0, 1, 2, 3, 4, 5, 6, 7 })).?;
-    try std.testing.expectApproxEqRel(8.0 * ballVolume(2.0), vc, 1e-9);
+    try std.testing.expectApproxEqRel(8.0 * ballVolume(2.0), vc, volume_rel_tol);
 
     // Coplanar centres (a lower-dimensional triangulation), disjoint.
     const flat = [_]types.AlphaSphere{
@@ -1455,7 +1464,7 @@ test "calcVolumeExact: disjoint balls, one nested, duplicates, cospherical centr
         volumeTestSphere(.{ 7, 9, 0 }, 2.0),
     };
     const vf = (try calcVolumeExact(allocator, &flat, &.{ 0, 1, 2, 3 })).?;
-    try std.testing.expectApproxEqRel(4.0 * ballVolume(2.0), vf, 1e-9);
+    try std.testing.expectApproxEqRel(4.0 * ballVolume(2.0), vf, volume_rel_tol);
 }
 
 test "calcVolumeExact agrees with the Monte Carlo estimate" {

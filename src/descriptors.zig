@@ -380,12 +380,11 @@ fn calcVolumeMC(
     return sum_volume / @as(f64, @floatFromInt(nreps));
 }
 
-/// A unique residue key: (chain_id char, residue_num).
-/// Uses chain_id[0] for compactness — sufficient for single-character PDB chains.
-/// NOTE: multi-character mmCIF auth_asym_id values (e.g. "AA", "AB") will
-/// collide to the same byte; this is acceptable for the current PDB-centric scope.
+/// A unique residue key: (chain id, residue number). The chain id bytes are
+/// zero-padded (`FixedString4`), so multi-character chains stay distinct.
+/// Insertion codes are not read and do not separate residues.
 const ResidueKey = struct {
-    chain_id_byte: u8,
+    chain: [4]u8,
     residue_num: i32,
 };
 
@@ -403,7 +402,7 @@ fn collectUniqueResidues(
     var result: std.ArrayListUnmanaged(ResidueEntry) = .empty;
     errdefer result.deinit(allocator);
 
-    // Track seen (chain_id_byte, residue_num) pairs to avoid duplicates.
+    // Track seen (chain, residue_num) pairs to avoid duplicates.
     var seen = std.AutoHashMap(ResidueKey, void).init(allocator);
     defer seen.deinit();
 
@@ -412,11 +411,10 @@ fn collectUniqueResidues(
         for (s.neighbor_atoms) |atom_idx| {
             if (atom_idx >= atoms.atomCount()) continue;
 
-            const chain = atoms.chain_id[atom_idx].slice();
-            const chain_byte: u8 = if (chain.len > 0) chain[0] else 0;
-            const res_num = atoms.residue_num[atom_idx];
-
-            const key = ResidueKey{ .chain_id_byte = chain_byte, .residue_num = res_num };
+            const key = ResidueKey{
+                .chain = atoms.chain_id[atom_idx].data,
+                .residue_num = atoms.residue_num[atom_idx],
+            };
             const entry = try seen.getOrPut(key);
             if (!entry.found_existing) {
                 const res_name = atoms.residue_name[atom_idx].slice();
@@ -835,6 +833,45 @@ test "hydrophobicity_score: ALA and PHE" {
     const score = calcHydrophobicity(residues);
     // (41.0 + 100.0) / 2 = 70.5
     try std.testing.expectApproxEqAbs(@as(f64, 70.5), score, 1e-10);
+}
+
+test "collectUniqueResidues: same number on two chains is two residues" {
+    const allocator = std.testing.allocator;
+    const chains = [_][]const u8{ "A", "B", "AA", "AB" };
+    var atoms = types.AtomData{
+        .x = try allocator.alloc(f64, 4),
+        .y = try allocator.alloc(f64, 4),
+        .z = try allocator.alloc(f64, 4),
+        .vdw_radius = try allocator.alloc(f64, 4),
+        .bfactor = try allocator.alloc(f64, 4),
+        .atom_name = try allocator.alloc(types.FixedString4, 4),
+        .residue_name = try allocator.alloc(types.FixedString5, 4),
+        .chain_id = try allocator.alloc(types.FixedString4, 4),
+        .residue_num = try allocator.alloc(i32, 4),
+        .element = try allocator.alloc(u8, 4),
+        .is_polar = try allocator.alloc(bool, 4),
+        .allocator = allocator,
+    };
+    defer atoms.deinit();
+    for (0..4) |i| {
+        atoms.x[i] = 0;
+        atoms.y[i] = 0;
+        atoms.z[i] = 0;
+        atoms.vdw_radius[i] = 1.5;
+        atoms.bfactor[i] = 0;
+        atoms.atom_name[i] = types.FixedString4.fromSlice("CA");
+        atoms.residue_name[i] = types.FixedString5.fromSlice("ALA");
+        atoms.chain_id[i] = types.FixedString4.fromSlice(chains[i]);
+        atoms.residue_num[i] = 7;
+        atoms.element[i] = 6;
+        atoms.is_polar[i] = false;
+    }
+    const spheres = [_]types.AlphaSphere{
+        .{ .center = .{ 0, 0, 0 }, .radius = 3.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = true },
+    };
+    var residues = try collectUniqueResidues(allocator, &spheres, &[_]u32{0}, atoms);
+    defer residues.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 4), residues.items.len);
 }
 
 test "polarity_score: ARG (polar) and ALA (apolar)" {

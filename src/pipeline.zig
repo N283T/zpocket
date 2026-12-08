@@ -82,11 +82,6 @@ pub fn detectPocketsTimed(
 
     // ------------------------------------------------------------------ //
     // Step 1: Build Vec3 point array from AtomData SoA coordinates.
-    //
-    // Truncate to f32 precision to match fpocket, which stores atom
-    // coordinates as C float.  This ensures the Delaunay triangulation
-    // (and derived circumcenters) are computed from the same precision
-    // inputs that fpocket's qvoronoi receives.
     // ------------------------------------------------------------------ //
     const points = try allocator.alloc(geometry.Vec3, atoms.atomCount());
     defer allocator.free(points);
@@ -95,9 +90,9 @@ pub fn detectPocketsTimed(
 
     for (0..atoms.atomCount()) |i| {
         coords[i] = .{
-            @as(f64, @as(f32, @floatCast(atoms.x[i]))),
-            @as(f64, @as(f32, @floatCast(atoms.y[i]))),
-            @as(f64, @as(f32, @floatCast(atoms.z[i]))),
+            atoms.x[i],
+            atoms.y[i],
+            atoms.z[i],
         };
         points[i] = geometry.vec3(coords[i][0], coords[i][1], coords[i][2]);
     }

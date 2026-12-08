@@ -38,36 +38,24 @@ inline fn vecDist(a: [3]f64, b: Vec3) f64 {
 
 /// Pre-computed B-factor statistics for the entire structure.
 /// Passed to extractAlphaSpheres to avoid recomputation per tetrahedron.
-///
-/// Uses f32 to match fpocket, which stores avg_bfactor/min_bfactor/max_bfactor
-/// as C `float` in s_pdb and accumulates the sum in float. The f32 precision
-/// is critical for matching borderline B-factor filter decisions.
 pub const BfactorStats = struct {
-    avg: f32,
-    min: f32,
-    max: f32,
+    avg: f64,
+    min: f64,
+    max: f64,
 };
 
-/// Compute global B-factor statistics from atom data.
-///
-/// fpocket accumulates `pdb->avg_bfactor += atom->bfactor` in float,
-/// then divides by (natoms - num_h_atoms) as float. We use f32
-/// accumulation to match fpocket's C float precision on borderline
-/// filter decisions.
+/// Global B-factor statistics (fpocket's avg/min/max_bfactor of s_pdb).
 pub fn computeBfactorStats(bfactors: []const f64) BfactorStats {
     if (bfactors.len == 0) return .{ .avg = 0.0, .min = 0.0, .max = 0.0 };
-
-    const first: f32 = @floatCast(bfactors[0]);
-    var sum: f32 = 0.0;
-    var lo: f32 = first;
-    var hi: f32 = first;
+    var sum: f64 = 0.0;
+    var lo = bfactors[0];
+    var hi = bfactors[0];
     for (bfactors) |bf| {
-        const bf32: f32 = @floatCast(bf);
-        sum += bf32;
-        if (bf32 < lo) lo = bf32;
-        if (bf32 > hi) hi = bf32;
+        sum += bf;
+        lo = @min(lo, bf);
+        hi = @max(hi, bf);
     }
-    return .{ .avg = sum / @as(f32, @floatFromInt(bfactors.len)), .min = lo, .max = hi };
+    return .{ .avg = sum / @as(f64, @floatFromInt(bfactors.len)), .min = lo, .max = hi };
 }
 
 /// Extract alpha spheres from a Delaunay triangulation result.
@@ -119,21 +107,7 @@ pub fn extractAlphaSpheres(
             },
         };
 
-        // ------------------------------------------------------------ //
-        // Truncate circumcenter coordinates to float32 precision.
-        //
-        // fpocket stores Voronoi vertex coordinates as C `float`
-        // (f32) after reading qvoronoi output. This precision
-        // truncation is critical for clustering: the f32 coordinates
-        // produce natural gaps between clusters at the 2.4 Å
-        // threshold, while f64 coordinates create denser connectivity
-        // that collapses everything into a single giant cluster.
-        // ------------------------------------------------------------ //
-        const center = [3]f64{
-            @as(f64, @as(f32, @floatCast(cs.center[0]))),
-            @as(f64, @as(f32, @floatCast(cs.center[1]))),
-            @as(f64, @as(f32, @floatCast(cs.center[2]))),
-        };
+        const center = [3]f64{ cs.center[0], cs.center[1], cs.center[2] };
 
         // ------------------------------------------------------------ //
         // Equidistance check (fpocket testVvertice line 1042-1044).
@@ -156,8 +130,8 @@ pub fn extractAlphaSpheres(
 
         // Circumradius from the circumsphere itself, so it does not depend
         // on which vertex comes first (fpocket measured it to the first
-        // vertex). Truncated to f32 as fpocket stores it as C float.
-        const radius: f64 = @as(f64, @as(f32, @floatCast(@sqrt(cs.radius_sq))));
+        // vertex).
+        const radius: f64 = @sqrt(cs.radius_sq);
 
         // Radius filter (fpocket testVvertice line 1016).
         //
@@ -172,70 +146,46 @@ pub fn extractAlphaSpheres(
         }
 
         // ------------------------------------------------------------ //
-        // Barycenter of the 4 neighbor atoms and mean B-factor.
-        //
-        // fpocket computes these entirely in C float (f32).
-        // We must match that precision to avoid borderline filter
-        // differences.
+        // Barycenter of the 4 neighbor atoms and their mean B-factor.
         // ------------------------------------------------------------ //
-        var baryx: f32 = 0.0;
-        var baryy: f32 = 0.0;
-        var baryz: f32 = 0.0;
-        var barybf: f32 = 0.0;
+        var bary: [3]f64 = @splat(0.0);
+        var barybf: f64 = 0.0;
         for (vi) |idx| {
-            baryx += @as(f32, @floatCast(points[idx][0]));
-            baryy += @as(f32, @floatCast(points[idx][1]));
-            baryz += @as(f32, @floatCast(points[idx][2]));
-            barybf += @as(f32, @floatCast(bfactors[idx]));
+            inline for (0..3) |a| bary[a] += points[idx][a];
+            barybf += bfactors[idx];
         }
-        baryx *= 0.25;
-        baryy *= 0.25;
-        baryz *= 0.25;
+        for (&bary) |*b| b.* *= 0.25;
         barybf *= 0.25;
 
         // ------------------------------------------------------------ //
         // B-factor filter (fpocket testVvertice line 1068-1076).
         //
-        // Compute local B-factor standard deviation (sample, N-1=3).
-        // fpocket computes sdbf accumulation in float, then calls
-        // sqrt(double) and stores result as float.
-        // Drop if:
+        // Local B-factor standard deviation (sample, N-1=3). Drop if:
         //   (sdbf > avg_bfactor  OR  sdbf > (max_bf - min_bf)/4)
         //   AND  (avg_bfactor > 0  AND  barybf / avg_bfactor > 1.4)
         // ------------------------------------------------------------ //
         if (bf_stats.avg > 0.0) {
-            var sdbf_sq: f32 = 0.0;
+            var sdbf_sq: f64 = 0.0;
             for (vi) |idx| {
-                const bf: f32 = @floatCast(bfactors[idx]);
-                const diff: f32 = bf - barybf;
+                const diff = bfactors[idx] - barybf;
                 sdbf_sq += diff * diff;
             }
-            // C: sdbf = sqrt(sdbf/3) — float/int→float, sqrt(double)→double, assign→float
-            const sdbf: f32 = @floatCast(math.sqrt(@as(f64, sdbf_sq / @as(f32, 3.0))));
+            const sdbf = math.sqrt(sdbf_sq / 3.0);
             const avg_bf = bf_stats.avg;
-            const bf_range_quarter = (bf_stats.max - bf_stats.min) / @as(f32, 4.0);
-
-            if ((sdbf > avg_bf or sdbf > bf_range_quarter) and
-                (avg_bf > 0.0 and barybf / avg_bf > 1.4))
-            {
+            const bf_range_quarter = (bf_stats.max - bf_stats.min) / 4.0;
+            if ((sdbf > avg_bf or sdbf > bf_range_quarter) and barybf / avg_bf > 1.4) {
                 continue;
             }
         }
 
         // ------------------------------------------------------------ //
         // Barycenter distance filter (fpocket testVvertice line 1078).
-        //
-        // fpocket uses its dist() function which computes entirely in
-        // float: float diffs, float multiply, float add, sqrt→float.
         // ------------------------------------------------------------ //
         {
-            const cx: f32 = @floatCast(center[0]);
-            const cy: f32 = @floatCast(center[1]);
-            const cz: f32 = @floatCast(center[2]);
-            const dx: f32 = baryx - cx;
-            const dy: f32 = baryy - cy;
-            const dz: f32 = baryz - cz;
-            const bary_dist: f32 = @floatCast(math.sqrt(@as(f64, dx * dx + dy * dy + dz * dz)));
+            const dx = bary[0] - center[0];
+            const dy = bary[1] - center[1];
+            const dz = bary[2] - center[2];
+            const bary_dist = math.sqrt(dx * dx + dy * dy + dz * dz);
             if (bary_dist > 1.0 and radius > (params.max_alpha_radius - 1.5)) {
                 continue;
             }
@@ -312,13 +262,11 @@ test "extractAlphaSpheres: known tetrahedron produces correct alpha sphere" {
 
     const s = spheres[0];
 
-    // Center should be at origin (within f32 precision since we truncate to float).
-    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[0], 1e-6);
-    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[1], 1e-6);
-    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[2], 1e-6);
-
-    // Circumradius = sqrt(3), truncated to f32 precision.
-    try testing.expectApproxEqAbs(math.sqrt(@as(f64, 3.0)), s.radius, 1e-6);
+    // Center at the origin, circumradius sqrt(3).
+    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[0], 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[1], 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.0), s.center[2], 1e-12);
+    try testing.expectApproxEqAbs(math.sqrt(@as(f64, 3.0)), s.radius, 1e-12);
 
     // All carbon → all apolar (en=2.55 < 2.8), so is_apolar = true.
     try testing.expect(s.is_apolar);

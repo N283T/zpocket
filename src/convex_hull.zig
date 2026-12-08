@@ -2,16 +2,13 @@
 //!
 //! The Delaunay tetrahedralization of a point set tiles the convex hull,
 //! so the sum of all tetrahedra volumes equals the convex hull volume.
-//! This reuses the existing well-tested quickhull4d/delaunay infrastructure.
+//! The tetrahedralization comes from ztopo (see triangulation.zig).
 //!
 //! fpocket computes convex hull volume via qconvex (voronoi.c:1235-1291)
 //! and returns 0.0 when nvert < 10.  We replicate that threshold.
 
 const std = @import("std");
-const geometry = @import("geometry.zig");
-const delaunay = @import("delaunay.zig");
-
-const Vec3 = geometry.Vec3;
+const triangulation = @import("triangulation.zig");
 
 // ===== Public API =====
 
@@ -19,32 +16,23 @@ const Vec3 = geometry.Vec3;
 ///
 /// Returns 0.0 when fewer than 10 points (matching fpocket's threshold)
 /// or when the points are degenerate (coplanar, etc.).
-pub fn convexHullVolume(allocator: std.mem.Allocator, points: []const [3]f64) !f64 {
+pub fn convexHullVolume(allocator: std.mem.Allocator, points: []const [3]f64) error{OutOfMemory}!f64 {
     // fpocket threshold: get_convex_hull_volume returns 0.0 for nvert < 10.
     if (points.len < 10) return 0.0;
 
-    // Convert [3]f64 → Vec3 (@Vector(4, f64)) for the Delaunay API.
-    const vec3_points = try allocator.alloc(Vec3, points.len);
-    defer allocator.free(vec3_points);
-    for (points, 0..) |p, i| {
-        vec3_points[i] = Vec3{ p[0], p[1], p[2], 0.0 };
-    }
-
     // Compute Delaunay tetrahedralization.
-    var result = try delaunay.triangulate(allocator, vec3_points);
-    defer result.deinit();
-
-    if (result.tetrahedra.len == 0) return 0.0;
+    const tets = triangulation.delaunayTetrahedra(allocator, points) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // Not reachable for coordinates parsed from a structure file.
+        error.NonFiniteInput => return 0.0,
+    };
+    defer allocator.free(tets);
 
     // Sum absolute volumes of all tetrahedra.
     // V_tet = |det([b-a, c-a, d-a])| / 6
     var total: f64 = 0.0;
-    for (result.tetrahedra) |tet| {
-        const a = points[tet.vertices[0]];
-        const b = points[tet.vertices[1]];
-        const c = points[tet.vertices[2]];
-        const d = points[tet.vertices[3]];
-        total += tetVolume(a, b, c, d);
+    for (tets) |tet| {
+        total += tetVolume(points[tet[0]], points[tet[1]], points[tet[2]], points[tet[3]]);
     }
 
     return total;

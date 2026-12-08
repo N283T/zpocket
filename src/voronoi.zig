@@ -18,7 +18,6 @@ const std = @import("std");
 const math = std.math;
 
 const geometry = @import("geometry.zig");
-const delaunay = @import("delaunay.zig");
 const periodic_table = @import("periodic_table.zig");
 const types = @import("types.zig");
 
@@ -91,7 +90,7 @@ pub fn computeBfactorStats(bfactors: []const f64) BfactorStats {
 /// The returned slice is owned by the caller; free with `allocator.free`.
 pub fn extractAlphaSpheres(
     allocator: std.mem.Allocator,
-    delaunay_result: delaunay.DelaunayResult,
+    tets: []const [4]u32,
     points: []const Vec3,
     atom_elements: []const u8,
     bfactors: []const f64,
@@ -104,8 +103,7 @@ pub fn extractAlphaSpheres(
     var spheres = std.ArrayList(types.AlphaSphere).empty;
     defer spheres.deinit(allocator);
 
-    for (delaunay_result.tetrahedra) |tet| {
-        const vi = tet.vertices;
+    for (tets) |vi| {
 
         // Safety: vertex indices must be valid.
         // (The Delaunay triangulator guarantees this, but we guard defensively.)
@@ -272,18 +270,6 @@ pub fn extractAlphaSpheres(
 
 const testing = std.testing;
 
-// Helper: build a minimal DelaunayResult from a hand-crafted tetrahedron list.
-fn makeDelaunayResult(
-    allocator: std.mem.Allocator,
-    tets: []const delaunay.Tetrahedron,
-) !delaunay.DelaunayResult {
-    const slice = try allocator.dupe(delaunay.Tetrahedron, tets);
-    return delaunay.DelaunayResult{
-        .tetrahedra = slice,
-        .allocator = allocator,
-    };
-}
-
 // Default zero bfactors and stats for tests that don't exercise the B-factor filter.
 const zero_bf4 = [_]f64{ 0.0, 0.0, 0.0, 0.0 };
 const zero_bf8 = [_]f64{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
@@ -308,18 +294,16 @@ test "extractAlphaSpheres: known tetrahedron produces correct alpha sphere" {
     // All carbon atoms (apolar).
     const elements = [_]u8{ 6, 6, 6, 6 };
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 },
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     const params = types.PipelineParams{
         .min_alpha_radius = 1.0,
         .max_alpha_radius = 5.0,
     };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 1), spheres.len);
@@ -354,16 +338,14 @@ test "extractAlphaSpheres: radius filtering excludes out-of-range spheres" {
     };
     const elements = [_]u8{ 6, 6, 6, 6 };
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 },
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     // Default params: min=3.4, max=6.2  →  sqrt(3)≈1.732 is below min.
     const params = types.PipelineParams{};
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 0), spheres.len);
@@ -383,15 +365,13 @@ test "extractAlphaSpheres: apolar classification - all carbons" {
     };
     const elements = [_]u8{ 6, 6, 6, 6 }; // All carbon
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 },
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 1), spheres.len);
@@ -415,15 +395,13 @@ test "extractAlphaSpheres: polarity classification - 3 oxygens + 1 carbon" {
     };
     const elements = [_]u8{ 6, 8, 8, 8 };
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 },
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 1), spheres.len);
@@ -442,15 +420,13 @@ test "extractAlphaSpheres: polarity classification - 2 carbons + 2 oxygens" {
     };
     const elements = [_]u8{ 6, 6, 8, 8 };
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 },
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 1), spheres.len);
@@ -469,15 +445,13 @@ test "extractAlphaSpheres: polarity classification - 3 carbons + 1 oxygen" {
     };
     const elements = [_]u8{ 6, 6, 6, 8 };
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 },
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 1), spheres.len);
@@ -497,18 +471,16 @@ test "extractAlphaSpheres: degenerate tetrahedron is skipped without crash" {
     };
     const elements = [_]u8{ 6, 6, 6, 6 };
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 },
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     const params = types.PipelineParams{
         .min_alpha_radius = 0.0,
         .max_alpha_radius = 1000.0,
     };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 0), spheres.len);
@@ -521,13 +493,11 @@ test "extractAlphaSpheres: empty tetrahedra list returns empty slice" {
     const elements = [_]u8{};
     const bfactors = [_]f64{};
 
-    const tets_raw = [_]delaunay.Tetrahedron{};
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
+    const tets_raw = [_][4]u32{};
 
     const params = types.PipelineParams{};
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &bfactors, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &bfactors, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 0), spheres.len);
@@ -554,16 +524,14 @@ test "extractAlphaSpheres: multiple tetrahedra with mixed filtering" {
     };
     const elements = [_]u8{ 6, 6, 6, 6, 6, 6, 6, 6 };
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } }, // large
-        .{ .vertices = [4]u32{ 4, 5, 6, 7 } }, // small
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 }, // large
+        .{ 4, 5, 6, 7 }, // small
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf8, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &zero_bf8, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     // Only the large tetrahedron should pass.
@@ -586,15 +554,13 @@ test "extractAlphaSpheres: caller must free - no leaks" {
     };
     const elements = [_]u8{ 6, 6, 6, 6 };
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 },
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     const params = types.PipelineParams{ .max_alpha_radius = 10.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expect(spheres.len > 0 or spheres.len == 0);
@@ -616,15 +582,13 @@ test "extractAlphaSpheres: bfactor filter drops high-flexibility sphere" {
     const bfactors = [_]f64{ 40.0, 60.0, 40.0, 60.0 };
     const bf_stats = BfactorStats{ .avg = 10.0, .min = 5.0, .max = 60.0 };
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 },
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     const params = types.PipelineParams{ .min_alpha_radius = 1.0, .max_alpha_radius = 20.0 };
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &bfactors, bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &bfactors, bf_stats, params);
     defer allocator.free(spheres);
 
     // Should be dropped by B-factor filter.
@@ -644,16 +608,14 @@ test "extractAlphaSpheres: barycenter distance filter drops surface sphere" {
     };
     const elements = [_]u8{ 6, 6, 6, 6 };
 
-    const tets_raw = [_]delaunay.Tetrahedron{
-        .{ .vertices = [4]u32{ 0, 1, 2, 3 } },
+    const tets_raw = [_][4]u32{
+        .{ 0, 1, 2, 3 },
     };
-    var dr = try makeDelaunayResult(allocator, &tets_raw);
-    defer dr.deinit();
 
     // Default max_alpha_radius=6.2. Barycenter dist ≈ 2.6 > 1.0 AND radius 5.2 > 4.7.
     const params = types.PipelineParams{};
 
-    const spheres = try extractAlphaSpheres(allocator, dr, &pts, &elements, &zero_bf4, zero_bf_stats, params);
+    const spheres = try extractAlphaSpheres(allocator, &tets_raw, &pts, &elements, &zero_bf4, zero_bf_stats, params);
     defer allocator.free(spheres);
 
     try testing.expectEqual(@as(usize, 0), spheres.len);

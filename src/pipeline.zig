@@ -2,7 +2,7 @@
 //!
 //! Ties together all processing stages in order:
 //!   1. Build Vec3 point array from AtomData coordinates.
-//!   2. Delaunay triangulation (4D Quickhull).
+//!   2. Delaunay triangulation (ztopo's 4D quickhull, exact predicates).
 //!   3. Alpha sphere extraction (Voronoi dual, radius filtering, polarity).
 //!   4. Single-linkage clustering of alpha spheres.
 //!   5. Pocket assignment and filtering.
@@ -15,7 +15,7 @@
 const std = @import("std");
 const types = @import("types.zig");
 const geometry = @import("geometry.zig");
-const delaunay = @import("delaunay.zig");
+const triangulation = @import("triangulation.zig");
 const voronoi = @import("voronoi.zig");
 const clustering = @import("clustering.zig");
 const pocket = @import("pocket.zig");
@@ -72,20 +72,23 @@ pub fn detectPockets(
     // ------------------------------------------------------------------ //
     const points = try allocator.alloc(geometry.Vec3, atoms.atomCount());
     defer allocator.free(points);
+    const coords = try allocator.alloc([3]f64, atoms.atomCount());
+    defer allocator.free(coords);
 
     for (0..atoms.atomCount()) |i| {
-        points[i] = geometry.vec3(
+        coords[i] = .{
             @as(f64, @as(f32, @floatCast(atoms.x[i]))),
             @as(f64, @as(f32, @floatCast(atoms.y[i]))),
             @as(f64, @as(f32, @floatCast(atoms.z[i]))),
-        );
+        };
+        points[i] = geometry.vec3(coords[i][0], coords[i][1], coords[i][2]);
     }
 
     // ------------------------------------------------------------------ //
     // Step 2: Delaunay triangulation.
     // ------------------------------------------------------------------ //
-    var del_result = try delaunay.triangulate(allocator, points);
-    defer del_result.deinit();
+    const tets = try triangulation.delaunayTetrahedra(allocator, coords);
+    defer allocator.free(tets);
 
     // ------------------------------------------------------------------ //
     // Step 2.5: Compute B-factor statistics for alpha sphere filtering.
@@ -97,7 +100,7 @@ pub fn detectPockets(
     // ------------------------------------------------------------------ //
     const spheres = try voronoi.extractAlphaSpheres(
         allocator,
-        del_result,
+        tets,
         points,
         atoms.element,
         atoms.bfactor,

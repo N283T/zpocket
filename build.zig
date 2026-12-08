@@ -13,11 +13,19 @@ pub fn build(b: *std.Build) void {
         .io_only = true,
     }).module("ztraj-io");
 
+    // Delaunay triangulation (ztopo.regular, a 4D quickhull with exact
+    // predicates).
+    const ztopo = b.dependency("ztopo", .{
+        .target = target,
+        .optimize = optimize,
+    }).module("ztopo");
+
     const mod = b.addModule("zpocket", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .imports = &.{
             .{ .name = "ztraj-io", .module = ztraj_io },
+            .{ .name = "ztopo", .module = ztopo },
         },
     });
 

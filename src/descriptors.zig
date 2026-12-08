@@ -9,6 +9,7 @@ const amino_acid = @import("amino_acid.zig");
 const sasa = @import("sasa.zig");
 const convex_hull = @import("convex_hull.zig");
 const simd_mod = @import("simd.zig");
+const timing_mod = @import("timing.zig");
 
 // ===== Internal Helpers =====
 
@@ -479,8 +480,10 @@ pub fn calculate(
     sasa_atoms: types.AtomData,
     params: types.PipelineParams,
     atom_sasa: ?[]types.AtomSasa,
+    timing: ?*timing_mod.Timing,
 ) !types.Descriptors {
     const indices = pocket.sphere_indices;
+    var lap = timing_mod.Lap.start(timing);
 
     if (indices.len == 0) {
         return std.mem.zeroes(types.Descriptors);
@@ -488,8 +491,10 @@ pub fn calculate(
 
     const mean_r = calcMeanAlphaRadius(spheres, indices);
     const volume = calcVolumeMC(spheres, indices, params.mc_iterations);
+    lap.mark(.desc_mc_volume);
     const pairwise = calcPairwiseStats(spheres, indices);
     const mlhd = calcMeanLocalHydDensity(spheres, indices);
+    lap.mark(.desc_pairwise);
     const contact = try calcAtomContactStats(allocator, spheres, indices, atoms);
 
     var residues = try collectUniqueResidues(allocator, spheres, indices, atoms);
@@ -507,6 +512,7 @@ pub fn calculate(
     const n_apol = @as(f64, @floatFromInt(pocket.n_alpha_apol));
     const n_total = @as(f64, @floatFromInt(indices.len));
     const prop_apolar = if (n_total > 0.0) n_apol / n_total else 0.0;
+    lap.mark(.desc_residues);
 
     // Convex hull volume of alpha sphere centers (fpocket voronoi.c:1235-1291).
     // Collects centers into a temporary buffer and delegates to convex_hull module.
@@ -516,6 +522,7 @@ pub fn calculate(
         centers[ci] = spheres[idx].center;
     }
     const ch_volume = try convex_hull.convexHullVolume(allocator, centers);
+    lap.mark(.desc_convex_hull);
 
     // SASA with both probes (1.4 Å + 2.2 Å) and per-atom ABPA determination.
     // If atom_sasa is provided, per-atom a0/dA values are written for ABPA atoms.
@@ -526,6 +533,7 @@ pub fn calculate(
         atoms,
         sasa_atoms,
         atom_sasa orelse &.{},
+        timing,
     );
 
     return types.Descriptors{
@@ -849,7 +857,7 @@ test "empty pocket: all zeros" {
     };
 
     const params = types.PipelineParams{};
-    const desc = try calculate(allocator, pocket, &.{}, atoms, atoms, params, null);
+    const desc = try calculate(allocator, pocket, &.{}, atoms, atoms, params, null, null);
 
     try std.testing.expectEqual(@as(f64, 0.0), desc.volume);
     try std.testing.expectEqual(@as(f64, 0.0), desc.mean_alpha_radius);
@@ -911,7 +919,7 @@ test "calculate: full integration with known atoms" {
     };
 
     const params = types.PipelineParams{};
-    const desc = try calculate(allocator, pocket, &spheres, atoms, atoms, params, null);
+    const desc = try calculate(allocator, pocket, &spheres, atoms, atoms, params, null, null);
 
     // mean radius = (4 + 5) / 2 = 4.5
     try std.testing.expectApproxEqAbs(@as(f64, 4.5), desc.mean_alpha_radius, 1e-12);
@@ -1025,7 +1033,7 @@ test "volume_score: ALA (2.0) and ARG (7.0) average to 4.5" {
         .descriptors = null,
     };
 
-    const desc = try calculate(allocator, pocket_val, &spheres, atoms, atoms, params, null);
+    const desc = try calculate(allocator, pocket_val, &spheres, atoms, atoms, params, null, null);
     // ALA=2.0, ARG=7.0 → average = 4.5
     try std.testing.expectApproxEqAbs(@as(f64, 4.5), desc.volume_score, 1e-10);
 }

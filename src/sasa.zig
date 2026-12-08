@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const timing_mod = @import("timing.zig");
 
 // ===== Constants (matching fpocket asa.h) =====
 
@@ -284,7 +285,9 @@ pub fn calcPocketSasaFull(
     atoms: types.AtomData,
     sasa_atoms: types.AtomData,
     atom_sasa: []types.AtomSasa,
+    timing: ?*timing_mod.Timing,
 ) !FullSasaResult {
+    var lap = timing_mod.Lap.start(timing);
     if (indices.len == 0) return .{
         .sasa14 = .{ .surf_pol = 0.0, .surf_apol = 0.0, .surf_total = 0.0 },
         .sasa22 = .{ .surf_pol = 0.0, .surf_apol = 0.0, .surf_total = 0.0 },
@@ -323,6 +326,7 @@ pub fn calcPocketSasaFull(
     // Step 2: Collect surrounding atoms.
     const sa_list = try collectSurroundingAtoms(allocator, spheres, indices, sasa_atoms);
     defer allocator.free(sa_list);
+    lap.mark(.desc_sasa_surrounding);
 
     // Step 3: Per-atom area and ABPA prob storage for 1.4 Å pass.
     const area14_buf = try allocator.alloc(f32, unique_atoms.len);
@@ -350,6 +354,8 @@ pub fn calcPocketSasaFull(
         }
     }
 
+    lap.mark(.desc_sasa14);
+
     // --- Pass 2: 2.2 Å probe + ABPA determination ---
     var surf22_pol: f32 = 0.0;
     var surf22_apol: f32 = 0.0;
@@ -375,6 +381,8 @@ pub fn calcPocketSasaFull(
             surf22_pol += result.area;
         }
     }
+
+    lap.mark(.desc_sasa22);
 
     return .{
         .sasa14 = .{

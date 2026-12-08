@@ -43,6 +43,7 @@ const usage_text =
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
     \\  -d, --distance <f64>    Clustering distance (default: 2.4)
     \\  -n, --min-spheres <u32> Min spheres per pocket (default: 15)
+    \\  --timing                Print per-stage wall time to stderr
     \\  -h, --help              Show this help message
     \\  -v, --version           Show version
     \\
@@ -70,6 +71,7 @@ pub fn main(init: std.process.Init) !void {
     var json_only = false;
     var use_stp = false;
     var enable_energy = false;
+    var show_timing = false;
     var params = zpocket.types.PipelineParams{};
 
     var i: usize = 1; // skip argv[0]
@@ -84,6 +86,8 @@ pub fn main(init: std.process.Init) !void {
             return;
         } else if (cli.eql(arg, "--json")) {
             json_only = true;
+        } else if (cli.eql(arg, "--timing")) {
+            show_timing = true;
         } else if (cli.eql(arg, "--stp")) {
             use_stp = true;
         } else if (cli.eql(arg, "-e") or cli.eql(arg, "--energy")) {
@@ -140,12 +144,17 @@ pub fn main(init: std.process.Init) !void {
         cli.fatal(msg);
     };
 
+    var timing_storage = zpocket.timing.Timing.init(io);
+    const timing: ?*zpocket.timing.Timing = if (show_timing) &timing_storage else null;
+    var lap = zpocket.timing.Lap.start(timing);
+
     // Read the input file.
     const file_bytes = std.Io.Dir.cwd().readFileAlloc(io, in_path, gpa, .limited(256 * 1024 * 1024)) catch |err| {
         cli.stderrPrint("error: cannot read '{s}': {s}\n", .{ in_path, @errorName(err) });
         std.process.exit(1);
     };
     defer gpa.free(file_bytes);
+    lap.mark(.read);
 
     // Parse atom data: auto-detect format from file extension.
     const format = cli.detectFormat(in_path);
@@ -164,6 +173,7 @@ pub fn main(init: std.process.Init) !void {
         },
     };
     defer atoms.deinit();
+    lap.mark(.parse);
 
     // Parse HETATM-inclusive atom data for SASA burial check (fpocket pdb_w_lig).
     // For PDB files, HETATM atoms (non-water) are used as surrounding atoms
@@ -176,9 +186,10 @@ pub fn main(init: std.process.Init) !void {
     } else null;
     defer if (sasa_atoms_owned) |*sa| sa.deinit();
     const sasa_atoms = if (sasa_atoms_owned) |sa| sa else atoms;
+    lap.mark(.parse_sasa_atoms);
 
     // Run the pocket-detection pipeline.
-    var result = zpocket.pipeline.detectPockets(gpa, atoms, sasa_atoms, params) catch |err| {
+    var result = zpocket.pipeline.detectPocketsTimed(gpa, atoms, sasa_atoms, params, timing) catch |err| {
         cli.stderrPrint("error: pipeline failed: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
@@ -257,6 +268,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const has_energy = energy_grids_owned != null;
+    lap = zpocket.timing.Lap.start(timing);
 
     // Write output.
     if (json_only) {
@@ -311,6 +323,14 @@ pub fn main(init: std.process.Init) !void {
         };
 
         cli.stderrPrint("Output written to {s}/\n", .{out_dir});
+    }
+    lap.mark(.output);
+
+    if (timing) |t| {
+        var buf: [4096]u8 = undefined;
+        var w = std.Io.File.stderr().writerStreaming(io, &buf);
+        t.write(&w.interface, 1) catch {};
+        w.interface.flush() catch {};
     }
 }
 

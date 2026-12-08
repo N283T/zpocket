@@ -21,6 +21,9 @@ const clustering = @import("clustering.zig");
 const pocket = @import("pocket.zig");
 const descriptors = @import("descriptors.zig");
 const scoring = @import("scoring.zig");
+const timing_mod = @import("timing.zig");
+
+pub const Timing = timing_mod.Timing;
 
 // ===== Public Result Type =====
 
@@ -59,6 +62,19 @@ pub fn detectPockets(
     sasa_atoms: types.AtomData,
     params: types.PipelineParams,
 ) !PipelineResult {
+    return detectPocketsTimed(allocator, atoms, sasa_atoms, params, null);
+}
+
+/// `detectPockets` that also charges the time of each stage to `timing`
+/// (when not null) and records the workload sizes in `timing.counts`.
+pub fn detectPocketsTimed(
+    allocator: std.mem.Allocator,
+    atoms: types.AtomData,
+    sasa_atoms: types.AtomData,
+    params: types.PipelineParams,
+    timing: ?*Timing,
+) !PipelineResult {
+    var lap = timing_mod.Lap.start(timing);
     // Validate parameters before starting the pipeline.
     try params.validate();
 
@@ -89,6 +105,7 @@ pub fn detectPockets(
     // ------------------------------------------------------------------ //
     const tets = try triangulation.delaunayTetrahedra(allocator, coords);
     defer allocator.free(tets);
+    lap.mark(.triangulation);
 
     // ------------------------------------------------------------------ //
     // Step 2.5: Compute B-factor statistics for alpha sphere filtering.
@@ -109,6 +126,8 @@ pub fn detectPockets(
     );
     // spheres is owned from here; use errdefer so it is freed on any later error.
     errdefer allocator.free(spheres);
+    lap.mark(.alpha_spheres);
+    if (timing) |t| t.counts = .{ .atoms = atoms.atomCount(), .tetrahedra = tets.len, .alpha_spheres = spheres.len };
 
     // ------------------------------------------------------------------ //
     // Short-circuit: no alpha spheres → return an empty result.
@@ -133,6 +152,7 @@ pub fn detectPockets(
         params.clustering_distance,
     );
     defer allocator.free(cluster_ids);
+    lap.mark(.clustering);
 
     // ------------------------------------------------------------------ //
     // Step 5: Assign pockets (group, filter).
@@ -154,6 +174,7 @@ pub fn detectPockets(
     );
     // If any later step returns an error, clean up the pockets we just built.
     errdefer pocket_result.deinit();
+    lap.mark(.pocket_assignment);
 
     // ------------------------------------------------------------------ //
     // Step 6: Calculate descriptors for each pocket, including per-atom SASA.
@@ -171,7 +192,13 @@ pub fn detectPockets(
             sasa_atoms,
             params,
             atom_sasa,
+            timing,
         );
+    }
+    lap = timing_mod.Lap.start(timing);
+    if (timing) |t| {
+        t.counts.pockets_scored = pocket_result.pockets.len;
+        for (pocket_result.pockets) |p| t.counts.spheres_in_pockets += p.sphere_indices.len;
     }
 
     // ------------------------------------------------------------------ //
@@ -212,6 +239,8 @@ pub fn detectPockets(
     // fpocket sorts after dropSmallNpolarPockets (sort_pockets in fpocket.c:206).
     // ------------------------------------------------------------------ //
     scoring.rankPockets(pocket_result.pockets);
+    lap.mark(.scoring);
+    if (timing) |t| t.counts.pockets = pocket_result.pockets.len;
 
     // ------------------------------------------------------------------ //
     // Transfer ownership from pocket_result to PipelineResult.

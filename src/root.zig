@@ -26,6 +26,7 @@ pub const pocket_writer = @import("pocket_writer.zig");
 pub const visu_writer = @import("visu_writer.zig");
 pub const fpocket_output = @import("fpocket_output.zig");
 pub const pipeline = @import("pipeline.zig");
+pub const timing = @import("timing.zig");
 pub const allocators = @import("allocators.zig");
 pub const cif_tokenizer = @import("cif_tokenizer.zig");
 // CLI modules — used by the executable; published here for test coverage.
@@ -79,6 +80,7 @@ test {
     _ = visu_writer;
     _ = fpocket_output;
     _ = pipeline;
+    _ = timing;
     _ = allocators;
     _ = cif_tokenizer;
     _ = cli;

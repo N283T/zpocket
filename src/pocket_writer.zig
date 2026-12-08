@@ -141,7 +141,11 @@ fn writeHeader(
     try w.print("HEADER 6  - Hydrophobicity Score              : {d:.4}\n", .{desc.hydrophobicity_score});
     try w.print("HEADER 7  - Polarity Score                    : {s}\n", .{pol_str});
     try w.print("HEADER 8  - Amino Acid based volume Score     : {d:.4}\n", .{desc.volume_score});
-    try w.print("HEADER 9  - Pocket volume (Monte Carlo)       : {d:.4}\n", .{desc.volume});
+    const vol_label = switch (desc.volume_method) {
+        .exact => "Pocket volume (exact)      ",
+        .monte_carlo => "Pocket volume (Monte Carlo)",
+    };
+    try w.print("HEADER 9  - {s}       : {d:.4}\n", .{ vol_label, desc.volume });
     try w.print("HEADER 10 - Pocket volume (convex hull)       : {d:.4}\n", .{desc.convex_hull_volume});
     try w.print("HEADER 11 - Charge Score                      : {s}\n", .{chg_str});
     try w.print("HEADER 12 - Local hydrophobic density Score   : {d:.4}\n", .{desc.mean_local_hyd_density});
@@ -424,7 +428,7 @@ test "header with descriptors formats all 15 lines correctly" {
     try std.testing.expect(std.mem.find(u8, out, "HEADER 6  - Hydrophobicity Score              : -15.3333") != null);
     try std.testing.expect(std.mem.find(u8, out, "HEADER 7  - Polarity Score                    :     3") != null);
     try std.testing.expect(std.mem.find(u8, out, "HEADER 8  - Amino Acid based volume Score     : 3.3333") != null);
-    try std.testing.expect(std.mem.find(u8, out, "HEADER 9  - Pocket volume (Monte Carlo)       : 214.9724") != null);
+    try std.testing.expect(std.mem.find(u8, out, "HEADER 9  - Pocket volume (exact)             : 214.9724") != null);
     try std.testing.expect(std.mem.find(u8, out, "HEADER 10 - Pocket volume (convex hull)       : 2.2923") != null);
     try std.testing.expect(std.mem.find(u8, out, "HEADER 11 - Charge Score                      :    -1") != null);
     try std.testing.expect(std.mem.find(u8, out, "HEADER 12 - Local hydrophobic density Score   : 9.0000") != null);

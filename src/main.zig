@@ -43,6 +43,7 @@ const usage_text =
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
     \\  -d, --distance <f64>    Clustering distance (default: 2.4)
     \\  -n, --min-spheres <u32> Min spheres per pocket (default: 15)
+    \\  --volume exact|mc      Pocket volume: exact union of spheres (default) or Monte Carlo
     \\  --threads <N>           Threads for per-pocket descriptors (default: CPU count)
     \\  --timing                Print per-stage wall time to stderr
     \\  -h, --help              Show this help message
@@ -118,6 +119,14 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -n/--min-spheres");
             params.min_spheres_per_pocket = cli.parseU32(args[i], "-n/--min-spheres");
+        } else if (cli.eql(arg, "--volume")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --volume");
+            if (cli.eql(args[i], "exact")) {
+                params.volume_method = .exact;
+            } else if (cli.eql(args[i], "mc")) {
+                params.volume_method = .monte_carlo;
+            } else cli.fatal("--volume must be 'exact' or 'mc'");
         } else if (cli.eql(arg, "--threads")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --threads");

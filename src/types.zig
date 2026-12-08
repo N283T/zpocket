@@ -160,8 +160,12 @@ pub const AtomSasa = struct {
 /// Descriptors characterizing a detected pocket.
 /// Mirrors the descriptor set computed by fpocket.
 pub const Descriptors = struct {
-    /// Pocket volume in cubic Angstroms (estimated from alpha spheres).
+    /// Pocket volume in cubic Angstroms: the union of the alpha spheres,
+    /// each shrunk by 1.6 A.
     volume: f64,
+    /// How `volume` was computed. `.monte_carlo` under `.exact` means the
+    /// exact computation failed for this pocket and the estimate was used.
+    volume_method: VolumeMethod = .exact,
     /// Mean radius of alpha spheres in the pocket.
     mean_alpha_radius: f64,
     /// Alpha sphere density: mean pairwise distance between sphere centers.
@@ -241,6 +245,17 @@ pub const Pocket = struct {
 
 /// Parameters controlling the fpocket pipeline.
 /// Default values match the fpocket publication.
+/// How the pocket `volume` descriptor is computed.
+pub const VolumeMethod = enum {
+    /// Volume of the union of the alpha spheres, each shrunk by 1.6 A,
+    /// computed exactly from their regular triangulation
+    /// (`ztopo.measure.unionOfBalls`).
+    exact,
+    /// fpocket's Monte Carlo estimate of the same union (100 x
+    /// `mc_iterations` samples in a bounding box).
+    monte_carlo,
+};
+
 pub const PipelineParams = struct {
     /// Minimum allowed alpha sphere radius in Angstroms.
     min_alpha_radius: f64 = 3.4,
@@ -252,6 +267,8 @@ pub const PipelineParams = struct {
     min_spheres_per_pocket: u32 = 15,
     /// Minimum number of apolar neighbors for an apolar alpha sphere.
     min_apolar_neighbors: u32 = 3,
+    /// How the pocket volume is computed.
+    volume_method: VolumeMethod = .exact,
     /// Number of Monte Carlo iterations for volume estimation.
     mc_iterations: u32 = 300,
     /// Minimum alpha sphere density threshold for pocket acceptance.

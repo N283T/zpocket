@@ -49,6 +49,9 @@ fn writeDescriptors(jw: *std.json.Stringify, desc: types.Descriptors) !void {
     try jw.objectField("volume");
     try jw.write(desc.volume);
 
+    try jw.objectField("volume_method");
+    try jw.write(desc.volume_method);
+
     try jw.objectField("convex_hull_volume");
     try jw.write(desc.convex_hull_volume);
 

@@ -21,7 +21,7 @@ pub const Stage = enum {
     clustering,
     pocket_assignment,
     atom_grid,
-    desc_mc_volume,
+    desc_volume,
     desc_pairwise,
     desc_residues,
     desc_convex_hull,
@@ -41,7 +41,7 @@ pub const Stage = enum {
             .clustering => "clustering",
             .pocket_assignment => "pocket assignment",
             .atom_grid => "atom grid",
-            .desc_mc_volume => "  MC volume",
+            .desc_volume => "  volume",
             .desc_pairwise => "  pairwise stats",
             .desc_residues => "  atom/residue stats",
             .desc_convex_hull => "  convex hull",
@@ -54,7 +54,7 @@ pub const Stage = enum {
     }
 
     fn isDescriptor(self: Stage) bool {
-        return @backingInt(self) >= @backingInt(Stage.desc_mc_volume) and
+        return @backingInt(self) >= @backingInt(Stage.desc_volume) and
             @backingInt(self) <= @backingInt(Stage.desc_sasa22);
     }
 };
@@ -151,7 +151,7 @@ pub const Timing = struct {
         const all = self.total();
         try w.print("{s:<28} {s:>10} {s:>6}\n", .{ "stage", "ms", "%" });
         for (all_stages) |s| {
-            if (s == .desc_mc_volume) try row(w, "descriptors", self.descriptorTotal(), all, divisor);
+            if (s == .desc_volume) try row(w, "descriptors", self.descriptorTotal(), all, divisor);
             try row(w, s.label(), self.get(s), all, divisor);
             if (s == .desc_sasa22 and self.threads > 1) {
                 try w.print("  (kept pockets on {d} threads: {d:.3} ms wall; rows above are summed thread time)\n", .{

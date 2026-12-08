@@ -7,6 +7,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const amino_acid = @import("amino_acid.zig");
 const sasa = @import("sasa.zig");
+const ztopo = @import("ztopo");
 const convex_hull = @import("convex_hull.zig");
 const simd_mod = @import("simd.zig");
 const timing_mod = @import("timing.zig");
@@ -274,6 +275,67 @@ fn calcAtomContactStats(
     };
 }
 
+/// fpocket shrinks each alpha sphere radius by 1.6 Å for the pocket volume.
+const volume_correction: f64 = -1.6;
+
+const Volume = struct { volume: f64, method: types.VolumeMethod };
+
+/// Pocket volume by `params.volume_method`. The exact method falls back to
+/// the Monte Carlo estimate only when ztopo cannot handle the input; the
+/// returned `method` then says `.monte_carlo`.
+fn calcVolume(
+    allocator: std.mem.Allocator,
+    spheres: []const types.AlphaSphere,
+    indices: []const u32,
+    params: types.PipelineParams,
+) !Volume {
+    if (params.volume_method == .exact) {
+        if (try calcVolumeExact(allocator, spheres, indices)) |v| return .{ .volume = v, .method = .exact };
+    }
+    return .{ .volume = calcVolumeMC(spheres, indices, params.mc_iterations), .method = .monte_carlo };
+}
+
+/// Exact volume of the union of the pocket's alpha spheres with radius
+/// `radius - 1.6`: the region fpocket's Monte Carlo estimate samples
+/// (a point counts if `(radius - 1.6)^2 > dist^2` for some sphere, so a
+/// sphere acts with radius `|radius - 1.6|`).
+///
+/// The union's volume comes from the dual complex of the regular
+/// triangulation of the centres weighted by the squared radii. Null if
+/// ztopo rejects the input (non-finite values, or a configuration it cannot
+/// triangulate); the caller then uses the Monte Carlo estimate.
+pub fn calcVolumeExact(
+    allocator: std.mem.Allocator,
+    spheres: []const types.AlphaSphere,
+    indices: []const u32,
+) error{OutOfMemory}!?f64 {
+    if (indices.len == 0) return 0.0;
+    const points = try allocator.alloc([3]f64, indices.len);
+    defer allocator.free(points);
+    const weights = try allocator.alloc(f64, indices.len);
+    defer allocator.free(weights);
+    for (indices, points, weights) |idx, *p, *w| {
+        const r = spheres[idx].radius + volume_correction;
+        p.* = spheres[idx].center;
+        w.* = r * r;
+    }
+
+    var tri = ztopo.regular.triangulate(allocator, points, weights, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InsufficientPoints, error.DegenerateInput, error.NonFiniteInput => return null,
+    };
+    defer tri.deinit(allocator);
+    var filtration = try ztopo.alpha.buildCells(allocator, points, weights, tri.cells(), tri.dim);
+    defer filtration.deinit(allocator);
+    var m = ztopo.measure.unionOfBalls(allocator, points, weights, filtration.simplices) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidInput => return null,
+    };
+    defer m.deinit(allocator);
+    if (!std.math.isFinite(m.volume) or m.volume < 0.0) return null;
+    return m.volume;
+}
+
 /// Estimate pocket volume via Monte Carlo sampling.
 ///
 /// Matches fpocket's get_verts_volume_ptr (voronoi.c:1150-1233):
@@ -288,8 +350,7 @@ fn calcVolumeMC(
 ) f64 {
     if (indices.len == 0) return 0.0;
 
-    // fpocket shrinks each alpha sphere radius by 1.6 Å for volume estimation.
-    const correction: f64 = -1.6;
+    const correction = volume_correction;
 
     const bb = computeBoundingBox(spheres, indices, correction);
     const bb_vol = bb.volume();
@@ -587,8 +648,10 @@ pub fn addExpensive(
     if (indices.len == 0) return;
     var lap = timing_mod.Lap.start(timing);
 
-    desc.volume = calcVolumeMC(spheres, indices, ctx.params.mc_iterations);
-    lap.mark(.desc_mc_volume);
+    const vol = try calcVolume(allocator, spheres, indices, ctx.params);
+    desc.volume = vol.volume;
+    desc.volume_method = vol.method;
+    lap.mark(.desc_volume);
 
     // Convex hull volume of alpha sphere centers (fpocket voronoi.c:1235-1291).
     const centers = try allocator.alloc([3]f64, indices.len);
@@ -1243,4 +1306,118 @@ test "isInsidePocket: SIMD path hit in batch indices 2-3" {
         &[_]u32{ 0, 1, 2, 3, 4 },
         -1.6,
     ));
+}
+
+fn volumeTestSphere(c: [3]f64, r: f64) types.AlphaSphere {
+    // `radius` is stored before the 1.6 A correction.
+    return .{ .center = c, .radius = r - volume_correction, .neighbor_atoms = .{ 0, 0, 0, 0 }, .is_apolar = false };
+}
+
+fn ballVolume(r: f64) f64 {
+    return 4.0 / 3.0 * std.math.pi * r * r * r;
+}
+
+test "calcVolumeExact: one ball" {
+    const spheres = [_]types.AlphaSphere{volumeTestSphere(.{ 1, 2, 3 }, 2.0)};
+    const v = (try calcVolumeExact(std.testing.allocator, &spheres, &.{0})).?;
+    try std.testing.expectApproxEqRel(ballVolume(2.0), v, 1e-9);
+}
+
+test "calcVolumeExact: two overlapping balls" {
+    // Equal radii r at distance d: 2 V(r) - lens, lens = pi (4r + d)(2r - d)^2 / 12.
+    const r: f64 = 2.0;
+    const d: f64 = 1.5;
+    const spheres = [_]types.AlphaSphere{ volumeTestSphere(.{ 0, 0, 0 }, r), volumeTestSphere(.{ d, 0, 0 }, r) };
+    const v = (try calcVolumeExact(std.testing.allocator, &spheres, &.{ 0, 1 })).?;
+    const lens = std.math.pi * (4.0 * r + d) * (2.0 * r - d) * (2.0 * r - d) / 12.0;
+    try std.testing.expectApproxEqRel(2.0 * ballVolume(r) - lens, v, 1e-9);
+
+    // Unequal radii: V1 + V2 - lens with the general lens formula.
+    const r1: f64 = 2.0;
+    const r2: f64 = 1.4;
+    const d2: f64 = 2.3;
+    const s2 = [_]types.AlphaSphere{ volumeTestSphere(.{ 0, 0, 0 }, r1), volumeTestSphere(.{ 0, d2, 0 }, r2) };
+    const v2 = (try calcVolumeExact(std.testing.allocator, &s2, &.{ 0, 1 })).?;
+    const lens2 = std.math.pi * (r1 + r2 - d2) * (r1 + r2 - d2) *
+        (d2 * d2 + 2.0 * d2 * r2 - 3.0 * r2 * r2 + 2.0 * d2 * r1 + 6.0 * r1 * r2 - 3.0 * r1 * r1) / (12.0 * d2);
+    try std.testing.expectApproxEqRel(ballVolume(r1) + ballVolume(r2) - lens2, v2, 1e-9);
+}
+
+test "calcVolumeExact: disjoint balls, one nested, duplicates, cospherical centres" {
+    const allocator = std.testing.allocator;
+    // Disjoint, in general position.
+    const disjoint = [_]types.AlphaSphere{
+        volumeTestSphere(.{ 0, 0, 0 }, 1.8),
+        volumeTestSphere(.{ 10, 1, 0 }, 2.1),
+        volumeTestSphere(.{ 3, 12, 1 }, 2.4),
+        volumeTestSphere(.{ -4, 5, 9 }, 3.0),
+        volumeTestSphere(.{ 6, -7, -5 }, 1.9),
+    };
+    const v = (try calcVolumeExact(allocator, &disjoint, &.{ 0, 1, 2, 3, 4 })).?;
+    var expected: f64 = 0.0;
+    for (disjoint) |sp| expected += ballVolume(sp.radius + volume_correction);
+    try std.testing.expectApproxEqRel(expected, v, 1e-9);
+
+    // A ball inside another adds nothing; so does an exact duplicate.
+    const nested = [_]types.AlphaSphere{
+        volumeTestSphere(.{ 0, 0, 0 }, 3.0),
+        volumeTestSphere(.{ 0.5, 0.2, 0 }, 1.0),
+        volumeTestSphere(.{ 0, 0, 0 }, 3.0),
+        volumeTestSphere(.{ 20, 0, 0 }, 2.0),
+    };
+    const vn = (try calcVolumeExact(allocator, &nested, &.{ 0, 1, 2, 3 })).?;
+    try std.testing.expectApproxEqRel(ballVolume(3.0) + ballVolume(2.0), vn, 1e-9);
+
+    // Eight disjoint equal balls at the corners of a cube: all centres
+    // cospherical (the triangulation is not unique).
+    var cube: [8]types.AlphaSphere = undefined;
+    for (&cube, 0..) |*sp, i| sp.* = volumeTestSphere(.{
+        @floatFromInt(10 * (i & 1)),
+        @floatFromInt(10 * ((i >> 1) & 1)),
+        @floatFromInt(10 * ((i >> 2) & 1)),
+    }, 2.0);
+    const vc = (try calcVolumeExact(allocator, &cube, &.{ 0, 1, 2, 3, 4, 5, 6, 7 })).?;
+    try std.testing.expectApproxEqRel(8.0 * ballVolume(2.0), vc, 1e-9);
+
+    // Coplanar centres (a lower-dimensional triangulation), disjoint.
+    const flat = [_]types.AlphaSphere{
+        volumeTestSphere(.{ 0, 0, 0 }, 2.0),
+        volumeTestSphere(.{ 10, 0, 0 }, 2.0),
+        volumeTestSphere(.{ 0, 10, 0 }, 2.0),
+        volumeTestSphere(.{ 7, 9, 0 }, 2.0),
+    };
+    const vf = (try calcVolumeExact(allocator, &flat, &.{ 0, 1, 2, 3 })).?;
+    try std.testing.expectApproxEqRel(4.0 * ballVolume(2.0), vf, 1e-9);
+}
+
+test "calcVolumeExact agrees with the Monte Carlo estimate" {
+    var prng = std.Random.DefaultPrng.init(3);
+    const rng = prng.random();
+    var spheres: [40]types.AlphaSphere = undefined;
+    for (&spheres) |*sp| sp.* = .{
+        .center = .{ rng.float(f64) * 8.0, rng.float(f64) * 8.0, rng.float(f64) * 8.0 },
+        .radius = 3.4 + rng.float(f64) * 1.5,
+        .neighbor_atoms = .{ 0, 0, 0, 0 },
+        .is_apolar = false,
+    };
+    var indices: [40]u32 = undefined;
+    for (&indices, 0..) |*x, i| x.* = @intCast(i);
+    const exact = (try calcVolumeExact(std.testing.allocator, &spheres, &indices)).?;
+    const mc = calcVolumeMC(&spheres, &indices, 3000);
+    try std.testing.expectApproxEqRel(exact, mc, 0.02);
+}
+
+test "calcVolume: explicit method and fallback flag" {
+    const spheres = [_]types.AlphaSphere{volumeTestSphere(.{ 0, 0, 0 }, 2.0)};
+    const exact = try calcVolume(std.testing.allocator, &spheres, &.{0}, .{});
+    try std.testing.expectEqual(types.VolumeMethod.exact, exact.method);
+    const mc = try calcVolume(std.testing.allocator, &spheres, &.{0}, .{ .volume_method = .monte_carlo });
+    try std.testing.expectEqual(types.VolumeMethod.monte_carlo, mc.method);
+
+    // ztopo rejects a non-finite centre: the Monte Carlo estimate is used
+    // and flagged.
+    const bad = [_]types.AlphaSphere{ volumeTestSphere(.{ 0, 0, 0 }, 2.0), volumeTestSphere(.{ std.math.inf(f64), 0, 0 }, 2.0) };
+    try std.testing.expect((try calcVolumeExact(std.testing.allocator, &bad, &.{ 0, 1 })) == null);
+    const fb = try calcVolume(std.testing.allocator, &bad, &.{ 0, 1 }, .{ .mc_iterations = 10 });
+    try std.testing.expectEqual(types.VolumeMethod.monte_carlo, fb.method);
 }

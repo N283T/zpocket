@@ -29,8 +29,15 @@
   default CPU count). Output does not depend on it.
 - Clustering and the SASA surrounding-atom search use a cell list proven
   equal to the brute-force scan (`proofs/`); clusters the quality filter
-  drops skip volume, hull and SASA. 4v6x (238k atoms): 55 s to 3.1 s with
-  one thread, 1.7 s with ten.
+  drops skip volume, hull and SASA.
+- ztopo's faster Delaunay triangulation (`regular.delaunay`, about 3.5x
+  faster on 1aon and 4v6x); output is byte-identical. Coordinates outside
+  the range of ztopo's exact predicates are an error (`InputOutOfRange`) for
+  the atom triangulation, and fall back to the flagged Monte Carlo estimate
+  for a pocket's exact volume.
+- PDB and mmCIF input is parsed once for both atom sets (detection and SASA
+  burial) instead of twice.
+- 4v6x (238k atoms): 55 s to 2.1 s with one thread, 0.8 s with ten.
 
 ### Fixed
 
@@ -62,7 +69,7 @@
 - Refit the pocket and drug score weights on corrected SASA, then drop
   `fpocket_sasa_calibration`.
 - ztopo's union-of-balls volume is wrong by up to about 2% on rare pockets
-  with near-coincident spheres.
+  with near-coincident spheres; the fix is pending in ztopo.
 
 Earlier unreleased changes, before the ztopo port:
 

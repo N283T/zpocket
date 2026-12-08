@@ -1394,6 +1394,34 @@ fn ballVolume(r: f64) f64 {
     return 4.0 / 3.0 * std.math.pi * r * r * r;
 }
 
+test "calcVolumeExact: nearly flat tetrahedra (huge.pdb pocket)" {
+    // Fifteen alpha spheres of a huge.pdb pocket whose centres include
+    // nearly coplanar Voronoi vertices. ztopo before its certified
+    // orthospheres put flat tetrahedra into the dual complex and reported
+    // 184.389 A^3 (0.86% low). Reference: grid quadrature, h = 0.01 A.
+    const spheres = [_]types.AlphaSphere{
+        volumeTestSphere(.{ -78.93873583973719, -5.472896567137511, 5.785562938847011 }, 1.9467287582994572),
+        volumeTestSphere(.{ -78.97116797942338, -5.516911392119571, 5.672343425713322 }, 2.0371339306368412),
+        volumeTestSphere(.{ -79.43020675732976, -4.74643807984747, 4.797839385888192 }, 2.6138960721595565),
+        volumeTestSphere(.{ -79.4291830140163, -4.75404045971654, 4.793246139261826 }, 2.617043804131455),
+        volumeTestSphere(.{ -79.41659799867313, -4.797096177839374, 4.847833237686862 }, 2.5844348588083137),
+        volumeTestSphere(.{ -79.42473853269895, -4.774197357751778, 4.819343996313224 }, 2.6025249844609015),
+        volumeTestSphere(.{ -79.12316041809918, -5.8315643300984705, 5.78354147383076 }, 1.9403260300374252),
+        volumeTestSphere(.{ -79.89980126058686, -4.529316592578626, 3.8249664058791093 }, 3.011751952269026),
+        volumeTestSphere(.{ -79.4235656714264, -4.797379923509496, 4.843023476320546 }, 2.587009827779997),
+        volumeTestSphere(.{ -79.45854236984746, -4.927360328541946, 4.908949091525336 }, 2.5123679419376663),
+        volumeTestSphere(.{ -79.22510027314073, -5.804582800373888, 5.691360200824395 }, 1.9722899622163999),
+        volumeTestSphere(.{ -79.79227773120822, -5.512998043260147, 4.92263927115941 }, 2.27266006400434),
+        volumeTestSphere(.{ -79.86368977956376, -5.937150802077377, 5.109485854045207 }, 2.0848481950669178),
+        volumeTestSphere(.{ -80.42374842348192, -6.924339390622948, 4.5864146594831965 }, 1.9294815639093872),
+        volumeTestSphere(.{ -81.0360452793012, -6.686716947522887, 2.895173193635079 }, 2.711312690176873),
+    };
+    var idx: [spheres.len]u32 = undefined;
+    for (&idx, 0..) |*i, k| i.* = @intCast(k);
+    const v = (try calcVolumeExact(std.testing.allocator, &spheres, &idx)).?;
+    try std.testing.expectApproxEqRel(185.99551, v, 1e-6);
+}
+
 test "calcVolumeExact: one ball" {
     const spheres = [_]types.AlphaSphere{volumeTestSphere(.{ 1, 2, 3 }, 2.0)};
     const v = (try calcVolumeExact(std.testing.allocator, &spheres, &.{0})).?;

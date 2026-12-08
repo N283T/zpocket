@@ -149,10 +149,10 @@ pub const AlphaSphere = struct {
 /// Indexed by global atom index. Only populated for atoms contacted by pockets.
 pub const AtomSasa = struct {
     /// SASA with 1.4 Å probe (written as bfactor in PDB output).
-    a0: f32 = 0.0,
+    a0: f64 = 0.0,
     /// Proportion of apolar atoms among those burying this atom's test points.
     /// Written as occupancy in PDB output (fpocket's abpa_sourrounding_prob).
-    abpa_prob: f32 = 0.0,
+    abpa_prob: f64 = 0.0,
     /// Alpha Binding Pocket Atom flag (polar atom where SASA decreased within threshold).
     abpa: bool = false,
 };

@@ -977,7 +977,9 @@ test "empty pocket: all zeros" {
     const params = types.PipelineParams{};
     var grid = (try sasa.buildGrid(allocator, atoms, &.{})).?;
     defer grid.deinit(allocator);
-    const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid }, .params = params };
+    const self_index = try sasa.selfIndex(allocator, atoms, atoms);
+    defer allocator.free(self_index);
+    const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid, .self_index = self_index }, .params = params };
     const desc = try calculate(allocator, ctx, pocket, &.{}, null, null);
 
     try std.testing.expectEqual(@as(f64, 0.0), desc.volume);
@@ -1042,7 +1044,9 @@ test "calculate: full integration with known atoms" {
     const params = types.PipelineParams{};
     var grid = (try sasa.buildGrid(allocator, atoms, &spheres)).?;
     defer grid.deinit(allocator);
-    const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid }, .params = params };
+    const self_index = try sasa.selfIndex(allocator, atoms, atoms);
+    defer allocator.free(self_index);
+    const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid, .self_index = self_index }, .params = params };
     const desc = try calculate(allocator, ctx, pocket, &spheres, null, null);
 
     // mean radius = (4 + 5) / 2 = 4.5
@@ -1159,7 +1163,9 @@ test "volume_score: ALA (2.0) and ARG (7.0) average to 4.5" {
 
     var grid = (try sasa.buildGrid(allocator, atoms, &spheres)).?;
     defer grid.deinit(allocator);
-    const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid }, .params = params };
+    const self_index = try sasa.selfIndex(allocator, atoms, atoms);
+    defer allocator.free(self_index);
+    const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid, .self_index = self_index }, .params = params };
     const desc = try calculate(allocator, ctx, pocket_val, &spheres, null, null);
     // ALA=2.0, ARG=7.0 → average = 4.5
     try std.testing.expectApproxEqAbs(@as(f64, 4.5), desc.volume_score, 1e-10);

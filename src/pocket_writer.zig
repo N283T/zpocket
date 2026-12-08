@@ -43,8 +43,8 @@ fn writeAtomRecord(
     x: f64,
     y: f64,
     z: f64,
-    occ: f32,
-    bfactor: f32,
+    occ: f64,
+    bfactor: f64,
 ) !void {
     // Serial: if >= 100000 use hex (fpocket behavior)
     var serial_buf: [5]u8 = undefined;
@@ -202,8 +202,8 @@ pub fn writePocketAtoms(
         else
             ' ';
         const sasa_data = if (ai < atom_sasa.len) atom_sasa[ai] else types.AtomSasa{};
-        const occ: f32 = if (sasa_data.abpa) sasa_data.abpa_prob else 0.0;
-        const bf: f32 = if (sasa_data.abpa) sasa_data.a0 else 0.0;
+        const occ: f64 = if (sasa_data.abpa) sasa_data.abpa_prob else 0.0;
+        const bf: f64 = if (sasa_data.abpa) sasa_data.a0 else 0.0;
 
         try writeAtomRecord(
             writer,

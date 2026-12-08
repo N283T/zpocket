@@ -76,7 +76,9 @@ fn writeAtomRecord(
             rn_buf,
             chain_id,
             rseq_str,
-            x, y, z,
+            x,
+            y,
+            z,
             @as(f64, occ),
             @as(f64, bfactor),
             atom_name[0],
@@ -108,7 +110,7 @@ fn writeHeader(
     try w.writeAll("HEADER This is a pdb format file writen by the programm fpocket.                 \n");
     try w.writeAll("HEADER It represents the atoms contacted by the voronoi vertices of the pocket.  \n");
     try w.writeAll("HEADER                                                                           \n");
-    try w.print(   "HEADER Information about the pocket {d:5}:\n", .{pocket_rank});
+    try w.print("HEADER Information about the pocket {d:5}:\n", .{pocket_rank});
 
     const desc = pocket.descriptors orelse {
         // When descriptors are absent, emit lines with 0/placeholder values.

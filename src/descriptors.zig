@@ -520,7 +520,11 @@ pub fn calculate(
     // SASA with both probes (1.4 Å + 2.2 Å) and per-atom ABPA determination.
     // If atom_sasa is provided, per-atom a0/dA values are written for ABPA atoms.
     const full_sasa = try sasa.calcPocketSasaFull(
-        allocator, spheres, indices, atoms, sasa_atoms,
+        allocator,
+        spheres,
+        indices,
+        atoms,
+        sasa_atoms,
         atom_sasa orelse &.{},
     );
 
@@ -1013,8 +1017,12 @@ test "volume_score: ALA (2.0) and ARG (7.0) average to 4.5" {
     const params = types.PipelineParams{ .min_spheres_per_pocket = 1 };
     const pocket_val = types.Pocket{
         .sphere_indices = @constCast(&[_]u32{ 0, 1 }),
-        .score = 0, .drug_score = 0, .center = .{ 0, 0, 0 },
-        .n_alpha_apol = 0, .n_alpha_pol = 2, .descriptors = null,
+        .score = 0,
+        .drug_score = 0,
+        .center = .{ 0, 0, 0 },
+        .n_alpha_apol = 0,
+        .n_alpha_pol = 2,
+        .descriptors = null,
     };
 
     const desc = try calculate(allocator, pocket_val, &spheres, atoms, atoms, params, null);

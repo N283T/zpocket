@@ -112,7 +112,9 @@ fn writeAtomRecord(
             &rn_buf,
             chain_id,
             rseq_str,
-            x, y, z,
+            x,
+            y,
+            z,
             @as(f64, occ),
             @as(f64, bfactor),
             &elem_buf,
@@ -180,7 +182,9 @@ fn writeHetatmRecord(
             atom_name,
             &rn4_buf,
             rseq_str,
-            sphere.center[0], sphere.center[1], sphere.center[2],
+            sphere.center[0],
+            sphere.center[1],
+            sphere.center[2],
         },
     );
 }

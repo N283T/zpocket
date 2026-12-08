@@ -33,12 +33,10 @@ pub fn writeDx(
         \\object 3 class array type double rank 0 items {d} data follows
         \\
     , .{
-        nx,       ny,       nz,
-        grid.origin[0], grid.origin[1], grid.origin[2],
-        grid.resolution,
-        grid.resolution,
-        grid.resolution,
-        nx,       ny,       nz,
+        nx,              ny,              nz,
+        grid.origin[0],  grid.origin[1],  grid.origin[2],
+        grid.resolution, grid.resolution, grid.resolution,
+        nx,              ny,              nz,
         total,
     });
 

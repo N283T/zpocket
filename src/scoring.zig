@@ -161,12 +161,7 @@ pub fn normalizeDescriptors(
 /// Uses raw (unnormalized) as_density, convex_hull_volume,
 /// surf_pol_vdw14, and surf_apol_vdw14.  Only nas_norm is normalized.
 pub fn pocketScore(d: types.Descriptors, norms: NormParams) f64 {
-    return -0.03783394
-        + 0.48461469 * norms.nas_norm
-        + 0.09093926 * d.alpha_density
-        + 0.0004155899 * d.convex_hull_volume
-        - 0.003995233 * d.surf_pol_vdw14
-        - 0.004072336 * d.surf_apol_vdw14;
+    return -0.03783394 + 0.48461469 * norms.nas_norm + 0.09093926 * d.alpha_density + 0.0004155899 * d.convex_hull_volume - 0.003995233 * d.surf_pol_vdw14 - 0.004072336 * d.surf_apol_vdw14;
 }
 
 /// Logistic drug-score in (0, 1) — higher means more drug-like.
@@ -176,10 +171,7 @@ pub fn pocketScore(d: types.Descriptors, norms: NormParams) f64 {
 /// A high-throughput method for detection of drug binding sites",
 /// J. Med. Chem. 53:5858–5867 (2010), Table 3 — logistic regression coefficients.
 pub fn drugScore(d: types.Descriptors, norms: NormParams) f64 {
-    const z = -9.5698768
-        + 7.479844 * norms.mean_loc_hyd_dens_norm
-        + 0.3696134 * d.max_alpha_distance
-        - 0.04671833 * d.surf_pol_vdw22;
+    const z = -9.5698768 + 7.479844 * norms.mean_loc_hyd_dens_norm + 0.3696134 * d.max_alpha_distance - 0.04671833 * d.surf_pol_vdw22;
     return 1.0 / (1.0 + @exp(-z));
 }
 
@@ -458,12 +450,7 @@ test "pocket score: known inputs produce known output" {
         .convex_hull_volume = 500.0,
     };
 
-    const expected = -0.03783394
-        + 0.48461469 * 0.6
-        + 0.09093926 * 1.5
-        + 0.0004155899 * 500.0
-        - 0.003995233 * 30.0
-        - 0.004072336 * 20.0;
+    const expected = -0.03783394 + 0.48461469 * 0.6 + 0.09093926 * 1.5 + 0.0004155899 * 500.0 - 0.003995233 * 30.0 - 0.004072336 * 20.0;
     const got = pocketScore(d, norms);
     try std.testing.expectApproxEqAbs(expected, got, 1e-10);
 }
@@ -566,13 +553,24 @@ test "pocket score: all-zero inputs produce intercept only" {
         .polarity_score_norm = 0.0,
     };
     const d = types.Descriptors{
-        .volume = 0.0, .mean_alpha_radius = 0.0, .alpha_density = 0.0,
-        .max_alpha_distance = 0.0, .mean_local_hyd_density = 0.0,
-        .hydrophobicity_score = 0.0, .volume_score = 0.0,
-        .polarity_score = 0, .charge_score = 0,
-        .prop_polar_atoms = 0.0, .prop_apolar_alpha = 0.0,
-        .flexibility = 0.0, .surf_pol_vdw22 = 0.0, .surf_apol_vdw22 = 0.0,
-        .surf_vdw22 = 0.0, .surf_pol_vdw14 = 0.0, .surf_apol_vdw14 = 0.0, .surf_vdw14 = 0.0,
+        .volume = 0.0,
+        .mean_alpha_radius = 0.0,
+        .alpha_density = 0.0,
+        .max_alpha_distance = 0.0,
+        .mean_local_hyd_density = 0.0,
+        .hydrophobicity_score = 0.0,
+        .volume_score = 0.0,
+        .polarity_score = 0,
+        .charge_score = 0,
+        .prop_polar_atoms = 0.0,
+        .prop_apolar_alpha = 0.0,
+        .flexibility = 0.0,
+        .surf_pol_vdw22 = 0.0,
+        .surf_apol_vdw22 = 0.0,
+        .surf_vdw22 = 0.0,
+        .surf_pol_vdw14 = 0.0,
+        .surf_apol_vdw14 = 0.0,
+        .surf_vdw14 = 0.0,
         .aa_composition = @splat(0),
     };
     const got = pocketScore(d, norms);

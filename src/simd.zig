@@ -35,9 +35,7 @@ pub const cpu_features = struct {
 /// - AVX2:    4 f64s per vector (256-bit)
 /// - NEON/Fallback: 2 f64s per vector (128-bit)
 pub const optimal_vector_width = struct {
-    pub const f64_width: comptime_int = if (cpu_features.has_avx512f) 8
-        else if (cpu_features.has_avx2) 4
-        else 2;
+    pub const f64_width: comptime_int = if (cpu_features.has_avx512f) 8 else if (cpu_features.has_avx2) 4 else 2;
 };
 
 // ============================================================================
@@ -220,7 +218,7 @@ test "anyWithinDistanceBatch4: one target within threshold" {
     const targets = [4][3]f64{
         .{ 10.0, 0.0, 0.0 }, // dist_sq = 100
         .{ 0.0, 10.0, 0.0 }, // dist_sq = 100
-        .{ 1.0, 0.0, 0.0 },  // dist_sq = 1   <-- within
+        .{ 1.0, 0.0, 0.0 }, // dist_sq = 1   <-- within
         .{ 0.0, 0.0, 10.0 }, // dist_sq = 100
     };
 
@@ -234,7 +232,7 @@ test "anyWithinDistanceBatch4: no target within threshold" {
         .{ 10.0, 0.0, 0.0 }, // dist_sq = 100
         .{ 0.0, 10.0, 0.0 }, // dist_sq = 100
         .{ 0.0, 0.0, 10.0 }, // dist_sq = 100
-        .{ 5.0, 5.0, 5.0 },  // dist_sq = 75
+        .{ 5.0, 5.0, 5.0 }, // dist_sq = 75
     };
 
     // Threshold sq = 4.0, so dist <= 2.0.  No target qualifies.
@@ -257,9 +255,9 @@ test "anyWithinDistanceBatch4: exact boundary (equal distance)" {
 test "withinDistanceMask4: specific hit pattern" {
     const point = [3]f64{ 0.0, 0.0, 0.0 };
     const targets = [4][3]f64{
-        .{ 1.0, 0.0, 0.0 },  // dist_sq = 1   -- within
+        .{ 1.0, 0.0, 0.0 }, // dist_sq = 1   -- within
         .{ 10.0, 0.0, 0.0 }, // dist_sq = 100 -- outside
-        .{ 0.5, 0.5, 0.0 },  // dist_sq = 0.5 -- within
+        .{ 0.5, 0.5, 0.0 }, // dist_sq = 0.5 -- within
         .{ 0.0, 0.0, 10.0 }, // dist_sq = 100 -- outside
     };
 

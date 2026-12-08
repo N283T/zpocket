@@ -367,7 +367,6 @@ test "apolar/polar count: correct counts for mixed spheres" {
     try std.testing.expectEqual(@as(u32, 8), result.pockets[0].n_alpha_pol);
 }
 
-
 test "empty input: 0 spheres → 0 pockets" {
     const allocator = std.testing.allocator;
 

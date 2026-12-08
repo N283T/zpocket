@@ -141,7 +141,7 @@ fn findInitialSimplex(points: []const Vec4) ![5]u32 {
 
     const cands = min_idx ++ max_idx;
     for (cands, 0..) |ci, i| {
-        for (cands[i + 1..]) |cj| {
+        for (cands[i + 1 ..]) |cj| {
             if (ci == cj) continue;
             const d = sub4(points[ci], points[cj]);
             const d2 = dot4(d, d);
@@ -342,7 +342,10 @@ pub fn buildHull(allocator: Allocator, points: []const Vec4) !HullResult {
     for (0..n) |pi| {
         var is_simplex = false;
         for (simplex) |si| {
-            if (pi == si) { is_simplex = true; break; }
+            if (pi == si) {
+                is_simplex = true;
+                break;
+            }
         }
         if (is_simplex) continue;
 
@@ -506,7 +509,7 @@ pub fn buildHull(allocator: Allocator, points: []const Vec4) !HullResult {
 
         // Connect new facets to each other
         for (new_facets_buf.items, 0..) |fi, i| {
-            for (new_facets_buf.items[i + 1..]) |fj| {
+            for (new_facets_buf.items[i + 1 ..]) |fj| {
                 if (findSharedRidge(facets.items, fi, fj)) |ri| {
                     if (facets.items[fi].neighbors[ri] == NO_INDEX) {
                         if (findSharedRidge(facets.items, fj, fi)) |rj| {

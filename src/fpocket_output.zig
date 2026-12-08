@@ -72,28 +72,52 @@ pub fn writeAll(
 
     // Write each file. Errors in individual files are logged but don't stop other files.
     var failed: u32 = 0;
-    writeFile(cwd, io, out_dir, pdb_code, "_out.pdb", atoms, pockets, spheres, atom_sasa, config, writePdbFile) catch { failed += 1; };
-    writeFile(cwd, io, out_dir, pdb_code, "_out.cif", atoms, pockets, spheres, atom_sasa, config, writeCifFile) catch { failed += 1; };
-    writeFile(cwd, io, out_dir, pdb_code, "_info.txt", atoms, pockets, spheres, atom_sasa, config, writeInfoFile) catch { failed += 1; };
-    writeFile(cwd, io, out_dir, pdb_code, "_pockets.pqr", atoms, pockets, spheres, atom_sasa, config, writePqrFile) catch { failed += 1; };
-    writeFile(cwd, io, out_dir, pdb_code, "_pockets.json", atoms, pockets, spheres, atom_sasa, config, writeJsonFile) catch { failed += 1; };
-    writeFile(cwd, io, out_dir, pdb_code, ".pml", atoms, pockets, spheres, atom_sasa, config, writePmlFile) catch { failed += 1; };
-    writeFile(cwd, io, out_dir, pdb_code, "_PYMOL.sh", atoms, pockets, spheres, atom_sasa, config, writePymolShFile) catch { failed += 1; };
-    writeFile(cwd, io, out_dir, pdb_code, ".tcl", atoms, pockets, spheres, atom_sasa, config, writeTclFile) catch { failed += 1; };
-    writeFile(cwd, io, out_dir, pdb_code, "_VMD.sh", atoms, pockets, spheres, atom_sasa, config, writeVmdShFile) catch { failed += 1; };
+    writeFile(cwd, io, out_dir, pdb_code, "_out.pdb", atoms, pockets, spheres, atom_sasa, config, writePdbFile) catch {
+        failed += 1;
+    };
+    writeFile(cwd, io, out_dir, pdb_code, "_out.cif", atoms, pockets, spheres, atom_sasa, config, writeCifFile) catch {
+        failed += 1;
+    };
+    writeFile(cwd, io, out_dir, pdb_code, "_info.txt", atoms, pockets, spheres, atom_sasa, config, writeInfoFile) catch {
+        failed += 1;
+    };
+    writeFile(cwd, io, out_dir, pdb_code, "_pockets.pqr", atoms, pockets, spheres, atom_sasa, config, writePqrFile) catch {
+        failed += 1;
+    };
+    writeFile(cwd, io, out_dir, pdb_code, "_pockets.json", atoms, pockets, spheres, atom_sasa, config, writeJsonFile) catch {
+        failed += 1;
+    };
+    writeFile(cwd, io, out_dir, pdb_code, ".pml", atoms, pockets, spheres, atom_sasa, config, writePmlFile) catch {
+        failed += 1;
+    };
+    writeFile(cwd, io, out_dir, pdb_code, "_PYMOL.sh", atoms, pockets, spheres, atom_sasa, config, writePymolShFile) catch {
+        failed += 1;
+    };
+    writeFile(cwd, io, out_dir, pdb_code, ".tcl", atoms, pockets, spheres, atom_sasa, config, writeTclFile) catch {
+        failed += 1;
+    };
+    writeFile(cwd, io, out_dir, pdb_code, "_VMD.sh", atoms, pockets, spheres, atom_sasa, config, writeVmdShFile) catch {
+        failed += 1;
+    };
 
     // Write per-pocket files.
     for (pockets, 0..) |pocket, i| {
         const rank: u32 = @intCast(i + 1);
-        writePocketFiles(allocator, io, cwd, pockets_dir, rank, pocket, spheres, atoms, atom_sasa, config) catch { failed += 1; };
+        writePocketFiles(allocator, io, cwd, pockets_dir, rank, pocket, spheres, atoms, atom_sasa, config) catch {
+            failed += 1;
+        };
     }
 
     // Write per-pocket energy grid DX files (if energy grids were computed).
     if (energy_grids) |grids| {
         for (grids, 0..) |grid, i| {
             const rank: u32 = @intCast(i + 1);
-            writeDxFile(cwd, io, pockets_dir, rank, grid.vdw, "vdw") catch { failed += 1; };
-            writeDxFile(cwd, io, pockets_dir, rank, grid.elec, "elec") catch { failed += 1; };
+            writeDxFile(cwd, io, pockets_dir, rank, grid.vdw, "vdw") catch {
+                failed += 1;
+            };
+            writeDxFile(cwd, io, pockets_dir, rank, grid.elec, "elec") catch {
+                failed += 1;
+            };
         }
     }
 

@@ -81,8 +81,8 @@ test "convexHullVolume: fewer than 10 points returns 0" {
 test "convexHullVolume: unit cube (8 corners + 2 interior)" {
     const allocator = std.testing.allocator;
     const points = [_][3]f64{
-        .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 },
-        .{ 1, 1, 0 }, .{ 1, 0, 1 }, .{ 0, 1, 1 }, .{ 1, 1, 1 },
+        .{ 0, 0, 0 },       .{ 1, 0, 0 },       .{ 0, 1, 0 }, .{ 0, 0, 1 },
+        .{ 1, 1, 0 },       .{ 1, 0, 1 },       .{ 0, 1, 1 }, .{ 1, 1, 1 },
         .{ 0.5, 0.5, 0.5 }, .{ 0.3, 0.3, 0.3 },
     };
     const vol = try convexHullVolume(allocator, &points);
@@ -116,9 +116,9 @@ test "convexHullVolume: coplanar points return 0" {
     const allocator = std.testing.allocator;
     // 10 points all in the z=0 plane — Delaunay produces no tetrahedra.
     const points = [_][3]f64{
-        .{ 0, 0, 0 },  .{ 1, 0, 0 },  .{ 2, 0, 0 },  .{ 0, 1, 0 },
-        .{ 1, 1, 0 },  .{ 2, 1, 0 },  .{ 0, 2, 0 },  .{ 1, 2, 0 },
-        .{ 2, 2, 0 },  .{ 0.5, 0.5, 0 },
+        .{ 0, 0, 0 }, .{ 1, 0, 0 },     .{ 2, 0, 0 }, .{ 0, 1, 0 },
+        .{ 1, 1, 0 }, .{ 2, 1, 0 },     .{ 0, 2, 0 }, .{ 1, 2, 0 },
+        .{ 2, 2, 0 }, .{ 0.5, 0.5, 0 },
     };
     const vol = try convexHullVolume(allocator, &points);
     try std.testing.expectEqual(@as(f64, 0.0), vol);

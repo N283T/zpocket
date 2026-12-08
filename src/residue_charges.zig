@@ -1476,4 +1476,3 @@ test "atom_type resolves in ff_params" {
         }
     }
 }
-

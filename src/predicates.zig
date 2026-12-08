@@ -213,9 +213,15 @@ fn orient3dAdaptive(pa: [3]f64, pb: [3]f64, pc: [3]f64, pd: [3]f64, permanent: f
     const cdz_s = twoDiff(pc[2], pd[2]);
 
     const det_c = computeOrient3dExact(
-        adx_s, bdx_s, cdx_s,
-        ady_s, bdy_s, cdy_s,
-        adz_s, bdz_s, cdz_s,
+        adx_s,
+        bdx_s,
+        cdx_s,
+        ady_s,
+        bdy_s,
+        cdy_s,
+        adz_s,
+        bdz_s,
+        cdz_s,
     );
 
     const errbound_c = O3D_ERRBOUND_C * permanent;
@@ -232,9 +238,15 @@ fn orient3dAdaptive(pa: [3]f64, pb: [3]f64, pc: [3]f64, pd: [3]f64, permanent: f
 /// NOTE: This sums error-product terms with naive f64 addition, not
 /// Shewchuk's expansion arithmetic.  See module-level doc for details.
 fn computeOrient3dExact(
-    adx: F64Pair, bdx: F64Pair, cdx: F64Pair,
-    ady: F64Pair, bdy: F64Pair, cdy: F64Pair,
-    adz: F64Pair, bdz: F64Pair, cdz: F64Pair,
+    adx: F64Pair,
+    bdx: F64Pair,
+    cdx: F64Pair,
+    ady: F64Pair,
+    bdy: F64Pair,
+    cdy: F64Pair,
+    adz: F64Pair,
+    bdz: F64Pair,
+    cdz: F64Pair,
 ) f64 {
     // Each coordinate difference has a main term (.s) and a rounding error (.e).
     // The exact 2-term cross products (bdx*cdy) expand to 4 terms:
@@ -415,9 +427,15 @@ inline fn exactPairProduct(a: F64Pair, b: F64Pair) f64 {
 ///       - r0y*(r1x*r2z - r1z*r2x)
 ///       + r0z*(r1x*r2y - r1y*r2x)
 fn det3Exact(
-    r0x: F64Pair, r0y: F64Pair, r0z: F64Pair,
-    r1x: F64Pair, r1y: F64Pair, r1z: F64Pair,
-    r2x: F64Pair, r2y: F64Pair, r2z: F64Pair,
+    r0x: F64Pair,
+    r0y: F64Pair,
+    r0z: F64Pair,
+    r1x: F64Pair,
+    r1y: F64Pair,
+    r1z: F64Pair,
+    r2x: F64Pair,
+    r2y: F64Pair,
+    r2z: F64Pair,
 ) f64 {
     const m00 = exactPairProduct(r1y, r2z) - exactPairProduct(r1z, r2y);
     const m01 = exactPairProduct(r1x, r2z) - exactPairProduct(r1z, r2x);

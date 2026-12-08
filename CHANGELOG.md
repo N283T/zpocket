@@ -2,6 +2,70 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- SASA descriptors (`surf_*_vdw14`, `surf_*_vdw22`, per-atom `a0`) are about
+  twice the previous values: an atom no longer buries its own test points
+  (fpocket's `a != cura` check never fires). Pocket scores keep fpocket's
+  weights with the SASA terms scaled by 0.5
+  (`scoring.fpocket_sasa_calibration`); ranks still move (old top pocket at
+  rank 1 or 2 on the test set, top-10 overlap 3-9 of 10).
+- `volume` is the exact volume of the union of the alpha spheres shrunk by
+  1.6 Å (ztopo) instead of a Monte Carlo estimate. New JSON field
+  `volume_method` (`exact`, or `monte_carlo` when requested or when ztopo
+  rejects a pocket).
+- Zig 0.17.1 is required; ztopo (`../ztopo`) is a path dependency; ztraj's
+  `ztraj-io` reads XTC/DCD.
+
+### Changed
+
+- Delaunay triangulation by ztopo instead of the built-in 4D Quickhull.
+- The pipeline computes in f64; the f32 rounding that imitated fpocket is gone.
+- mmCIF input and batch mode now include non-water HETATM atoms as SASA
+  buriers, as single-file PDB input did.
+- Residues are keyed by the full chain id and number (was the first chain
+  byte).
+- `--threads` also applies to single-file mode (per-pocket descriptors,
+  default CPU count). Output does not depend on it.
+- Clustering and the SASA surrounding-atom search use a cell list proven
+  equal to the brute-force scan (`proofs/`); clusters the quality filter
+  drops skip volume, hull and SASA. 4v6x (238k atoms): 55 s to 3.1 s with
+  one thread, 1.7 s with ten.
+
+### Fixed
+
+- Monte Carlo volume (`--volume mc`): bounding box covered by both min and
+  max updates and centred on the shrunk spheres; per-pocket seed instead of
+  one seed for all pockets.
+- Alpha sphere radius is the circumradius, independent of vertex order.
+- PDB writers: no `+` sign on integers, no overflow for residue numbers of
+  1000 or more (directory mode hung on huge.pdb).
+- `--help` alignment of `--volume`.
+
+### Added
+
+- `--volume exact|mc`, `--timing` (per-stage wall time on stderr).
+- `proofs/`: Lean 4 proofs of the grid scans.
+- `scripts/vs_fpocket.py`, `scripts/cmp_pockets.py`; `test_data/test_parity.py`
+  now matches pockets by spheres and compares descriptors only.
+- fpocket verification patch: self-burial, Monte Carlo box, mmCIF radii,
+  residues on different chains.
+
+### Removed
+
+- Built-in 4D Quickhull and predicates, `neighbor.zig`, `allocators.zig`,
+  unused SIMD helpers, `test_data/compare_pockets.py`,
+  `compare_spheres.py`, `validate_descriptors.py`, finished plans.
+
+### Open
+
+- Refit the pocket and drug score weights on corrected SASA, then drop
+  `fpocket_sasa_calibration`.
+- ztopo's union-of-balls volume is wrong by up to about 2% on rare pockets
+  with near-coincident spheres.
+
+Earlier unreleased changes, before the ztopo port:
+
 ### Changed
 - **Migrated to Zig 0.16.0** (#41). Bumps `minimum_zig_version` from 0.15.2 to 0.16.0. Threads `std.Io` through the entire call graph via `std.process.Init`-style `main` entry. All `std.fs.*` operations migrated to `std.Io.{Dir,File}`; all `std.io.{Reader,Writer}` migrated to `std.Io.{Reader,Writer}` (Writergate). `std.mem.indexOf*` renamed to `std.mem.find*` (124 sites). `std.AutoHashMap` and `ArrayListUnmanaged` migrated to `.empty` init pattern. Upgraded `zxdrfile` dependency from v0.1.1 to v0.4.0 for Zig 0.16 compatibility. Pocket counts and descriptors verified identical on all 15 test structures.
 

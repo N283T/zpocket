@@ -1,171 +1,180 @@
 # zpocket
 
-Pure Zig port of [fpocket](https://github.com/Discngine/fpocket) protein pocket detection. No C dependencies.
-
-## Features
-
-- 4D Quickhull Delaunay triangulation
-- Voronoi vertex extraction and alpha sphere generation
-- Single-linkage hierarchical clustering (SIMD-accelerated)
-- Pocket assignment, filtering, and refinement
-- Descriptor calculation (dpocket equivalent, SIMD-accelerated)
-- Drug score and pocket ranking
-- Multi-threaded batch and MD trajectory processing
-- Native PDB and mmCIF file reading (no external dependencies)
-- XTC and DCD trajectory reading
-- JSON input/output, JSON Lines for batch/MD modes
-- CSV descriptor output for MD mode
+Protein pocket detection in Zig, following
+[fpocket](https://github.com/Discngine/fpocket): alpha spheres from a
+Delaunay triangulation of the atom centres, single-linkage clustering,
+pocket descriptors, fpocket's pocket and drug scores. Where fpocket has a
+bug, zpocket computes the corrected value; see "Differences from fpocket".
 
 ## Requirements
 
-- Zig 0.16.0
+- Zig 0.17.1
+- [ztopo](https://github.com/N283T/ztopo) checked out next to this
+  repository (`../ztopo`; path dependency). It provides the regular
+  triangulation and the union-of-balls volume.
+- ztraj is fetched by `zig build` (XTC/DCD reading).
 
 ## Build
 
 ```bash
-zig build          # Build the executable
-zig build test     # Run all tests
-zig build bench    # Run benchmarks (requires input file)
+zig build -Doptimize=ReleaseFast   # zig-out/bin/zpocket, zig-out/bin/zpocket-bench
+zig build test
 ```
 
 ## Usage
 
-### Single file
-
 ```bash
-# PDB files
-zig build run -- protein.pdb
-zig build run -- protein.pdb -o pockets.json
+zpocket protein.pdb                  # writes protein_out/ (fpocket layout)
+zpocket structure.cif -o out_dir     # mmCIF input, custom output directory
+zpocket --json protein.pdb           # JSON to stdout, no directory
+zpocket --threads 1 protein.pdb      # descriptor threads (default: CPU count)
+zpocket --volume mc protein.pdb      # Monte Carlo volume instead of the exact one
+zpocket --timing --json protein.pdb > /dev/null   # stage times on stderr
+zpocket -e protein.pdb               # energy grids with built-in ff14SB charges
+zpocket -y topology.prmtop protein.pdb
 
-# mmCIF files
-zig build run -- structure.cif
-zig build run -- structure.cif -o pockets.json
-
-# JSON files (SoA format)
-zig build run -- atoms.json
+zpocket batch --dir structures/ --threads 8 > pockets.jsonl
+zpocket batch --list files.txt -o pockets.jsonl
+zpocket md -t traj.xtc topology.pdb --csv descriptors.csv > frames.jsonl
+zpocket md --list frames.txt --stride 10
 ```
 
-Input format is auto-detected from file extension (`.pdb`, `.cif`, or `.json`).
+Input format follows the extension: `.pdb`/`.ent`, `.cif`/`.mmcif`, else
+JSON (SoA atom data, see `scripts/pdb_to_json.py`). `zpocket --help`,
+`zpocket batch --help` and `zpocket md --help` list all options.
 
-### Batch mode
+The directory output contains `<name>_out.pdb`, `<name>_out.cif`,
+`<name>_info.txt`, `<name>_pockets.pqr`, `<name>_pockets.json`, PyMOL and
+VMD scripts, and `pockets/pocket<N>_atm.pdb` / `pocket<N>_vert.pqr` per
+pocket (plus `.dx` energy grids with `-e`/`-y`). Alpha spheres use residue
+name `01`; `--stp` writes fpocket's `STP`.
 
-Process multiple files in one run. Output is JSON Lines (one JSON object per file).
+Results do not depend on `--threads`.
 
-```bash
-zig build run -- batch file1.pdb file2.pdb          # positional files
-zig build run -- batch --dir test_data/mini_bench/   # all PDB/mmCIF in dir
-zig build run -- batch --list files.txt              # file paths from list
-zig build run -- batch --threads 4 --dir data/       # parallel processing
-```
+## Pipeline
 
-### MD trajectory mode
+1. Parse ATOM records for detection, and ATOM plus non-water HETATM records
+   as the atoms that bury surface in the SASA calculation.
+2. Delaunay triangulation of the atom centres (ztopo).
+3. Alpha spheres: circumspheres with radius in [3.4, 6.2] Å, filtered by
+   B-factor, barycentre distance and polarity as in fpocket.
+4. Single-linkage clustering at 2.4 Å.
+5. Pockets with at least 15 spheres.
+6. Descriptors per pocket: volume, convex hull volume, SASA at 1.4 and
+   2.2 Å probe, hydrophobicity, polarity, charge, flexibility, alpha sphere
+   statistics, amino acid composition. Kept pockets are processed in parallel.
+7. Normalisation, pocket score and drug score, fpocket's quality filter,
+   ranking by score.
 
-Process MD trajectory frames or a list of per-frame PDB files. Output is JSON Lines with optional CSV summary.
+The grid (cell list) scans in clustering and in the SASA surrounding-atom
+search are proven in Lean 4 to return the brute-force results, rounding
+included (`proofs/`).
 
-```bash
-zig build run -- md -t traj.xtc topology.pdb               # XTC trajectory
-zig build run -- md -t traj.dcd topology.pdb --csv out.csv  # DCD + CSV output
-zig build run -- md --list frames.txt                       # PDB file list
-zig build run -- md -t traj.xtc topology.pdb --stride 10    # every 10th frame
-zig build run -- md --threads 4 --list frames.txt           # parallel processing
-```
+## Differences from fpocket
 
-### Options
+zpocket is compared against fpocket built with
+`plans/notes/fpocket-verification.patch`, which fixes the fpocket bugs below
+on the fpocket side. With it, on the five mini_bench structures, 1ss8 and
+1aon, pocket counts and alpha sphere sets are equal (one 1aon cluster forms
+differently), and SASA differs on 6 of 1245 pockets by one test point at a
+rounding boundary. See `plans/notes/fpocket-verification-patches-README.md`.
 
-Single mode:
-```
--o, --output <path>     Output JSON file (default: stdout)
--m, --min-radius <f64>  Min alpha sphere radius (default: 3.4)
--M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
--d, --distance <f64>    Clustering distance (default: 2.4)
--n, --min-spheres <u32> Min spheres per pocket (default: 15)
--h, --help              Show help message
--v, --version           Show version
-```
-
-Batch/MD shared options:
-```
---threads <N>           Number of threads (default: auto-detect CPU count)
--o, --output <path>     Output file (default: stdout)
-```
-
-MD-specific options:
-```
--t, --trajectory <path> Trajectory file (XTC or DCD)
---csv <path>            CSV descriptor output
---stride <N>            Process every Nth frame
---start <N>             First frame index
---end <N>               Last frame index
-```
-
-### Benchmarks
-
-```bash
-zig build bench -- test_data/fixtures/1ATP.json 5
-```
-
-## Algorithm
-
-1. **Delaunay triangulation** of atom centers (4D Quickhull with paraboloid lift)
-2. **Voronoi dual** extraction — circumspheres become alpha spheres
-3. **Radius filtering** — keep spheres within [3.4, 6.2] Angstrom
-4. **Single-linkage clustering** — group nearby alpha spheres
-5. **Pocket assignment** — filter small clusters, refine boundaries
-6. **Descriptor calculation** — hydrophobicity, polarity, volume, amino acid composition
-7. **Drug scoring** — rank pockets by druggability
+- **SASA self-burial.** fpocket's check that skips the atom itself compares
+  pointers into two different atom arrays and never fires, so each atom
+  buries about half of its own test points. zpocket's areas are therefore
+  about twice fpocket's (median ratio 1.90-2.07 per structure).
+- **Scores.** fpocket's score weights were fitted on the halved areas.
+  zpocket scales the SASA terms of the pocket score and drug score by 0.5
+  (`scoring.fpocket_sasa_calibration`) and reports the corrected areas. On
+  the seven structures compared, the top pocket of an fpocket build without
+  the self-burial fix is zpocket's rank 1 or 2. Refitting the weights on
+  corrected areas is open.
+- **Volume.** By default the exact volume of the union of the alpha spheres
+  shrunk by 1.6 Å, the region fpocket's Monte Carlo estimate samples.
+  `--volume mc` keeps the estimate, with fpocket's bounding box bug fixed and
+  a seed per pocket. fpocket's own estimate scatters by 1.5-2% (95th
+  percentile) around the exact value, without bias.
+- **mmCIF input** uses the same radii as PDB input, and HETATM atoms bury
+  surface for every input path, batch mode included.
+- **Residues** are told apart by chain and number.
+- **Precision.** zpocket computes in f64, fpocket in f32.
 
 ## Performance
 
-- **SIMD vectorization**: Batch distance calculations in clustering and descriptor computation
-- **Multi-threaded batch**: File-level parallelism with atomic chunk claiming
-- **Multi-threaded MD**: Frame-level parallelism (pre-read all frames, process in parallel, write in order)
-- **Thread pool**: Generic `ThreadPool(Context, Result)` with zero-contention work distribution
+Apple M4 (4 performance + 6 efficiency cores, 32 GB), macOS, ReleaseFast.
+`zpocket-bench` wall time of the pipeline (parse to ranking, no output),
+minimum over the iterations given. Inputs: `test_data/mini_bench/*.pdb` and
+the wwPDB mmCIF files of 1ss8, 1aon, 1jj2 and 4v6x.
 
-## Project Structure
+| structure | atoms | pockets | 1 thread (ms) | 10 threads (ms) | triangulation (ms) |
+|---|---|---|---|---|---|
+| tiny | 122 | 1 | 0.2 | 0.2 | 0.2 |
+| small | 440 | 4 | 1.9 | 1.5 | 1.2 |
+| medium | 2122 | 15 | 11.1 | 8.9 | 7.0 |
+| large | 5804 | 52 | 35.4 | 26.1 | 21.4 |
+| huge | 17331 | 151 | 112.3 | 85.0 | 70.4 |
+| 1ss8 | 26957 | 283 | 208.7 | 140.1 | 112.2 |
+| 1aon | 58674 | 739 | 530.7 | 328.6 | 270.4 |
+| 1jj2 | 90418 | 781 | 1059.0 | 609.7 | 450.5 |
+| 4v6x | 237685 | 2364 | 3099.4 | 1717.3 | 1323.3 |
+
+The triangulation (ztopo, single-threaded) is the same with any thread
+count; with 10 threads it is 74-84% of the wall time from huge upwards.
+
+For reference, the patched fpocket (single-threaded, writing its output
+directory) took 0.53 s on medium, 6.2 s on huge, 11.2 s on 1ss8 and 54 s on
+1aon; `zpocket` in directory mode with 1 thread took 0.02 s, 0.19 s, 0.42 s
+and 1.0 s.
+
+Reproduce:
+
+```bash
+zig build -Doptimize=ReleaseFast
+for s in tiny small medium large huge; do
+  ./zig-out/bin/zpocket-bench test_data/mini_bench/$s.pdb 5 1
+  ./zig-out/bin/zpocket-bench test_data/mini_bench/$s.pdb 5 10
+done
+for id in 1ss8 1aon 1jj2; do                # any wwPDB mmCIF copy
+  ./zig-out/bin/zpocket-bench $id.cif 2 1
+  ./zig-out/bin/zpocket-bench $id.cif 2 10
+done
+./zig-out/bin/zpocket-bench 4v6x.cif 1 1
+./zig-out/bin/zpocket-bench 4v6x.cif 1 10
+```
+
+The third argument is the thread count (0 = CPU count). Each run prints the
+per-stage breakdown; `zpocket --timing` prints the same for a CLI run.
+
+## Project structure
 
 ```
 src/
-├── main.zig           # CLI entry point
-├── pipeline.zig       # Pipeline orchestration
-├── types.zig          # Core data types (SoA layout)
-├── geometry.zig       # SIMD Vec3, distance calculations
-├── simd.zig           # Batch SIMD distance operations
-├── predicates.zig     # Robust geometric predicates (orient3d, insphere)
-├── quickhull4d.zig    # 4D Quickhull convex hull engine
-├── delaunay.zig       # 3D Delaunay triangulation
-├── voronoi.zig        # Alpha sphere extraction
-├── neighbor.zig       # Spatial hash grid for O(1) neighbor queries
-├── clustering.zig     # Single-linkage hierarchical clustering
-├── pocket.zig         # Pocket assignment and refinement
-├── amino_acid.zig     # Amino acid properties lookup
-├── descriptors.zig    # Pocket descriptor calculation
-├── sasa.zig           # Solvent accessible surface area
-├── convex_hull.zig    # 3D convex hull for volume estimation
-├── scoring.zig        # Drug score and ranking
-├── pdb_reader.zig     # PDB file parser
-├── mmcif_reader.zig   # mmCIF file parser
-├── cif_tokenizer.zig  # CIF format tokenizer
-├── json_reader.zig    # JSON input parser
-├── json_writer.zig    # JSON output writer
-├── csv_writer.zig     # CSV descriptor output
-├── xtc.zig            # XTC trajectory reader
-├── dcd.zig            # DCD trajectory reader
-├── batch.zig          # Batch file processing mode
-├── mdpocket.zig       # MD trajectory processing mode
-├── thread_pool.zig    # Generic thread pool with atomic work distribution
-├── cli.zig            # CLI argument parsing utilities
-├── periodic_table.zig # Element properties (vdW radii, electronegativity)
-├── allocators.zig     # Arena allocator utilities
-└── root.zig           # Library root (public API)
-bench/
-└── main.zig           # Benchmark harness
-scripts/
-└── pdb_to_json.py     # PDB/mmCIF to JSON converter (Python/gemmi)
+├── main.zig, cli.zig            CLI
+├── batch.zig, mdpocket.zig      batch and trajectory modes
+├── pipeline.zig                 stage orchestration
+├── types.zig                    AtomData (SoA), AlphaSphere, Pocket, Descriptors, PipelineParams
+├── pdb_reader.zig, mmcif_reader.zig, cif_tokenizer.zig, json_reader.zig
+├── triangulation.zig            Delaunay tetrahedra (ztopo)
+├── voronoi.zig                  alpha spheres and their filters
+├── spatial.zig                  proven cell list
+├── clustering.zig               single-linkage clustering
+├── pocket.zig                   pocket assignment and quality filter
+├── descriptors.zig              descriptors, exact and Monte Carlo volume
+├── sasa.zig                     pocket-facing SASA, ABPA atoms
+├── convex_hull.zig              convex hull volume
+├── scoring.zig                  normalisation, scores, ranking
+├── amino_acid.zig, periodic_table.zig
+├── geometry.zig, simd.zig, thread_pool.zig, timing.zig
+├── fpocket_output.zig, pdb_writer.zig, cif_writer.zig, pqr_writer.zig,
+│   pocket_writer.zig, info_writer.zig, visu_writer.zig, json_writer.zig,
+│   csv_writer.zig, pdb_fields.zig
+└── energy.zig, residue_charges.zig, topology.zig, ff_params.zig,
+    coord_grid.zig, dx_writer.zig       energy grids
+bench/main.zig                   zpocket-bench
+scripts/                         vs_fpocket.py, cmp_pockets.py, pdb_to_json.py
+proofs/                          Lean 4 proofs of the grid scans
+plans/notes/                     fpocket verification patch and notes
 ```
-
-## Parity with fpocket
-
-Pocket counts match patched fpocket exactly across all 15 test structures. All non-volume descriptors match within 0.001 on rank-aligned pockets. See `CLAUDE.md` for details.
 
 ## License
 

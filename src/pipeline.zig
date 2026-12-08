@@ -185,10 +185,14 @@ pub fn detectPocketsTimed(
     @memset(atom_sasa, types.AtomSasa{});
 
     // Structure-wide descriptor inputs, built once and shared by all pockets.
-    var sasa_grid = try sasa.buildGrid(allocator, sasa_atoms);
-    defer sasa_grid.deinit(allocator);
+    var sasa_grid = try sasa.buildGrid(allocator, sasa_atoms, spheres);
+    defer if (sasa_grid) |*g| g.deinit(allocator);
     const desc_ctx: descriptors.Context = .{
-        .structure = .{ .atoms = atoms, .sasa_atoms = sasa_atoms, .sasa_grid = &sasa_grid },
+        .structure = .{
+            .atoms = atoms,
+            .sasa_atoms = sasa_atoms,
+            .sasa_grid = if (sasa_grid) |*g| g else null,
+        },
         .params = params,
     };
     lap.mark(.atom_grid);

@@ -908,7 +908,7 @@ test "empty pocket: all zeros" {
     };
 
     const params = types.PipelineParams{};
-    var grid = try sasa.buildGrid(allocator, atoms);
+    var grid = (try sasa.buildGrid(allocator, atoms, &.{})).?;
     defer grid.deinit(allocator);
     const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid }, .params = params };
     const desc = try calculate(allocator, ctx, pocket, &.{}, null, null);
@@ -973,7 +973,7 @@ test "calculate: full integration with known atoms" {
     };
 
     const params = types.PipelineParams{};
-    var grid = try sasa.buildGrid(allocator, atoms);
+    var grid = (try sasa.buildGrid(allocator, atoms, &spheres)).?;
     defer grid.deinit(allocator);
     const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid }, .params = params };
     const desc = try calculate(allocator, ctx, pocket, &spheres, null, null);
@@ -1090,7 +1090,7 @@ test "volume_score: ALA (2.0) and ARG (7.0) average to 4.5" {
         .descriptors = null,
     };
 
-    var grid = try sasa.buildGrid(allocator, atoms);
+    var grid = (try sasa.buildGrid(allocator, atoms, &spheres)).?;
     defer grid.deinit(allocator);
     const ctx: Context = .{ .structure = .{ .atoms = atoms, .sasa_atoms = atoms, .sasa_grid = &grid }, .params = params };
     const desc = try calculate(allocator, ctx, pocket_val, &spheres, null, null);

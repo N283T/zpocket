@@ -20,7 +20,8 @@ pub fn convexHullVolume(allocator: std.mem.Allocator, points: []const [3]f64) er
     // fpocket threshold: get_convex_hull_volume returns 0.0 for nvert < 10.
     if (points.len < 10) return 0.0;
 
-    // Compute Delaunay tetrahedralization.
+    // Compute Delaunay tetrahedralization. Kept sorted: the floating-point
+    // sum below depends on the order, and the hull volume reaches the score.
     const tets = triangulation.delaunayTetrahedra(allocator, points) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // Not reachable for alpha sphere centres: they come from a

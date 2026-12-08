@@ -25,9 +25,9 @@ pub const Tet = [4]u32;
 ///
 /// Inputs that span no volume (fewer than four points, or all points
 /// coplanar, collinear or coincident) yield no tetrahedra. Non-finite
-/// coordinates are an error, and so are coordinates outside the range where
-/// ztopo's predicates are exact (`InputOutOfRange`: magnitudes beyond about
-/// 1e38, or lifted heights that cancel to below 2^-128).
+/// coordinates are an error, and so is input outside the range where ztopo's
+/// predicates are exact (`InputOutOfRange`: a nonzero coordinate or lifted
+/// height of magnitude outside about 2.9e-39 to 3.4e38).
 pub fn delaunayTetrahedra(allocator: std.mem.Allocator, points: []const [3]f64) error{ NonFiniteInput, InputOutOfRange, OutOfMemory }![]Tet {
     if (points.len < 4) return allocator.alloc(Tet, 0);
 

@@ -45,14 +45,6 @@ pub fn getByName(name: []const u8) ?*const AminoAcidProperties {
     return null;
 }
 
-/// Look up amino acid by single-letter code (e.g., 'A'). Returns null for unknown.
-pub fn getByCode(code: u8) ?*const AminoAcidProperties {
-    for (&AMINO_ACIDS) |*aa| {
-        if (aa.code == code) return aa;
-    }
-    return null;
-}
-
 /// Get the 0-19 index for aa_composition array. Returns null for unknown.
 pub fn getIndex(name: []const u8) ?u5 {
     if (name.len != 3) return null;
@@ -90,19 +82,6 @@ test "getByName PHE" {
 
 test "getByName unknown returns null" {
     try std.testing.expectEqual(@as(?*const AminoAcidProperties, null), getByName("XYZ"));
-}
-
-test "getByCode A matches ALA" {
-    const by_code = getByCode('A').?;
-    const by_name = getByName("ALA").?;
-    try std.testing.expectEqual(by_name.hydrophobicity, by_code.hydrophobicity);
-    try std.testing.expectEqual(by_name.charge, by_code.charge);
-    try std.testing.expectEqual(by_name.polarity, by_code.polarity);
-    try std.testing.expectEqualSlices(u8, &by_name.name, &by_code.name);
-}
-
-test "getByCode unknown returns null" {
-    try std.testing.expectEqual(@as(?*const AminoAcidProperties, null), getByCode('X'));
 }
 
 test "getIndex ALA is 0" {

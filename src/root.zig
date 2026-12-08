@@ -7,7 +7,6 @@ pub const spatial = @import("spatial.zig");
 pub const triangulation = @import("triangulation.zig");
 pub const periodic_table = @import("periodic_table.zig");
 pub const voronoi = @import("voronoi.zig");
-pub const neighbor = @import("neighbor.zig");
 pub const clustering = @import("clustering.zig");
 pub const pocket = @import("pocket.zig");
 pub const amino_acid = @import("amino_acid.zig");
@@ -29,7 +28,6 @@ pub const visu_writer = @import("visu_writer.zig");
 pub const fpocket_output = @import("fpocket_output.zig");
 pub const pipeline = @import("pipeline.zig");
 pub const timing = @import("timing.zig");
-pub const allocators = @import("allocators.zig");
 pub const cif_tokenizer = @import("cif_tokenizer.zig");
 // CLI modules — used by the executable; published here for test coverage.
 pub const cli = @import("cli.zig");
@@ -46,16 +44,6 @@ pub const coord_grid = @import("coord_grid.zig");
 pub const energy = @import("energy.zig");
 pub const dx_writer = @import("dx_writer.zig");
 
-pub fn bufferedPrint(io: std.Io) !void {
-    var stdout_buffer: [1024]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &stdout_buffer);
-    const stdout = &stdout_writer.interface;
-
-    try stdout.print("zpocket: protein pocket detection\n", .{});
-
-    try stdout.flush();
-}
-
 test {
     _ = types;
     _ = geometry;
@@ -63,7 +51,6 @@ test {
     _ = triangulation;
     _ = periodic_table;
     _ = voronoi;
-    _ = neighbor;
     _ = clustering;
     _ = pocket;
     _ = amino_acid;
@@ -85,7 +72,6 @@ test {
     _ = fpocket_output;
     _ = pipeline;
     _ = timing;
-    _ = allocators;
     _ = cif_tokenizer;
     _ = cli;
     _ = batch;

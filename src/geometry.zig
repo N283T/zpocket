@@ -128,71 +128,6 @@ pub fn circumsphere(a: Vec3, b: Vec3, c: Vec3, d: Vec3) !CircumsphereResult {
     };
 }
 
-// ===== Pairwise Distance Matrix =====
-
-/// Compute N×N Euclidean distance matrix (row-major, actual distance not squared).
-///
-/// matrix[i*N + j] = dist(points[i], points[j])
-///
-/// The inner loop batches 4 j-neighbors per iteration using 4-wide SIMD vectors
-/// gathering dx, dy, dz components.
-///
-/// The caller owns the returned slice and must free it.
-pub fn pairwiseDistMatrix(
-    allocator: std.mem.Allocator,
-    points: []const Vec3,
-) ![]f64 {
-    const n = points.len;
-    const matrix = try allocator.alloc(f64, n * n);
-
-    for (0..n) |i| {
-        const pi = points[i];
-        var j: usize = 0;
-
-        // SIMD batch: process 4 j-neighbors per iteration.
-        while (j + 4 <= n) : (j += 4) {
-            const pj0 = points[j + 0];
-            const pj1 = points[j + 1];
-            const pj2 = points[j + 2];
-            const pj3 = points[j + 3];
-
-            // Gather dx values for j+0..j+3 into a 4-wide SIMD vector.
-            const dx: @Vector(4, f64) = .{
-                pi[0] - pj0[0],
-                pi[0] - pj1[0],
-                pi[0] - pj2[0],
-                pi[0] - pj3[0],
-            };
-            const dy: @Vector(4, f64) = .{
-                pi[1] - pj0[1],
-                pi[1] - pj1[1],
-                pi[1] - pj2[1],
-                pi[1] - pj3[1],
-            };
-            const dz: @Vector(4, f64) = .{
-                pi[2] - pj0[2],
-                pi[2] - pj1[2],
-                pi[2] - pj2[2],
-                pi[2] - pj3[2],
-            };
-
-            const d_sq: @Vector(4, f64) = dx * dx + dy * dy + dz * dz;
-
-            matrix[i * n + j + 0] = math.sqrt(d_sq[0]);
-            matrix[i * n + j + 1] = math.sqrt(d_sq[1]);
-            matrix[i * n + j + 2] = math.sqrt(d_sq[2]);
-            matrix[i * n + j + 3] = math.sqrt(d_sq[3]);
-        }
-
-        // Scalar tail for remaining j values.
-        while (j < n) : (j += 1) {
-            matrix[i * n + j] = dist(pi, points[j]);
-        }
-    }
-
-    return matrix;
-}
-
 // ===== Barycenter =====
 
 /// Compute the geometric centroid (average) of a slice of Vec3 points.
@@ -228,66 +163,6 @@ test "dist: known 3-4-5 triangle" {
 test "distSq: same point returns 0" {
     const a = vec3(1.5, -2.3, 7.8);
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), distSq(a, a), 1e-12);
-}
-
-test "pairwiseDistMatrix: symmetry" {
-    const allocator = std.testing.allocator;
-    const points = [_]Vec3{
-        vec3(0.0, 0.0, 0.0),
-        vec3(1.0, 0.0, 0.0),
-        vec3(0.0, 1.0, 0.0),
-        vec3(0.0, 0.0, 1.0),
-        vec3(1.0, 1.0, 1.0),
-    };
-    const n = points.len;
-    const mat = try pairwiseDistMatrix(allocator, &points);
-    defer allocator.free(mat);
-
-    for (0..n) |i| {
-        for (0..n) |j| {
-            try std.testing.expectApproxEqAbs(
-                mat[i * n + j],
-                mat[j * n + i],
-                1e-12,
-            );
-        }
-    }
-}
-
-test "pairwiseDistMatrix: diagonal is zero" {
-    const allocator = std.testing.allocator;
-    const points = [_]Vec3{
-        vec3(1.0, 2.0, 3.0),
-        vec3(4.0, 5.0, 6.0),
-        vec3(7.0, 8.0, 9.0),
-    };
-    const n = points.len;
-    const mat = try pairwiseDistMatrix(allocator, &points);
-    defer allocator.free(mat);
-
-    for (0..n) |i| {
-        try std.testing.expectApproxEqAbs(@as(f64, 0.0), mat[i * n + i], 1e-12);
-    }
-}
-
-test "pairwiseDistMatrix: known distances" {
-    const allocator = std.testing.allocator;
-    // Unit triangle in the XY-plane.
-    const points = [_]Vec3{
-        vec3(0.0, 0.0, 0.0),
-        vec3(3.0, 0.0, 0.0),
-        vec3(0.0, 4.0, 0.0),
-    };
-    const n = points.len;
-    const mat = try pairwiseDistMatrix(allocator, &points);
-    defer allocator.free(mat);
-
-    // dist(0,1) = 3
-    try std.testing.expectApproxEqAbs(@as(f64, 3.0), mat[0 * n + 1], 1e-12);
-    // dist(0,2) = 4
-    try std.testing.expectApproxEqAbs(@as(f64, 4.0), mat[0 * n + 2], 1e-12);
-    // dist(1,2) = 5 (3-4-5 triangle)
-    try std.testing.expectApproxEqAbs(@as(f64, 5.0), mat[1 * n + 2], 1e-12);
 }
 
 test "circumsphere: regular tetrahedron" {

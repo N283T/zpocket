@@ -54,7 +54,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(mod_tests).step);
     test_step.dependOn(&b.addRunArtifact(exe_tests).step);
 
-    // Benchmark executable: zig build bench -- <input.json> [iterations]
+    // Benchmark executable: zig build bench -Doptimize=ReleaseFast -- <input> [iterations] [threads]
     const bench_exe = b.addExecutable(.{
         .name = "zpocket-bench",
         .root_module = b.createModule(.{

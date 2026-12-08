@@ -43,7 +43,7 @@ const usage_text =
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
     \\  -d, --distance <f64>    Clustering distance (default: 2.4)
     \\  -n, --min-spheres <u32> Min spheres per pocket (default: 15)
-    \\  --volume exact|mc      Pocket volume: exact union of spheres (default) or Monte Carlo
+    \\  --volume exact|mc       Pocket volume: exact union of spheres (default) or Monte Carlo
     \\  --threads <N>           Threads for per-pocket descriptors (default: CPU count)
     \\  --timing                Print per-stage wall time to stderr
     \\  -h, --help              Show this help message

@@ -303,8 +303,9 @@ fn calcVolume(
 ///
 /// The union's volume comes from the dual complex of the regular
 /// triangulation of the centres weighted by the squared radii. Null if
-/// ztopo rejects the input (non-finite values, or a configuration it cannot
-/// triangulate); the caller then uses the Monte Carlo estimate.
+/// ztopo rejects the input (non-finite values, values outside the range of
+/// its exact predicates, or a configuration it cannot triangulate); the
+/// caller then uses the Monte Carlo estimate.
 pub fn calcVolumeExact(
     allocator: std.mem.Allocator,
     spheres: []const types.AlphaSphere,
@@ -323,7 +324,7 @@ pub fn calcVolumeExact(
 
     var tri = ztopo.regular.triangulate(allocator, points, weights, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InsufficientPoints, error.DegenerateInput, error.NonFiniteInput => return null,
+        error.InsufficientPoints, error.DegenerateInput, error.NonFiniteInput, error.InputOutOfRange => return null,
     };
     defer tri.deinit(allocator);
     var filtration = try ztopo.alpha.buildCells(allocator, points, weights, tri.cells(), tri.dim);
@@ -1487,4 +1488,10 @@ test "calcVolume: explicit method and fallback flag" {
     try std.testing.expect((try calcVolumeExact(std.testing.allocator, &bad, &.{ 0, 1 })) == null);
     const fb = try calcVolume(std.testing.allocator, &bad, &.{ 0, 1 }, .{ .mc_iterations = 10 });
     try std.testing.expectEqual(types.VolumeMethod.monte_carlo, fb.method);
+
+    // So is a finite centre beyond the range of ztopo's exact predicates.
+    const far = [_]types.AlphaSphere{ volumeTestSphere(.{ 0, 0, 0 }, 2.0), volumeTestSphere(.{ 1e200, 0, 0 }, 2.0) };
+    try std.testing.expect((try calcVolumeExact(std.testing.allocator, &far, &.{ 0, 1 })) == null);
+    const fb_far = try calcVolume(std.testing.allocator, &far, &.{ 0, 1 }, .{ .mc_iterations = 10 });
+    try std.testing.expectEqual(types.VolumeMethod.monte_carlo, fb_far.method);
 }

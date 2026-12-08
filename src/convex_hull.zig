@@ -23,8 +23,9 @@ pub fn convexHullVolume(allocator: std.mem.Allocator, points: []const [3]f64) er
     // Compute Delaunay tetrahedralization.
     const tets = triangulation.delaunayTetrahedra(allocator, points) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        // Not reachable for coordinates parsed from a structure file.
-        error.NonFiniteInput => return 0.0,
+        // Not reachable for alpha sphere centres: they come from a
+        // triangulation of the same coordinates that succeeded.
+        error.NonFiniteInput, error.InputOutOfRange => return 0.0,
     };
     defer allocator.free(tets);
 

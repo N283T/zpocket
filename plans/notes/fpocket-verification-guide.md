@@ -2,6 +2,10 @@
 
 Date: 2026-02-25
 
+> Historical. This records the February 2026 rank-aligned comparison, before
+> the SASA self-burial fix. For the current patch set, what still differs and
+> how to compare, see `fpocket-verification-patches-README.md`.
+
 ## Overview
 
 zpocket's descriptor output has been verified against fpocket on the mini_bench

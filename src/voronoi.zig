@@ -154,8 +154,10 @@ pub fn extractAlphaSpheres(
             continue;
         }
 
-        // Truncate radius to f32 (fpocket stores as C float).
-        const radius: f64 = @as(f64, @as(f32, @floatCast(dist0)));
+        // Circumradius from the circumsphere itself, so it does not depend
+        // on which vertex comes first (fpocket measured it to the first
+        // vertex). Truncated to f32 as fpocket stores it as C float.
+        const radius: f64 = @as(f64, @as(f32, @floatCast(@sqrt(cs.radius_sq))));
 
         // Radius filter (fpocket testVvertice line 1016).
         //

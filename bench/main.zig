@@ -65,10 +65,7 @@ pub fn main(init: std.process.Init) !void {
     defer atoms.deinit();
     lap.mark(.parse);
 
-    var sasa_atoms_owned: ?zpocket.types.AtomData = if (format == .pdb)
-        try zpocket.pdb_reader.parsePdbAtomDataEx(gpa, bytes, true)
-    else
-        null;
+    var sasa_atoms_owned = try zpocket.cli.parseSasaAtoms(gpa, format, bytes);
     defer if (sasa_atoms_owned) |*sa| sa.deinit();
     const sasa_atoms = if (sasa_atoms_owned) |sa| sa else atoms;
     lap.mark(.parse_sasa_atoms);

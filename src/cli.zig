@@ -4,6 +4,9 @@
 //! batch processing module (`batch.zig`).
 
 const std = @import("std");
+const types = @import("types.zig");
+const pdb_reader = @import("pdb_reader.zig");
+const mmcif_reader = @import("mmcif_reader.zig");
 
 /// Supported input file formats.
 pub const Format = enum { pdb, mmcif, json };
@@ -26,6 +29,21 @@ pub fn detectFormat(path: []const u8) Format {
         if (std.mem.endsWith(u8, path, entry.ext)) return entry.fmt;
     }
     return .json;
+}
+
+/// Parse the atom set used for SASA burial: ATOM plus non-water HETATM
+/// records (fpocket's pdb_w_lig). Returns null for JSON input, which has no
+/// HETATM records; the caller then uses the protein atoms.
+pub fn parseSasaAtoms(
+    allocator: std.mem.Allocator,
+    format: Format,
+    bytes: []const u8,
+) !?types.AtomData {
+    return switch (format) {
+        .pdb => try pdb_reader.parsePdbAtomDataEx(allocator, bytes, true),
+        .mmcif => try mmcif_reader.parseMmcifAtomDataEx(allocator, bytes, true),
+        .json => null,
+    };
 }
 
 /// Parse a f64 from a string, calling fatal() on failure.

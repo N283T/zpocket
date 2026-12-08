@@ -30,12 +30,23 @@ pub const ParseError = error{
     MissingCoordinateField,
 };
 
-/// Parse atom data from mmCIF-format bytes.
+/// Parse atom data from mmCIF-format bytes (ATOM records only).
 ///
 /// The caller owns the returned `AtomData` and must call `deinit()` on it.
 pub fn parseMmcifAtomData(
     allocator: std.mem.Allocator,
     source: []const u8,
+) (ParseError || std.mem.Allocator.Error)!types.AtomData {
+    return parseMmcifAtomDataEx(allocator, source, false);
+}
+
+/// Parse atom data from mmCIF-format bytes, optionally including HETATM
+/// records. Waters are dropped either way. The HETATM-inclusive set is the
+/// one used for SASA burial, the same policy as `parsePdbAtomDataEx`.
+pub fn parseMmcifAtomDataEx(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    include_hetatm: bool,
 ) (ParseError || std.mem.Allocator.Error)!types.AtomData {
     var tokenizer = cif.Tokenizer.init(source);
 
@@ -47,7 +58,7 @@ pub fn parseMmcifAtomData(
     }
 
     // Phase 2: parse row values and build SoA arrays.
-    return parseAtomData(allocator, &tokenizer, loop_info.columns, loop_info.num_cols);
+    return parseAtomData(allocator, &tokenizer, loop_info.columns, loop_info.num_cols, include_hetatm);
 }
 
 // ===== Private types =====
@@ -217,6 +228,7 @@ fn parseAtomData(
     tokenizer: *cif.Tokenizer,
     columns: AtomSiteColumns,
     num_cols: usize,
+    include_hetatm: bool,
 ) (ParseError || std.mem.Allocator.Error)!types.AtomData {
     var x_list: std.ArrayListUnmanaged(f64) = .empty;
     defer x_list.deinit(allocator);
@@ -262,6 +274,7 @@ fn parseAtomData(
                         allocator,
                         row_values,
                         columns,
+                        include_hetatm,
                         &first_alt_loc,
                         &x_list,
                         &y_list,
@@ -335,6 +348,7 @@ fn processRow(
     allocator: std.mem.Allocator,
     row: []const []const u8,
     cols: AtomSiteColumns,
+    include_hetatm: bool,
     first_alt_loc: *?u8,
     x_list: *std.ArrayListUnmanaged(f64),
     y_list: *std.ArrayListUnmanaged(f64),
@@ -348,9 +362,12 @@ fn processRow(
     elem_list: *std.ArrayListUnmanaged(u8),
     polar_list: *std.ArrayListUnmanaged(bool),
 ) !void {
-    // --- Filter 1: ATOM only ---
+    // --- Filter 1: ATOM only, or ATOM and HETATM ---
     if (cols.group_pdb) |gc| {
-        if (!std.mem.eql(u8, row[gc], "ATOM")) return;
+        const group = row[gc];
+        const keep = std.mem.eql(u8, group, "ATOM") or
+            (include_hetatm and std.mem.eql(u8, group, "HETATM"));
+        if (!keep) return;
     }
 
     // --- Filter 2: element / hydrogen / deuterium ---
@@ -569,6 +586,34 @@ test "parseMmcifAtomData: HETATM filtering" {
     try std.testing.expectEqual(@as(usize, 2), data.atomCount());
     try std.testing.expectEqualStrings("N", data.atom_name[0].slice());
     try std.testing.expectEqualStrings("CA", data.atom_name[1].slice());
+}
+
+test "parseMmcifAtomDataEx: HETATM kept on request, waters still dropped" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\data_TEST
+        \\loop_
+        \\_atom_site.group_PDB
+        \\_atom_site.type_symbol
+        \\_atom_site.label_atom_id
+        \\_atom_site.label_comp_id
+        \\_atom_site.Cartn_x
+        \\_atom_site.Cartn_y
+        \\_atom_site.Cartn_z
+        \\ATOM   N  N   ALA 11.104 6.134 -6.504
+        \\HETATM C  C1  LIG  8.000 8.000  8.000
+        \\HETATM O  O   HOH  1.000 1.000  1.000
+        \\ATOM   C  CA  ALA 11.639 6.071 -5.147
+        \\#
+    ;
+
+    var data = try parseMmcifAtomDataEx(allocator, source, true);
+    defer data.deinit();
+
+    try std.testing.expectEqual(@as(usize, 3), data.atomCount());
+    try std.testing.expectEqualStrings("N", data.atom_name[0].slice());
+    try std.testing.expectEqualStrings("C1", data.atom_name[1].slice());
+    try std.testing.expectEqualStrings("CA", data.atom_name[2].slice());
 }
 
 test "parseMmcifAtomData: hydrogen and deuterium filtering" {

@@ -193,15 +193,11 @@ pub fn main(init: std.process.Init) !void {
     defer atoms.deinit();
     lap.mark(.parse);
 
-    // Parse HETATM-inclusive atom data for SASA burial check (fpocket pdb_w_lig).
-    // For PDB files, HETATM atoms (non-water) are used as surrounding atoms
-    // in SASA computation. For other formats, fall back to the same atom set.
-    var sasa_atoms_owned: ?types.AtomData = if (format == .pdb) blk: {
-        break :blk zpocket.pdb_reader.parsePdbAtomDataEx(gpa, file_bytes, true) catch |err| {
-            cli.stderrPrint("error: failed to parse HETATM atoms: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-    } else null;
+    // ATOM plus non-water HETATM records bury surface in the SASA check.
+    var sasa_atoms_owned = cli.parseSasaAtoms(gpa, format, file_bytes) catch |err| {
+        cli.stderrPrint("error: failed to parse HETATM atoms: {s}\n", .{@errorName(err)});
+        std.process.exit(1);
+    };
     defer if (sasa_atoms_owned) |*sa| sa.deinit();
     const sasa_atoms = if (sasa_atoms_owned) |sa| sa else atoms;
     lap.mark(.parse_sasa_atoms);

@@ -436,7 +436,7 @@ test "writePockets: pocket with descriptors emits descriptor fields" {
         .surf_pol_vdw14 = 0.0,
         .surf_apol_vdw14 = 0.0,
         .surf_vdw14 = 0.0,
-        .aa_composition = [_]u32{0} ** 20,
+        .aa_composition = @splat(0),
     };
     var indices = [_]u32{};
     const pockets = [_]types.Pocket{.{

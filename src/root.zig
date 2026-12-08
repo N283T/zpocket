@@ -30,9 +30,6 @@ pub const fpocket_output = @import("fpocket_output.zig");
 pub const pipeline = @import("pipeline.zig");
 pub const allocators = @import("allocators.zig");
 pub const cif_tokenizer = @import("cif_tokenizer.zig");
-// Trajectory readers
-pub const zxdrfile = @import("zxdrfile");
-pub const dcd = @import("dcd.zig");
 // CLI modules — used by the executable; published here for test coverage.
 pub const cli = @import("cli.zig");
 pub const batch = @import("batch.zig");
@@ -88,8 +85,6 @@ test {
     _ = pipeline;
     _ = allocators;
     _ = cif_tokenizer;
-    _ = zxdrfile;
-    _ = dcd;
     _ = cli;
     _ = batch;
     _ = mdpocket;

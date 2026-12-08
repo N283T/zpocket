@@ -403,7 +403,7 @@ test "header with descriptors formats all 15 lines correctly" {
         .surf_pol_vdw14 = 0.0,
         .surf_apol_vdw14 = 0.0,
         .surf_vdw14 = 0.0,
-        .aa_composition = [_]u32{0} ** 20,
+        .aa_composition = @splat(0),
         .convex_hull_volume = 2.2923,
         .mean_asph_solv_access = 0.7310,
     };

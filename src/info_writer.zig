@@ -64,7 +64,7 @@ fn makeDescriptors() types.Descriptors {
         .surf_pol_vdw14 = 37.501,
         .surf_apol_vdw14 = 28.983,
         .surf_vdw14 = 66.484,
-        .aa_composition = [_]u32{0} ** 20,
+        .aa_composition = @splat(0),
         .convex_hull_volume = 0.0,
         .mean_asph_solv_access = 0.731,
         .nas_norm = 0.0,

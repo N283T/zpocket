@@ -456,7 +456,7 @@ fn calcMeanAsphSolvAccess(
 
 /// Compute amino acid composition: count per AA type (0-19 index).
 fn calcAAComposition(residues: anytype) [20]u32 {
-    var comp = [_]u32{0} ** 20;
+    var comp: [20]u32 = @splat(0);
     for (residues.items) |r| {
         if (amino_acid.getIndex(r.name)) |idx| {
             comp[idx] += 1;

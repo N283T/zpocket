@@ -124,7 +124,7 @@ test "writeFrameRows: single pocket with descriptors" {
         .surf_pol_vdw14 = 12.34,
         .surf_apol_vdw14 = 56.78,
         .surf_vdw14 = 0.0,
-        .aa_composition = [_]u32{0} ** 20,
+        .aa_composition = @splat(0),
     };
     var indices = [_]u32{ 0, 1, 2 };
     const pockets = [_]types.Pocket{.{

@@ -434,11 +434,11 @@ test "assignFromBuiltinTable: ALA tripeptide" {
     // Simulate a 3-residue single-chain: ALA(1) - ALA(2) - ALA(3)
     // Each residue has backbone atoms: N, CA, C, O
     const n_atoms = 12;
-    var x = [_]f64{0.0} ** n_atoms;
-    var y = [_]f64{0.0} ** n_atoms;
-    var z = [_]f64{0.0} ** n_atoms;
-    var vdw = [_]f64{0.0} ** n_atoms;
-    var bf = [_]f64{0.0} ** n_atoms;
+    var x: [n_atoms]f64 = @splat(0.0);
+    var y: [n_atoms]f64 = @splat(0.0);
+    var z: [n_atoms]f64 = @splat(0.0);
+    var vdw: [n_atoms]f64 = @splat(0.0);
+    var bf: [n_atoms]f64 = @splat(0.0);
     var atom_names: [n_atoms]types.FixedString4 = undefined;
     var res_names: [n_atoms]types.FixedString5 = undefined;
     var chain_ids: [n_atoms]types.FixedString4 = undefined;

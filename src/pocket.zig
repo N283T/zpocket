@@ -444,7 +444,7 @@ test "dropLowQualityPockets: low alpha_density pocket is dropped (fpocket C-prec
                 .surf_pol_vdw14 = 0,
                 .surf_apol_vdw14 = 0,
                 .surf_vdw14 = 0,
-                .aa_composition = [_]u32{0} ** 20,
+                .aa_composition = @splat(0),
             },
         },
         .{
@@ -473,7 +473,7 @@ test "dropLowQualityPockets: low alpha_density pocket is dropped (fpocket C-prec
                 .surf_pol_vdw14 = 0,
                 .surf_apol_vdw14 = 0,
                 .surf_vdw14 = 0,
-                .aa_composition = [_]u32{0} ** 20,
+                .aa_composition = @splat(0),
             },
         },
     };
@@ -524,7 +524,7 @@ test "dropLowQualityPockets: pocket with good alpha_density is kept" {
                 .surf_pol_vdw14 = 0,
                 .surf_apol_vdw14 = 0,
                 .surf_vdw14 = 0,
-                .aa_composition = [_]u32{0} ** 20,
+                .aa_composition = @splat(0),
             },
         },
     };

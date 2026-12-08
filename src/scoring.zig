@@ -325,7 +325,7 @@ fn makePocketN(
             .surf_pol_vdw14 = 0.0,
             .surf_apol_vdw14 = 0.0,
             .surf_vdw14 = 0.0,
-            .aa_composition = [_]u32{0} ** 20,
+            .aa_composition = @splat(0),
         },
     };
 }
@@ -368,7 +368,7 @@ test "drug score is always in [0, 1]" {
             .surf_pol_vdw14 = 0.0,
             .surf_apol_vdw14 = 0.0,
             .surf_vdw14 = 0.0,
-            .aa_composition = [_]u32{0} ** 20,
+            .aa_composition = @splat(0),
         };
         const s = drugScore(d, norms);
         try std.testing.expect(s >= 0.0);
@@ -411,7 +411,7 @@ test "drug score: known inputs produce known output" {
         .surf_pol_vdw14 = 0.0,
         .surf_apol_vdw14 = 0.0,
         .surf_vdw14 = 0.0,
-        .aa_composition = [_]u32{0} ** 20,
+        .aa_composition = @splat(0),
     };
     const z = -9.5698768 + 7.479844 * 0.8 + 0.3696134 * 20.0 - 0.04671833 * 50.0;
     const expected = 1.0 / (1.0 + @exp(-z));
@@ -454,7 +454,7 @@ test "pocket score: known inputs produce known output" {
         .surf_pol_vdw14 = 30.0,
         .surf_apol_vdw14 = 20.0,
         .surf_vdw14 = 50.0,
-        .aa_composition = [_]u32{0} ** 20,
+        .aa_composition = @splat(0),
         .convex_hull_volume = 500.0,
     };
 
@@ -474,9 +474,9 @@ test "normalization: three pockets with known values" {
     // Pocket A: 10 spheres, prop_apolar=0.2, mean_hyd=1.0
     // Pocket B: 30 spheres, prop_apolar=0.8, mean_hyd=3.0
     // Pocket C: 20 spheres, prop_apolar=0.5, mean_hyd=2.0
-    var backing_a = [_]u32{0} ** 10;
-    var backing_b = [_]u32{0} ** 30;
-    var backing_c = [_]u32{0} ** 20;
+    var backing_a: [10]u32 = @splat(0);
+    var backing_b: [30]u32 = @splat(0);
+    var backing_c: [20]u32 = @splat(0);
 
     const pockets = [_]types.Pocket{
         makePocketN(&backing_a, 0.2, 1.0, 0, 0.0, 0.0, 0.0),
@@ -508,9 +508,9 @@ test "ranking: three pockets sorted by pocket_score descending" {
 
     // Give pockets clearly different alpha_density to drive different pocket scores.
     // Higher alpha_density → higher pocket_score (positive coefficient 0.09093926).
-    var backing_a = [_]u32{0} ** 20;
-    var backing_b = [_]u32{0} ** 20;
-    var backing_c = [_]u32{0} ** 20;
+    var backing_a: [20]u32 = @splat(0);
+    var backing_b: [20]u32 = @splat(0);
+    var backing_c: [20]u32 = @splat(0);
 
     var pockets = [_]types.Pocket{
         makePocketN(&backing_a, 0.5, 1.0, 0, 1.0, 10.0, 0.0), // low density  → low score
@@ -536,8 +536,8 @@ test "ranking: SASA terms affect pocket order" {
 
     // Two pockets with identical properties EXCEPT surf_pol_vdw14 and surf_apol_vdw14.
     // The pocket with large SASA should rank lower (negative coefficients in pocketScore).
-    var backing_a = [_]u32{0} ** 20;
-    var backing_b = [_]u32{0} ** 20;
+    var backing_a: [20]u32 = @splat(0);
+    var backing_b: [20]u32 = @splat(0);
 
     var pockets = [_]types.Pocket{
         makePocketN(&backing_a, 0.5, 1.0, 0, 2.0, 10.0, 0.0), // low SASA → higher score
@@ -573,7 +573,7 @@ test "pocket score: all-zero inputs produce intercept only" {
         .prop_polar_atoms = 0.0, .prop_apolar_alpha = 0.0,
         .flexibility = 0.0, .surf_pol_vdw22 = 0.0, .surf_apol_vdw22 = 0.0,
         .surf_vdw22 = 0.0, .surf_pol_vdw14 = 0.0, .surf_apol_vdw14 = 0.0, .surf_vdw14 = 0.0,
-        .aa_composition = [_]u32{0} ** 20,
+        .aa_composition = @splat(0),
     };
     const got = pocketScore(d, norms);
     try std.testing.expectApproxEqAbs(@as(f64, -0.03783394), got, 1e-12);
@@ -582,7 +582,7 @@ test "pocket score: all-zero inputs produce intercept only" {
 test "edge case: single pocket normalization uses PDB-wide defaults" {
     const allocator = std.testing.allocator;
 
-    var backing = [_]u32{0} ** 25;
+    var backing: [25]u32 = @splat(0);
     const pockets = [_]types.Pocket{
         makePocketN(&backing, 0.7, 2.5, 3, 1.2, 15.0, 80.0),
     };

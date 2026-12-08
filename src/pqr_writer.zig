@@ -266,7 +266,7 @@ test "writeSinglePocketPqr: header block contains descriptor values" {
         .surf_pol_vdw14 = 0.0,
         .surf_apol_vdw14 = 0.0,
         .surf_vdw14 = 0.0,
-        .aa_composition = [_]u32{0} ** 20,
+        .aa_composition = @splat(0),
         .mean_asph_solv_access = 0.7310,
     };
 

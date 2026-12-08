@@ -13,8 +13,10 @@ const zpocket = @import("root.zig");
 const cli = @import("cli.zig");
 const types = @import("types.zig");
 const csv_writer = @import("csv_writer.zig");
-const xtc = @import("zxdrfile").xtc;
-const dcd = @import("dcd.zig");
+const traj_io = @import("ztraj-io");
+// Raw XTC reader: coordinates stay in nm (scaled below), step/time as stored.
+const xtc = traj_io.xdr;
+const dcd = traj_io.dcd;
 const thread_pool_mod = @import("thread_pool.zig");
 
 // ===== Public types =====
@@ -542,6 +544,12 @@ fn printMdSummary(count: usize, io: std.Io, timer: cli.Timer) void {
 
 // ===== Trajectory mode =====
 
+/// DCD frame time as zpocket reports it: frame index times the raw DCD
+/// timestep (DELTA, AKMA units), not converted to picoseconds.
+fn dcdFrameTime(frame_idx: u32, delta: f32) f32 {
+    return @as(f32, @floatFromInt(frame_idx)) * delta;
+}
+
 fn runTrajectoryMode(allocator: std.mem.Allocator, io: std.Io, params: MdParams) !void {
     const traj_path = params.traj_path.?;
     const topo_path = params.topology_path.?;
@@ -635,13 +643,13 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, io: std.Io, params: MdParams)
             }
         },
         .dcd_fmt => {
-            var reader = dcd.DcdReader.open(allocator, io, traj_path) catch |err| {
+            var reader = dcd.DcdReader.open(io, allocator, traj_path) catch |err| {
                 cli.stderrPrint("error: cannot open DCD '{s}': {s}\n", .{ traj_path, @errorName(err) });
                 return err;
             };
-            defer reader.close();
+            defer reader.deinit();
 
-            const traj_natoms: usize = @intCast(reader.getNumAtoms());
+            const traj_natoms: usize = reader.nAtoms();
             if (traj_natoms != atoms.atomCount()) {
                 cli.stderrPrint(
                     "error: topology has {d} atoms but trajectory has {d}\n",
@@ -652,27 +660,31 @@ fn runTrajectoryMode(allocator: std.mem.Allocator, io: std.Io, params: MdParams)
 
             var frame_idx: u32 = 0;
             while (true) {
-                var frame = reader.readFrame() catch |err| {
-                    if (err == dcd.DcdError.EndOfFile) break;
+                const frame = (reader.next() catch |err| {
                     cli.stderrPrint("error: failed reading DCD frame {d}: {s}\n", .{ frame_idx, @errorName(err) });
                     break;
-                };
-                defer frame.deinit(allocator);
+                }) orelse break;
 
                 if (!shouldProcessFrame(frame_idx, params)) {
                     frame_idx += 1;
                     continue;
                 }
 
-                const coords_copy = try allocator.dupe(f32, frame.coords);
+                // Interleave the SoA frame (Angstroms) into a flat x,y,z buffer.
+                const coords_copy = try allocator.alloc(f32, traj_natoms * 3);
                 errdefer allocator.free(coords_copy);
+                for (0..traj_natoms) |k| {
+                    coords_copy[k * 3] = frame.x[k];
+                    coords_copy[k * 3 + 1] = frame.y[k];
+                    coords_copy[k * 3 + 2] = frame.z[k];
+                }
 
                 try pre_read_frames.append(allocator, .{
                     .coords = coords_copy,
                     .info = .{
                         .frame_idx = frame_idx,
                         .step = frame.step,
-                        .time = frame.time,
+                        .time = dcdFrameTime(frame_idx, reader.header.delta),
                     },
                 });
 
@@ -1292,4 +1304,84 @@ test "updateCoordinates: scales correctly" {
     try std.testing.expectApproxEqAbs(@as(f64, -5.0), xs[1], 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 5.0), ys[1], 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 15.0), zs[1], 1e-9);
+}
+
+test "dcdFrameTime: frame index times raw DELTA" {
+    try std.testing.expectEqual(@as(f32, 0.0), dcdFrameTime(0, 20.45483));
+    try std.testing.expectEqual(@as(f32, 3.0) * @as(f32, 20.45483), dcdFrameTime(3, 20.45483));
+}
+
+test "read 1l2y.dcd header" {
+    var reader = dcd.DcdReader.open(std.testing.io, std.testing.allocator, "test_data/1l2y.dcd") catch |err| {
+        if (err == dcd.DcdError.FileNotFound) return; // Skip if not available
+        return err;
+    };
+    defer reader.deinit();
+
+    // 1l2y has 304 atoms and 38 frames (same as the XTC)
+    try std.testing.expectEqual(@as(u32, 304), reader.nAtoms());
+    try std.testing.expectEqual(@as(u32, 38), reader.nFrames());
+}
+
+test "read 1l2y.dcd first frame" {
+    var reader = dcd.DcdReader.open(std.testing.io, std.testing.allocator, "test_data/1l2y.dcd") catch |err| {
+        if (err == dcd.DcdError.FileNotFound) return;
+        return err;
+    };
+    defer reader.deinit();
+
+    const frame = (try reader.next()).?;
+    try std.testing.expectEqual(@as(usize, 304), frame.nAtoms());
+
+    // DCD coordinates are in Angstroms.
+    // XTC coordinates for atom[0] are [-0.8901, 0.4127, -0.0555] in nm.
+    const tolerance: f32 = 0.05; // Slightly looser tolerance for format conversion
+    try std.testing.expectApproxEqAbs(@as(f32, -8.901), frame.x[0], tolerance);
+    try std.testing.expectApproxEqAbs(@as(f32, 4.127), frame.y[0], tolerance);
+    try std.testing.expectApproxEqAbs(@as(f32, -0.555), frame.z[0], tolerance);
+}
+
+test "read 1l2y.dcd all frames" {
+    var reader = dcd.DcdReader.open(std.testing.io, std.testing.allocator, "test_data/1l2y.dcd") catch |err| {
+        if (err == dcd.DcdError.FileNotFound) return;
+        return err;
+    };
+    defer reader.deinit();
+
+    var frame_count: usize = 0;
+    while (try reader.next()) |frame| {
+        frame_count += 1;
+        try std.testing.expectEqual(@as(usize, 304), frame.nAtoms());
+    }
+
+    try std.testing.expectEqual(@as(usize, 38), frame_count);
+}
+
+test "read 1l2y.xtc in nanometers" {
+    const allocator = std.testing.allocator;
+    var reader = xtc.XtcReader.open(std.testing.io, allocator, "test_data/1l2y.xtc") catch |err| {
+        if (err == xtc.XtcError.FileNotFound) return;
+        return err;
+    };
+    defer reader.close();
+
+    try std.testing.expectEqual(@as(i32, 304), reader.getNumAtoms());
+
+    var frame_count: usize = 0;
+    while (true) {
+        var frame = reader.readFrame() catch |err| {
+            if (err == xtc.XtcError.EndOfFile) break;
+            return err;
+        };
+        defer frame.deinit(allocator);
+        try std.testing.expectEqual(@as(usize, 304 * 3), frame.coords.len);
+        if (frame_count == 0) {
+            // Raw XTC coordinates are in nm; runTrajectoryMode scales by 10.
+            try std.testing.expectApproxEqAbs(@as(f32, -0.8901), frame.coords[0], 1e-3);
+            try std.testing.expectApproxEqAbs(@as(f32, 0.4127), frame.coords[1], 1e-3);
+            try std.testing.expectApproxEqAbs(@as(f32, -0.0555), frame.coords[2], 1e-3);
+        }
+        frame_count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 38), frame_count);
 }

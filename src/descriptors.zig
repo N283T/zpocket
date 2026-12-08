@@ -475,7 +475,8 @@ pub const Context = struct {
     params: types.PipelineParams,
 };
 
-/// Calculate all pocket descriptors.
+/// Calculate all pocket descriptors: `calculateBasic` followed by
+/// `addExpensive`.
 ///
 /// Returns a Descriptors struct with all fields computed, including SASA-based
 /// surface area descriptors at both 1.4 Å and 2.2 Å probe radii.
@@ -487,8 +488,25 @@ pub fn calculate(
     atom_sasa: ?[]types.AtomSasa,
     timing: ?*timing_mod.Timing,
 ) !types.Descriptors {
+    var desc = try calculateBasic(allocator, ctx, pocket, spheres, timing);
+    try addExpensive(allocator, ctx, pocket, spheres, &desc, atom_sasa, timing);
+    return desc;
+}
+
+/// The descriptors every cluster needs, whether or not it is kept as a
+/// pocket: the quality filter uses `alpha_density`, and min-max
+/// normalisation and the flexibility normalisation run over all clusters
+/// (fpocket normalises before dropping). All of them are cheap. The
+/// Monte Carlo volume, convex hull volume and SASA fields are left zero;
+/// see `addExpensive`.
+pub fn calculateBasic(
+    allocator: std.mem.Allocator,
+    ctx: Context,
+    pocket: types.Pocket,
+    spheres: []const types.AlphaSphere,
+    timing: ?*timing_mod.Timing,
+) !types.Descriptors {
     const atoms = ctx.structure.atoms;
-    const params = ctx.params;
     const indices = pocket.sphere_indices;
     var lap = timing_mod.Lap.start(timing);
 
@@ -497,8 +515,6 @@ pub fn calculate(
     }
 
     const mean_r = calcMeanAlphaRadius(spheres, indices);
-    const volume = calcVolumeMC(spheres, indices, params.mc_iterations);
-    lap.mark(.desc_mc_volume);
     const pairwise = calcPairwiseStats(spheres, indices);
     const mlhd = calcMeanLocalHydDensity(spheres, indices);
     lap.mark(.desc_pairwise);
@@ -521,29 +537,8 @@ pub fn calculate(
     const prop_apolar = if (n_total > 0.0) n_apol / n_total else 0.0;
     lap.mark(.desc_residues);
 
-    // Convex hull volume of alpha sphere centers (fpocket voronoi.c:1235-1291).
-    // Collects centers into a temporary buffer and delegates to convex_hull module.
-    const centers = try allocator.alloc([3]f64, indices.len);
-    defer allocator.free(centers);
-    for (indices, 0..) |idx, ci| {
-        centers[ci] = spheres[idx].center;
-    }
-    const ch_volume = try convex_hull.convexHullVolume(allocator, centers);
-    lap.mark(.desc_convex_hull);
-
-    // SASA with both probes (1.4 Å + 2.2 Å) and per-atom ABPA determination.
-    // If atom_sasa is provided, per-atom a0/dA values are written for ABPA atoms.
-    const full_sasa = try sasa.calcPocketSasaFull(
-        allocator,
-        ctx.structure,
-        spheres,
-        indices,
-        atom_sasa orelse &.{},
-        timing,
-    );
-
     return types.Descriptors{
-        .volume = volume,
+        .volume = 0.0,
         .mean_alpha_radius = mean_r,
         .alpha_density = pairwise.density,
         .max_alpha_distance = pairwise.max_dist,
@@ -555,17 +550,67 @@ pub fn calculate(
         .prop_polar_atoms = contact.prop_polar_atoms,
         .prop_apolar_alpha = prop_apolar,
         .flexibility = contact.flexibility,
-        .surf_pol_vdw22 = full_sasa.sasa22.surf_pol,
-        .surf_apol_vdw22 = full_sasa.sasa22.surf_apol,
-        .surf_vdw22 = full_sasa.sasa22.surf_total,
-        .surf_pol_vdw14 = full_sasa.sasa14.surf_pol,
-        .surf_apol_vdw14 = full_sasa.sasa14.surf_apol,
-        .surf_vdw14 = full_sasa.sasa14.surf_total,
+        .surf_pol_vdw22 = 0.0,
+        .surf_apol_vdw22 = 0.0,
+        .surf_vdw22 = 0.0,
+        .surf_pol_vdw14 = 0.0,
+        .surf_apol_vdw14 = 0.0,
+        .surf_vdw14 = 0.0,
         .aa_composition = aa_comp,
-        .convex_hull_volume = ch_volume,
+        .convex_hull_volume = 0.0,
         .mean_asph_solv_access = mean_solv_acc,
-        .n_abpa = full_sasa.n_abpa,
+        .n_abpa = 0,
     };
+}
+
+/// Fill in the expensive descriptors of a kept pocket: volume, convex hull
+/// volume and the SASA fields. They only enter the scores of the pocket
+/// itself, never the normalisation across pockets, so clusters the quality
+/// filter drops do not need them.
+///
+/// If `atom_sasa` is given, per-atom ABPA data of this pocket's atoms is
+/// written into it (see `sasa.calcPocketSasaFull`).
+pub fn addExpensive(
+    allocator: std.mem.Allocator,
+    ctx: Context,
+    pocket: types.Pocket,
+    spheres: []const types.AlphaSphere,
+    desc: *types.Descriptors,
+    atom_sasa: ?[]types.AtomSasa,
+    timing: ?*timing_mod.Timing,
+) !void {
+    const indices = pocket.sphere_indices;
+    if (indices.len == 0) return;
+    var lap = timing_mod.Lap.start(timing);
+
+    desc.volume = calcVolumeMC(spheres, indices, ctx.params.mc_iterations);
+    lap.mark(.desc_mc_volume);
+
+    // Convex hull volume of alpha sphere centers (fpocket voronoi.c:1235-1291).
+    const centers = try allocator.alloc([3]f64, indices.len);
+    defer allocator.free(centers);
+    for (indices, 0..) |idx, ci| {
+        centers[ci] = spheres[idx].center;
+    }
+    desc.convex_hull_volume = try convex_hull.convexHullVolume(allocator, centers);
+    lap.mark(.desc_convex_hull);
+
+    // SASA with both probes (1.4 Å + 2.2 Å) and per-atom ABPA determination.
+    const full_sasa = try sasa.calcPocketSasaFull(
+        allocator,
+        ctx.structure,
+        spheres,
+        indices,
+        atom_sasa orelse &.{},
+        timing,
+    );
+    desc.surf_pol_vdw22 = full_sasa.sasa22.surf_pol;
+    desc.surf_apol_vdw22 = full_sasa.sasa22.surf_apol;
+    desc.surf_vdw22 = full_sasa.sasa22.surf_total;
+    desc.surf_pol_vdw14 = full_sasa.sasa14.surf_pol;
+    desc.surf_apol_vdw14 = full_sasa.sasa14.surf_apol;
+    desc.surf_vdw14 = full_sasa.sasa14.surf_total;
+    desc.n_abpa = full_sasa.n_abpa;
 }
 
 // ===== Tests =====

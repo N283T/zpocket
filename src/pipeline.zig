@@ -193,8 +193,19 @@ pub fn detectPocketsTimed(
     };
     lap.mark(.atom_grid);
 
+    // Basic descriptors for every cluster. Normalisation and scoring below
+    // run over the full cluster set, as in fpocket (it normalises before
+    // dropping), and only use these basic descriptors across pockets.
     for (pocket_result.pockets) |*p| {
-        p.descriptors = try descriptors.calculate(allocator, desc_ctx, p.*, spheres, atom_sasa, timing);
+        p.descriptors = try descriptors.calculateBasic(allocator, desc_ctx, p.*, spheres, timing);
+    }
+    // The quality filter only needs the basic descriptors, so decide it
+    // now and compute volume, convex hull and SASA for kept pockets only.
+    // The expensive fields of dropped clusters stay zero; they would only
+    // have entered those clusters' own (discarded) scores.
+    for (pocket_result.pockets) |*p| {
+        if (pocket.isLowQuality(p.*, params)) continue;
+        try descriptors.addExpensive(allocator, desc_ctx, p.*, spheres, &p.descriptors.?, atom_sasa, timing);
     }
     lap = timing_mod.Lap.start(timing);
     if (timing) |t| {

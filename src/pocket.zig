@@ -126,8 +126,8 @@ fn filterBySize(
 
 // ===== Public API =====
 
-/// Drop pockets that are too small or have low-quality alpha sphere density.
-/// Matches fpocket's dropSmallNpolarPockets() logic.
+/// Whether the quality filter drops a pocket. Matches fpocket's
+/// dropSmallNpolarPockets() logic.
 ///
 /// fpocket's C code (line 129-130 in refine.c):
 ///   pasph < (refine_min_apolar_asphere_prop || as_density < min_as_density)
@@ -140,6 +140,34 @@ fn filterBySize(
 ///   - sphere count < min_spheres, OR
 ///   - alpha_density < min_alpha_density (spheres too tightly clustered = artifact)
 ///
+/// Only the sphere counts and `alpha_density` decide, so the decision can
+/// be made as soon as the basic descriptors exist (`descriptors.calculateBasic`).
+pub fn isLowQuality(p: types.Pocket, params: types.PipelineParams) bool {
+    const n = p.sphere_indices.len;
+    // Too few spheres.
+    if (n < params.min_spheres_per_pocket) return true;
+
+    // Match fpocket's C operator precedence:
+    // pasph < (refine_min_apolar_prop || (as_density < min_as_density))
+    // The || produces 0 or 1 (int). pasph is a float proportion [0,1).
+    const d = p.descriptors orelse return false;
+    const apolar_prop = if (n > 0)
+        @as(f64, @floatFromInt(p.n_alpha_apol)) / @as(f64, @floatFromInt(n))
+    else
+        0.0;
+
+    // Replicate C's `float || bool` → int(0 or 1) logic.
+    const threshold: f64 = if (params.refine_min_apolar_proportion != 0.0 or
+        d.alpha_density < params.min_alpha_density)
+        1.0
+    else
+        0.0;
+
+    return apolar_prop < threshold;
+}
+
+/// Drop pockets for which `isLowQuality` holds.
+///
 /// Returns the new number of live pockets (swap-removed in-place).
 pub fn dropLowQualityPockets(
     allocator: std.mem.Allocator,
@@ -150,34 +178,7 @@ pub fn dropLowQualityPockets(
     var i: usize = 0;
     while (i < count) {
         const p = pockets[i];
-        const n = p.sphere_indices.len;
-        const drop = blk: {
-            // Too few spheres.
-            if (n < params.min_spheres_per_pocket) break :blk true;
-
-            // Match fpocket's C operator precedence:
-            // pasph < (refine_min_apolar_prop || (as_density < min_as_density))
-            // The || produces 0 or 1 (int). pasph is a float proportion [0,1).
-            if (p.descriptors) |d| {
-                const apolar_prop = if (n > 0)
-                    @as(f64, @floatFromInt(p.n_alpha_apol)) / @as(f64, @floatFromInt(n))
-                else
-                    0.0;
-
-                // Replicate C's `float || bool` → int(0 or 1) logic.
-                const threshold: f64 = if (params.refine_min_apolar_proportion != 0.0 or
-                    d.alpha_density < params.min_alpha_density)
-                    1.0
-                else
-                    0.0;
-
-                if (apolar_prop < threshold) break :blk true;
-            }
-
-            break :blk false;
-        };
-
-        if (drop) {
+        if (isLowQuality(p, params)) {
             allocator.free(p.sphere_indices);
             count -= 1;
             if (i < count) {

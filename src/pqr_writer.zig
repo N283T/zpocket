@@ -9,6 +9,7 @@
 //!   - `writeSinglePocketPqr` — one pocket with a descriptor HEADER block (pocket*_vert.pqr)
 
 const std = @import("std");
+const pdb_fields = @import("pdb_fields.zig");
 const types = @import("types.zig");
 const energy_mod = @import("energy.zig");
 
@@ -162,10 +163,12 @@ pub fn writeSinglePocketPqr(
     try writer.print("HEADER 4  - Mean alpha-sphere SA              : {d:.4}\n", .{desc.mean_asph_solv_access});
     try writer.print("HEADER 5  - Mean B-factor                     : {d:.4}\n", .{desc.flexibility});
     try writer.print("HEADER 6  - Hydrophobicity Score              : {d:.4}\n", .{desc.hydrophobicity_score});
-    try writer.print("HEADER 7  - Polarity Score                    : {d:>4}\n", .{desc.polarity_score});
+    var pol_buf: [4]u8 = undefined;
+    try writer.print("HEADER 7  - Polarity Score                    : {s}\n", .{pdb_fields.int(4, &pol_buf, desc.polarity_score)});
     try writer.print("HEADER 8  - Volume Score                      : {d:.4}\n", .{desc.volume_score});
     try writer.print("HEADER 9  - Real volume (approximation)       : {d:.4}\n", .{desc.volume});
-    try writer.print("HEADER 10 - Charge Score                      : {d:>4}\n", .{desc.charge_score});
+    var chg_buf: [4]u8 = undefined;
+    try writer.print("HEADER 10 - Charge Score                      : {s}\n", .{pdb_fields.int(4, &chg_buf, desc.charge_score)});
     try writer.print("HEADER 11 - Local hydrophobic density Score   : {d:.4}\n", .{desc.mean_local_hyd_density});
     try writer.print("HEADER 12 - Number of apolar alpha sphere     : {d:>4}\n", .{pocket.n_alpha_apol});
     try writer.print("HEADER 13 - Proportion of apolar alpha sphere : {d:.4}\n", .{desc.prop_apolar_alpha});

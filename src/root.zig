@@ -19,6 +19,7 @@ pub const pdb_reader = @import("pdb_reader.zig");
 pub const mmcif_reader = @import("mmcif_reader.zig");
 pub const json_writer = @import("json_writer.zig");
 pub const pdb_writer = @import("pdb_writer.zig");
+pub const pdb_fields = @import("pdb_fields.zig");
 pub const pqr_writer = @import("pqr_writer.zig");
 pub const info_writer = @import("info_writer.zig");
 pub const cif_writer = @import("cif_writer.zig");
@@ -73,6 +74,7 @@ test {
     _ = mmcif_reader;
     _ = json_writer;
     _ = pdb_writer;
+    _ = pdb_fields;
     _ = pqr_writer;
     _ = info_writer;
     _ = cif_writer;

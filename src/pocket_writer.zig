@@ -1,4 +1,5 @@
 const std = @import("std");
+const pdb_fields = @import("pdb_fields.zig");
 const types = @import("types.zig");
 
 // PDB 2.3 column positions (1-indexed in spec, 0-indexed here):
@@ -46,11 +47,8 @@ fn writeAtomRecord(
     bfactor: f32,
 ) !void {
     // Serial: if >= 100000 use hex (fpocket behavior)
-    var serial_buf: [6]u8 = undefined;
-    const serial_str: []const u8 = if (serial < 100000)
-        std.fmt.bufPrint(&serial_buf, "{d:>5}", .{serial}) catch unreachable
-    else
-        std.fmt.bufPrint(&serial_buf, "{x:>05}", .{serial}) catch unreachable;
+    var serial_buf: [5]u8 = undefined;
+    const serial_str = pdb_fields.decimalOrHex(5, &serial_buf, serial);
 
     // Atom name: 4-char PDB field
     var name_buf: [4]u8 = undefined;
@@ -63,10 +61,7 @@ fn writeAtomRecord(
 
     // ResSeq: %4d; if >= 10000 use hex
     var rseq_buf: [4]u8 = undefined;
-    const rseq_str: []const u8 = if (res_seq >= 0 and res_seq < 10000)
-        std.fmt.bufPrint(&rseq_buf, "{d:>4}", .{res_seq}) catch unreachable
-    else
-        std.fmt.bufPrint(&rseq_buf, "{x:>04}", .{@as(u32, @intCast(@rem(res_seq, 65536) + 65536)) % 65536}) catch unreachable;
+    const rseq_str = pdb_fields.decimalOrHex(4, &rseq_buf, res_seq);
 
     try w.print(
         "ATOM  {s} {s} {s} {c}{s}     {d:8.3}{d:8.3}{d:8.3}{d:6.2}{d:6.2}           {c} 0\n",
@@ -89,12 +84,7 @@ fn writeAtomRecord(
 /// Format a signed integer as exactly 5 characters, right-justified, no forced sign.
 /// Matches C's `%5d` printf behavior (e.g. 3 → "    3", -1 → "   -1").
 fn fmtInt5(buf: *[6]u8, value: i32) []const u8 {
-    const s = std.fmt.bufPrint(buf, "{d}", .{value}) catch unreachable;
-    if (s.len >= 5) return s[0..5];
-    const pad = 5 - s.len;
-    std.mem.copyBackwards(u8, buf[pad .. pad + s.len], s);
-    @memset(buf[0..pad], ' ');
-    return buf[0..5];
+    return pdb_fields.int(5, buf[0..5], value);
 }
 
 /// Write the HEADER block that describes a pocket, matching fpocket's
@@ -495,4 +485,23 @@ test "ABPA atom fields are written for contacted atoms" {
     const out = aw.written();
 
     try std.testing.expect(std.mem.find(u8, out, "  0.52  4.29") != null);
+}
+
+test "ATOM record: residue numbers of any size keep the 4-column field" {
+    var buf: [512]u8 = undefined;
+    const cases = [_]struct { res: i32, field: []const u8 }{
+        .{ .res = 53, .field = "A  53" },
+        .{ .res = 1000, .field = "A1000" },
+        .{ .res = 2339, .field = "A2339" },
+        .{ .res = -5, .field = "A  -5" },
+        .{ .res = 10000, .field = "A2710" },
+    };
+    for (cases) |c| {
+        var w: std.Io.Writer = .fixed(&buf);
+        try writeAtomRecord(&w, 424, "O", "THR", 'A', c.res, 1.0, 2.0, 3.0, 0.0, 0.0);
+        const line = w.buffered();
+        // Columns 22-26 (1-based): chain id and residue number.
+        try std.testing.expectEqualStrings(c.field, line[21..26]);
+        try std.testing.expect(std.mem.indexOfScalar(u8, line, '+') == null);
+    }
 }

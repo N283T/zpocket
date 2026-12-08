@@ -1,4 +1,5 @@
 const std = @import("std");
+const pdb_fields = @import("pdb_fields.zig");
 const types = @import("types.zig");
 const energy = @import("energy.zig");
 
@@ -44,11 +45,8 @@ fn writeAtomRecord(
     bfactor: f32,
 ) !void {
     // Serial: if >= 100000 use hex (fpocket behavior)
-    var serial_buf: [6]u8 = undefined;
-    const serial_str: []const u8 = if (serial < 100000)
-        std.fmt.bufPrint(&serial_buf, "{d:>5}", .{serial}) catch unreachable
-    else
-        std.fmt.bufPrint(&serial_buf, "{x:>05}", .{serial}) catch unreachable;
+    var serial_buf: [5]u8 = undefined;
+    const serial_str = pdb_fields.decimalOrHex(5, &serial_buf, serial);
 
     // Atom name: 4-char PDB field
     var name_buf: [4]u8 = undefined;
@@ -60,39 +58,8 @@ fn writeAtomRecord(
     @memcpy(rn_buf[0..rn_n], res_name[0..rn_n]);
 
     // ResSeq: %4d; if >= 10000 use hex.
-    // bufPrint with i32 can produce a '+' sign; format manually.
-    var rseq_buf: [5]u8 = undefined;
-    const rseq_str: []const u8 = blk: {
-        if (res_seq >= 0 and res_seq < 10000) {
-            // Right-justify in 4 characters (no sign for positive values).
-            var tmp: [5]u8 = undefined;
-            const digits = std.fmt.bufPrint(&tmp, "{d}", .{res_seq}) catch unreachable;
-            var out: [4]u8 = @splat(' ');
-            const start = 4 - digits.len;
-            @memcpy(out[start..4], digits);
-            @memcpy(rseq_buf[0..4], &out);
-            break :blk rseq_buf[0..4];
-        } else if (res_seq < 0) {
-            // Negative: include minus sign, right-justify in 4.
-            var tmp: [6]u8 = undefined;
-            const digits = std.fmt.bufPrint(&tmp, "{d}", .{res_seq}) catch unreachable;
-            if (digits.len <= 4) {
-                var out: [4]u8 = @splat(' ');
-                const start = 4 - digits.len;
-                @memcpy(out[start..4], digits);
-                @memcpy(rseq_buf[0..4], &out);
-                break :blk rseq_buf[0..4];
-            } else {
-                @memcpy(rseq_buf[0..4], digits[0..4]);
-                break :blk rseq_buf[0..4];
-            }
-        } else {
-            // >= 10000: hex
-            const as_u32: u32 = @intCast(res_seq);
-            const hex = std.fmt.bufPrint(&rseq_buf, "{x:0>4}", .{as_u32}) catch unreachable;
-            break :blk hex[0..4];
-        }
-    };
+    var rseq_buf: [4]u8 = undefined;
+    const rseq_str = pdb_fields.decimalOrHex(4, &rseq_buf, res_seq);
 
     // Element symbol: right-justified in 2 chars. Use first non-digit char
     // from atom_name as a quick proxy (same as fpocket's element field).
@@ -134,11 +101,8 @@ fn writeHetatmRecord(
     res_seq: u32,
     has_energy: bool,
 ) !void {
-    var serial_buf: [6]u8 = undefined;
-    const serial_str: []const u8 = if (serial < 100000)
-        std.fmt.bufPrint(&serial_buf, "{d:>5}", .{serial}) catch unreachable
-    else
-        std.fmt.bufPrint(&serial_buf, "{x:>05}", .{serial}) catch unreachable;
+    var serial_buf: [5]u8 = undefined;
+    const serial_str = pdb_fields.decimalOrHex(5, &serial_buf, serial);
 
     // Determine atom name and residue name based on energy classification.
     var atom_name: *const [4]u8 = undefined;
@@ -166,10 +130,7 @@ fn writeHetatmRecord(
     }
 
     var rseq_buf: [4]u8 = undefined;
-    const rseq_str: []const u8 = if (res_seq < 10000)
-        std.fmt.bufPrint(&rseq_buf, "{d:>4}", .{res_seq}) catch unreachable
-    else
-        std.fmt.bufPrint(&rseq_buf, "{x:>04}", .{res_seq}) catch unreachable;
+    const rseq_str = pdb_fields.decimalOrHex(4, &rseq_buf, res_seq);
 
     // Match fpocket C format: %-6s%5s %4s%c%-4s%s%4s%c   %8.3f%8.3f%8.3f%6.2f%6.2f          %2s%2s
     var rn4_buf: [4]u8 = @splat(' ');
@@ -421,4 +382,14 @@ test "protein atoms + alpha spheres — HETATM records with STP and 01 res names
         try std.testing.expect(std.mem.find(u8, out, "01 ") != null);
         try std.testing.expect(std.mem.find(u8, out, "STP") == null);
     }
+}
+
+test "ATOM record: residue number 1000+ fits the field without a sign" {
+    var buf: [512]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try writeAtomRecord(&w, 100001, "CA", "GLY", 'B', 1234, 1.0, 2.0, 3.0, 0.0, 0.0);
+    const line = w.buffered();
+    try std.testing.expectEqualStrings("ATOM  186a1", line[0..11]);
+    try std.testing.expectEqualStrings("B1234", line[21..26]);
+    try std.testing.expect(std.mem.indexOfScalar(u8, line, '+') == null);
 }

@@ -1,11 +1,12 @@
 //! Single-linkage hierarchical clustering for alpha spheres.
 //!
 //! Uses a Union-Find (Disjoint Set Union) data structure with path compression
-//! and union by rank. Distances are computed inline in O(n²) time without
-//! allocating a full distance matrix, keeping memory usage at O(n).
+//! and union by rank. Candidate pairs come from a cell list (`spatial.Grid`),
+//! so the work is proportional to the number of close pairs rather than n².
 
 const std = @import("std");
 const simd = @import("simd.zig");
+const spatial = @import("spatial.zig");
 const types = @import("types.zig");
 
 // ===== Distance Helper =====
@@ -92,10 +93,92 @@ pub fn singleLinkageClustering(
         rank[i] = 0;
     }
 
-    // Build clusters: union pairs within max_distance (upper triangle only).
+    // Build clusters: union pairs within max_distance.
     // Uses squared threshold to avoid sqrt; dist <= max ⟺ dist² <= max².
+    // The partition does not depend on the order of the merges, and cluster
+    // IDs are assigned below by first occurrence, so the result is the same
+    // as merging all pairs in index order.
     const threshold_sq = max_distance * max_distance;
+    if (!try linkNearPairs(allocator, spheres, max_distance, threshold_sq, parent, rank)) {
+        linkAllPairs(spheres, threshold_sq, parent, rank);
+    }
 
+    // Resolve all roots FIRST before overwriting parent with cluster IDs.
+    // find() does path compression (mutates parent[]), so we must complete
+    // all find() calls before repurposing parent[] for output.
+    for (0..n) |i| {
+        parent[i] = find(parent, @intCast(i));
+    }
+
+    // Now parent[i] = root of node i. Assign contiguous cluster IDs.
+    // Reuse `rank` as a temporary map: root_id → cluster_id.
+    const root_to_cluster = rank; // reuse allocation
+    @memset(root_to_cluster, std.math.maxInt(u32));
+
+    var next_id: u32 = 0;
+    for (0..n) |i| {
+        const root = parent[i];
+        if (root_to_cluster[root] == std.math.maxInt(u32)) {
+            root_to_cluster[root] = next_id;
+            next_id += 1;
+        }
+        parent[i] = root_to_cluster[root];
+    }
+
+    // `parent` now holds the cluster assignment for each sphere.
+    return parent;
+}
+
+/// Union every pair within `threshold_sq`, with candidates from a grid.
+/// Returns false (and does nothing) if no grid can be built for this input
+/// (`max_distance` outside the proven range, extreme extents), in which
+/// case the caller scans all pairs.
+///
+/// Justified by `ZpocketProofs.clusterLabels_grid_eq_float`: every pair is
+/// tested as (min index, max index) with the same f64 expression as
+/// `linkAllPairs`, the candidates of `i` include every sphere in the 27
+/// cells around it (`spatial.Grid`), and the labels assigned afterwards
+/// depend only on the partition, not on the merge order.
+fn linkNearPairs(
+    allocator: std.mem.Allocator,
+    spheres: []const types.AlphaSphere,
+    max_distance: f64,
+    threshold_sq: f64,
+    parent: []u32,
+    rank: []u32,
+) !bool {
+    const centers = try allocator.alloc([3]f64, spheres.len);
+    defer allocator.free(centers);
+    for (spheres, centers) |s, *c| c.* = s.center;
+    var grid = (try spatial.Grid.init(allocator, centers, max_distance)) orelse return false;
+    defer grid.deinit(allocator);
+
+    for (centers, 0..) |ci, i| {
+        // The centres built the grid, so they are always inside its box.
+        var it = grid.neighbors(ci).?;
+        while (it.next()) |j| {
+            if (j <= i) continue;
+            const cj = centers[j];
+            const dx = ci[0] - cj[0];
+            const dy = ci[1] - cj[1];
+            const dz = ci[2] - cj[2];
+            if (dx * dx + dy * dy + dz * dz <= threshold_sq) {
+                merge(parent, rank, @intCast(i), j);
+            }
+        }
+    }
+    return true;
+}
+
+/// Union every pair within `threshold_sq` by testing all pairs: the
+/// brute-force scan, used when no grid can be built and as the test oracle.
+fn linkAllPairs(
+    spheres: []const types.AlphaSphere,
+    threshold_sq: f64,
+    parent: []u32,
+    rank: []u32,
+) void {
+    const n = spheres.len;
     for (0..n) |i| {
         const ci = spheres[i].center;
         var j: usize = i + 1;
@@ -129,31 +212,6 @@ pub fn singleLinkageClustering(
             }
         }
     }
-
-    // Resolve all roots FIRST before overwriting parent with cluster IDs.
-    // find() does path compression (mutates parent[]), so we must complete
-    // all find() calls before repurposing parent[] for output.
-    for (0..n) |i| {
-        parent[i] = find(parent, @intCast(i));
-    }
-
-    // Now parent[i] = root of node i. Assign contiguous cluster IDs.
-    // Reuse `rank` as a temporary map: root_id → cluster_id.
-    const root_to_cluster = rank; // reuse allocation
-    @memset(root_to_cluster, std.math.maxInt(u32));
-
-    var next_id: u32 = 0;
-    for (0..n) |i| {
-        const root = parent[i];
-        if (root_to_cluster[root] == std.math.maxInt(u32)) {
-            root_to_cluster[root] = next_id;
-            next_id += 1;
-        }
-        parent[i] = root_to_cluster[root];
-    }
-
-    // `parent` now holds the cluster assignment for each sphere.
-    return parent;
 }
 
 // ===== Tests =====
@@ -337,4 +395,75 @@ test "SIMD path: 8 spheres, all one cluster via transitivity" {
     for (1..8) |i| {
         try std.testing.expectEqual(ids[0], ids[i]);
     }
+}
+
+fn expectGridMatchesAllPairs(spheres: []const types.AlphaSphere, d: f64) !void {
+    const allocator = std.testing.allocator;
+    const ids = try singleLinkageClustering(allocator, spheres, d);
+    defer allocator.free(ids);
+
+    // Oracle: the all-pairs scan with the same labelling.
+    const parent = try allocator.alloc(u32, spheres.len);
+    defer allocator.free(parent);
+    const rank = try allocator.alloc(u32, spheres.len);
+    defer allocator.free(rank);
+    for (parent, rank, 0..) |*p, *r, i| {
+        p.* = @intCast(i);
+        r.* = 0;
+    }
+    linkAllPairs(spheres, d * d, parent, rank);
+    const root_to_cluster = try allocator.alloc(u32, spheres.len);
+    defer allocator.free(root_to_cluster);
+    @memset(root_to_cluster, std.math.maxInt(u32));
+    var next_id: u32 = 0;
+    for (0..spheres.len) |i| {
+        const root = find(parent, @intCast(i));
+        if (root_to_cluster[root] == std.math.maxInt(u32)) {
+            root_to_cluster[root] = next_id;
+            next_id += 1;
+        }
+        try std.testing.expectEqual(root_to_cluster[root], ids[i]);
+    }
+}
+
+fn testSphere(c: [3]f64) types.AlphaSphere {
+    return .{ .center = c, .radius = 1.0, .neighbor_atoms = .{ 0, 1, 2, 3 }, .is_apolar = false };
+}
+
+test "grid clustering matches the all-pairs scan: random input" {
+    var prng = std.Random.DefaultPrng.init(11);
+    const rng = prng.random();
+    var spheres: [600]types.AlphaSphere = undefined;
+    for (&spheres) |*s| s.* = testSphere(.{ rng.float(f64) * 40.0, rng.float(f64) * 25.0 - 60.0, rng.float(f64) * 15.0 });
+    // A pair exactly at the threshold must link in both versions.
+    spheres[1].center = .{ spheres[0].center[0] + 1.75, spheres[0].center[1], spheres[0].center[2] };
+    for ([_]f64{ 0.9, 1.75, 2.4, 4.0 }) |d| try expectGridMatchesAllPairs(&spheres, d);
+}
+
+test "grid clustering matches the all-pairs scan: adversarial input" {
+    // Lattice at exactly the threshold spacing: every neighbour pair is at
+    // the threshold and every coordinate sits on a multiple of it.
+    const d: f64 = 2.4;
+    var lattice: [5 * 5 * 5]types.AlphaSphere = undefined;
+    var k: usize = 0;
+    for (0..5) |i| for (0..5) |j| for (0..5) |l| {
+        lattice[k] = testSphere(.{ @as(f64, @floatFromInt(i)) * d, @as(f64, @floatFromInt(j)) * d, @as(f64, @floatFromInt(l)) * d });
+        k += 1;
+    };
+    try expectGridMatchesAllPairs(&lattice, d);
+    try expectGridMatchesAllPairs(&lattice, d * 0.999);
+
+    // Points on the grid's own cell boundaries.
+    const edge = 1.0 / spatial.invCell(d);
+    var bound: [30]types.AlphaSphere = undefined;
+    for (&bound, 0..) |*s, i| s.* = testSphere(.{ @as(f64, @floatFromInt(i)) * edge, 0.0, @as(f64, @floatFromInt(i % 2)) * edge });
+    try expectGridMatchesAllPairs(&bound, d);
+
+    // Coincident points, all in a single cell, and an elongated box.
+    const same: [10]types.AlphaSphere = @splat(testSphere(.{ 3.0, -1.0, 2.0 }));
+    try expectGridMatchesAllPairs(&same, d);
+    try expectGridMatchesAllPairs(&same, 0.0);
+    var line: [400]types.AlphaSphere = undefined;
+    for (&line, 0..) |*s, i| s.* = testSphere(.{ @as(f64, @floatFromInt(i)) * 1.3 + @as(f64, @floatFromInt(i % 7)) * 0.9, 0.0, 0.0 });
+    try expectGridMatchesAllPairs(&line, d);
 }

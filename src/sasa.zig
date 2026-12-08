@@ -993,3 +993,52 @@ test "calcPocketSasaFull matches the brute-force calcPocketSasa" {
         try std.testing.expectEqual(ref22, full.sasa22);
     }
 }
+
+test "collectSurroundingAtomsGrid matches the full scan: adversarial input" {
+    const allocator = std.testing.allocator;
+    // Spheres with radius 3.5 (accept distance 4.5); atoms exactly at the
+    // accept distance along each axis, just inside and outside it,
+    // coincident atoms, and a long thin row of atoms.
+    const n = 6 * 3 + 10 + 200;
+    var atoms = try makeSasaTestAtoms(allocator, n);
+    defer atoms.deinit();
+    var spheres: [3]types.AlphaSphere = undefined;
+    for (&spheres, 0..) |*sp, i| sp.* = .{
+        .center = .{ @as(f64, @floatFromInt(i)) * 9.0, 0.0, 0.0 },
+        .radius = 3.5,
+        .neighbor_atoms = .{ 0, 1, 2, 3 },
+        .is_apolar = false,
+    };
+    var k: usize = 0;
+    for (spheres) |sp| {
+        for ([_]f64{ 4.5, -4.5, 4.5 * (1.0 - 1e-7), -4.5 * (1.0 + 1e-7), 4.5, -4.5 }, 0..) |off, j| {
+            var p = sp.center;
+            p[j % 3] += off;
+            atoms.x[k] = p[0];
+            atoms.y[k] = p[1];
+            atoms.z[k] = p[2];
+            k += 1;
+        }
+    }
+    for (0..10) |_| {
+        atoms.x[k] = 1.0;
+        atoms.y[k] = 2.0;
+        atoms.z[k] = -1.0;
+        k += 1;
+    }
+    for (0..200) |i| {
+        atoms.x[k] = -20.0 + @as(f64, @floatFromInt(i)) * 0.25;
+        atoms.y[k] = 4.4;
+        atoms.z[k] = 0.0;
+        k += 1;
+    }
+    var grid = (try buildGrid(allocator, atoms, &spheres)).?;
+    defer grid.deinit(allocator);
+    const all = [_]u32{ 0, 1, 2 };
+    const expected = try collectSurroundingAtoms(allocator, &spheres, &all, atoms);
+    defer allocator.free(expected);
+    const got = try collectSurroundingAtomsGrid(allocator, &spheres, &all, atoms, &grid);
+    defer allocator.free(got);
+    try std.testing.expect(expected.len > 10);
+    try std.testing.expectEqualSlices(u32, expected, got);
+}

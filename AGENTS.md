@@ -113,25 +113,20 @@ cd proofs && lake build
 
 ## Deliberate differences from fpocket
 
-Each is fixed on the fpocket side in `plans/notes/fpocket-verification.patch`
-unless noted.
+The reference is fpocket master (16ff6d5) with
+`plans/notes/fpocket-verification.patch`, which fixes the SASA self-burial
+and adds a JSON output. The other bugs zpocket avoids (qvoronoi flush,
+one-sphere NaN, min B-factor, Monte Carlo box, mmCIF radii, residues without
+chain) are fixed in fpocket master, though in no release up to 4.2.4.
 
 - SASA: the atom itself does not bury its own test points (fpocket's
-  `a != cura` compares pointers from two atom arrays). Areas are about twice
-  fpocket's; scores scale them back (see above).
-- mmCIF input uses the same radii as PDB input (fpocket takes molfile radii
-  for mmCIF, e.g. Mg 1.2 Å instead of 1.73 Å). HETATM records bury surface
-  for every input path, batch mode included.
-- Residues are keyed by chain and number (fpocket ignores the chain).
-- Volume: exact union by default. The Monte Carlo option fixes fpocket's
-  bounding box (else-if skips the max update; min 3.2 Å too low) and seeds
-  per pocket.
+  `a != cura` compares pointers from two atom arrays; upstream issue #193,
+  open). Areas are about twice fpocket's; scores scale them back (see above).
+- Volume: exact union by default; `--volume mc` seeds per pocket.
 - Alpha sphere radius is the circumradius, not the distance to the first
   vertex. Not in the patch (sub-1e-5 Å effect).
 - Calculation in f64 instead of f32. Not in the patch; it accounts for the
   remaining single-test-point SASA differences and one 1aon cluster.
-- From the earlier patch: the qvoronoi fflush, the nvert<=1 descriptor guard,
-  the min B-factor initialisation.
 
 ## Benchmarks
 

@@ -1,19 +1,20 @@
-# fpocket Verification Patches
+# fpocket Verification Patch
 
 ## Philosophy
 
-These patches fix bugs in fpocket so that it can serve as a reference for
-zpocket. zpocket implements the corrected behaviour; it does not replicate
-fpocket bugs. Compare zpocket against an fpocket built with this patch, not
-against stock fpocket.
+The patch fixes what is still wrong in fpocket so that it can serve as a
+reference for zpocket. zpocket implements the corrected behaviour; it does
+not replicate fpocket bugs. Compare zpocket against an fpocket built with
+this patch, not against stock fpocket.
 
 ## Applying
 
 The patch is a plain diff against fpocket master (Discngine/fpocket,
-6c7c55d). Do not modify a checkout you use for anything else: copy it.
+16ff6d5, 2026-12-07: 4.2.4 plus the fixes merged for 4.2.5). Do not modify a
+checkout you use for anything else: copy it.
 
 ```bash
-mkdir fpocket-p && git -C <fpocket-repo> archive HEAD | tar -x -C fpocket-p
+mkdir fpocket-p && git -C <fpocket-repo> archive 16ff6d5 | tar -x -C fpocket-p
 cd fpocket-p
 patch -p1 < <zpocket>/plans/notes/fpocket-verification.patch
 make ARCH=MACOSXARM64   # serial make; -j races in the bundled qhull build
@@ -24,31 +25,7 @@ Then compare with `scripts/vs_fpocket.py <name>_out zpocket.json`.
 
 ## Patches
 
-### 1. fflush qvoronoi output (`voronoi.c`)
-
-`run_qvoronoi()` writes to `FILE *ftmp`, but `fill_vvertices()` re-opens the
-same path to read before the write buffer is flushed. About 126 Delaunay
-facets are lost on small structures, giving 1-2 fewer pre-filter pockets and
-slightly different normalisation ranges.
-
-### 2. nvert<=1 guard (`descriptors.c`)
-
-For single-sphere pockets `as_density = 0/0 = nan` and `as_max_dst = -1`
-(sentinel). Both poison min/max normalisation for every pocket
-(`as_density_norm = nan` everywhere).
-
-### 3. min_bfactor initialisation (`rpdb.c`, `rpdb.h`)
-
-`min_bfactor` starts at 0.0 and is never updated for positive B-factors,
-which inflates `bf_range_quarter` and makes the B-factor heterogeneity
-filter too permissive.
-
-### 4. JSON output (`fpout.c`, `fpout.h`)
-
-Not a fix: writes `<name>_pockets.json` with full-precision descriptors, so
-comparisons are not limited by the 3-decimal text output.
-
-### 5. SASA self-burial (`asa.c`)
+### 1. SASA self-burial (`asa.c`)
 
 `set_ASA()` skips the atom itself with `a != cura`, but `cura` comes from the
 protein-only `s_pdb` and `a` from `pdb_w_lig`, so the pointers never match.
@@ -58,43 +35,49 @@ rounding. Every reported SASA is roughly half the true value (median ratio
 1.90-2.07 per structure on mini_bench, 1ss8, 1aon, 1jj2). The fix compares
 positions.
 
+Upstream knows this (Discngine/fpocket#193) and left it out of 4.2.5: it
+changes every SASA descriptor and the scores, which have to be validated
+again first.
+
 fpocket's score weights were fitted on the halved areas. With this patch the
 binary reports corrected areas but still applies the original weights, so its
-pocket ranking is scrambled (on huge.pdb the previous top pocket drops to
-rank 149). zpocket scales the SASA terms by 0.5 before scoring
-(`scoring.fpocket_sasa_calibration`). Compare descriptors, not scores or
-ranks, against this binary; compare ranks against a build without patch 5.
+pocket ranking is scrambled. zpocket scales the SASA terms by 0.5 before
+scoring (`scoring.fpocket_sasa_calibration`). Compare descriptors, not scores
+or ranks, against this binary; compare ranks against a build without the
+`asa.c` hunks.
 
-### 6. Monte Carlo volume bounding box (`voronoi.c`)
+### 2. JSON output (`fpout.c`, `fpout.h`)
 
-`get_verts_volume_ptr()` updates the max of an axis only when the min did not
-move (`else if`), which can cut part of the pocket out of the box, and sets
-the min to `c - r + correct`, 3.2 Å lower than needed. The box is now
-`c ± |r + correct|` with min and max updated independently.
+Not a fix: writes `<name>_pockets.json` with full-precision descriptors, so
+comparisons are not limited by the 3-decimal text output.
 
-### 7. mmCIF radii (`read_mmcif.c`)
+## Fixed upstream since 4.2.2
 
-For mmCIF input fpocket takes atom radii from the molfile plugin instead of
-its own table, so the same structure gets different radii from PDB and mmCIF
-input (Mg is about 1.2 Å instead of 1.73 Å). The patch uses
-`pte_get_vdw_ray()` for both, as zpocket does.
+Earlier versions of this patch (against 6c7c55d, 4.2.2) also carried the
+fixes below. fpocket master has them now, so they are gone from the patch.
+No release contains them yet (4.2.4 does not).
 
-### 8. Residues on different chains (`descriptors.c`)
-
-`set_atom_based_descriptors()` counts a residue once per residue number,
-ignoring the chain, so interface pockets lose residues from the second chain
-(hydrophobicity, volume, polarity and charge scores). The patch keys residues
-by number and chain.
+| Bug | Upstream |
+|---|---|
+| qvoronoi output read back before it is flushed | 473b946 |
+| NaN density and score for one-sphere pockets | #197 |
+| `min_bfactor` always 0 (B-factor filter too permissive) | #212; statistics now over heavy atoms |
+| Monte Carlo volume box (`else if` skips the max; min 3.2 Å too low) | #210; the seed is fixed too |
+| mmCIF input uses molfile radii instead of fpocket's table | #203 |
+| Residues on different chains counted once | 918aba0 (chain, number, insertion code) |
 
 ## What remains different
 
-With all patches, on tiny/small/medium/large/huge, 1ss8 and 1aon:
+With the patch, on tiny/small/medium/large/huge, 1ss8 and 1aon:
 
 - pocket counts and alpha sphere sets are equal, except one 1aon pocket
   where a cluster forms differently (fpocket computes in f32, zpocket in f64);
-- SASA differs on 6 of about 1250 pockets, each time by exactly one test
+- SASA differs on 7 of about 1250 pockets, each time by exactly one test
   point on one atom, at points whose burial or facing margin is around
   1e-5 Å² (f32 rounding);
 - volume: zpocket's default is the exact union of the shrunken spheres;
-  fpocket's is a time-seeded Monte Carlo estimate, a few percent apart;
-- scores and ranks: see patch 5.
+  fpocket's is a Monte Carlo estimate, up to 3.6% apart;
+- scores and ranks: see patch 1. Against a build without the `asa.c` hunks,
+  fpocket's top pocket is zpocket's rank 1 on five of the seven structures
+  and rank 2 on the other two (large, 1ss8); rank Spearman is 0.78-0.90 on
+  the structures with 15 or more pockets.

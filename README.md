@@ -72,17 +72,21 @@ included (`proofs/`).
 
 ## Differences from fpocket
 
-zpocket is compared against fpocket built with
-`plans/notes/fpocket-verification.patch`, which fixes the fpocket bugs below
-on the fpocket side. With it, on the five mini_bench structures, 1ss8 and
-1aon, pocket counts and alpha sphere sets are equal (one 1aon cluster forms
-differently), and SASA differs on 6 of 1245 pockets by one test point at a
-rounding boundary. See `plans/notes/fpocket-verification-patches-README.md`.
+zpocket is compared against fpocket master (16ff6d5, the fixes for 4.2.5)
+built with `plans/notes/fpocket-verification.patch`, which fixes the SASA
+self-burial on the fpocket side. With it, on the five mini_bench structures,
+1ss8 and 1aon, pocket counts and alpha sphere sets are equal (one 1aon
+cluster forms differently), and SASA differs on 7 of 1245 pockets by one test
+point at a rounding boundary. Releases up to 4.2.4 have further bugs that
+master fixes (lost qvoronoi output, B-factor minimum, Monte Carlo box, mmCIF
+radii, residues without chain); zpocket never had them. See
+`plans/notes/fpocket-verification-patches-README.md`.
 
 - **SASA self-burial.** fpocket's check that skips the atom itself compares
   pointers into two different atom arrays and never fires, so each atom
   buries about half of its own test points. zpocket's areas are therefore
-  about twice fpocket's (median ratio 1.90-2.07 per structure).
+  about twice fpocket's (median ratio 1.90-2.07 per structure). Open
+  upstream as Discngine/fpocket#193.
 - **Scores.** fpocket's score weights were fitted on the halved areas.
   zpocket scales the SASA terms of the pocket score and drug score by 0.5
   (`scoring.fpocket_sasa_calibration`) and reports the corrected areas. On
@@ -91,8 +95,7 @@ rounding boundary. See `plans/notes/fpocket-verification-patches-README.md`.
   corrected areas is open.
 - **Volume.** By default the exact volume of the union of the alpha spheres
   shrunk by 1.6 Å, the region fpocket's Monte Carlo estimate samples.
-  `--volume mc` keeps the estimate, with fpocket's bounding box bug fixed and
-  a seed per pocket. fpocket's own estimate scatters by 1.5-2% (95th
+  `--volume mc` keeps the estimate, with a seed per pocket. fpocket's own estimate scatters by 1.5-2% (95th
   percentile) around the exact value, without bias. The exact value comes
   from ztopo's `measure.unionOfBallsOf`, which perturbs each squared radius
   by at most a relative 2^-27 (volume within about 1e-8). When ztopo cannot

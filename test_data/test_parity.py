@@ -13,10 +13,10 @@ on each test structure, matches pockets by their alpha spheres (not by rank)
 and compares descriptors.
 
 Scores and ranks are not compared. The patched fpocket reports corrected SASA
-(patch 5) but scores it with weights fitted on the halved areas, so its
+(patch 1) but scores it with weights fitted on the halved areas, so its
 ranking is scrambled; zpocket scales the SASA terms back before scoring
 (`scoring.fpocket_sasa_calibration`). To compare rankings, use a build
-without patch 5 and scripts/vs_fpocket.py.
+without the asa.c hunks and scripts/vs_fpocket.py.
 
 Usage:
     FPOCKET_BIN=/path/to/patched/fpocket uv run --script test_data/test_parity.py

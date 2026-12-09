@@ -60,8 +60,10 @@
 - `proofs/`: Lean 4 proofs of the grid scans.
 - `scripts/vs_fpocket.py`, `scripts/cmp_pockets.py`; `test_data/test_parity.py`
   now matches pockets by spheres and compares descriptors only.
-- fpocket verification patch: self-burial, Monte Carlo box, mmCIF radii,
-  residues on different chains.
+- fpocket verification patch, now against fpocket master (16ff6d5): the
+  SASA self-burial fix and a JSON output. The Monte Carlo box, mmCIF radii,
+  chain, flush, one-sphere and B-factor fixes it carried for 4.2.2 are in
+  fpocket master.
 
 ### Removed
 

@@ -71,10 +71,11 @@ cd proofs && lake build
 
 - **Zig 0.17.1.** `std.Io` is passed explicitly. Release builds are
   ReleaseFast: out-of-range values are silent corruption, not a panic.
-- **ztopo is a path dependency** (`../ztopo` in `build.zig.zon`, unpublished).
-  A git worktree under `.worktrees/<name>/` resolves it to
-  `.worktrees/ztopo`; add a symlink there (`ln -s ../../ztopo .worktrees/ztopo`)
-  or the build fails to find the package.
+- **ztopo is a URL dependency** pinned to a commit in `build.zig.zon` (no
+  tags yet; pin a tag once ztopo has releases). To pick up a new ztopo, run
+  `zig fetch --save=ztopo "git+https://github.com/N283T/ztopo.git#<commit>"`.
+  To try unpushed ztopo changes, override it locally
+  (`zig build --fork=/path/to/ztopo`); do not commit a path dependency.
 - **Precision.** The pipeline runs in f64. f32 remains only where a format
   stores it (XTC/DCD frames) and in the opt-in energy grids. Do not
   reintroduce f32 rounding to imitate fpocket.

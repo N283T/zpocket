@@ -4,9 +4,12 @@
     .fingerprint = 0xe7c7ebadeee9f701,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // Regular (weighted Delaunay) triangulation. Sibling repository;
-        // unpublished, so referenced by path.
-        .ztopo = .{ .path = "../ztopo" },
+        // Regular (weighted Delaunay) triangulation and exact union-of-balls
+        // volume. ztopo has no tags yet, so this pins a commit on main.
+        .ztopo = .{
+            .url = "git+https://github.com/N283T/ztopo.git#76b00b3eee4e6d8bbae54e7ac5c4dda6b4863440",
+            .hash = "ztopo-0.0.1-EwmWgXmODAAQwd8rZY0WHFjBBsYNSO0Nf2p8s5yJs0xK",
+        },
         // Trajectory readers (XTC, DCD) for `zpocket md`.
         .ztraj = .{
             .url = "git+https://github.com/N283T/ztraj.git?ref=v0.10.0#1ed736818aa4d60146241b6c5b4c4f404dc40f79",

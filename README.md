@@ -9,10 +9,10 @@ bug, zpocket computes the corrected value; see "Differences from fpocket".
 ## Requirements
 
 - Zig 0.17.1
-- [ztopo](https://github.com/N283T/ztopo) checked out next to this
-  repository (`../ztopo`; path dependency). It provides the regular
-  triangulation and the union-of-balls volume.
-- ztraj is fetched by `zig build` (XTC/DCD reading).
+- `zig build` fetches the dependencies:
+  [ztopo](https://github.com/N283T/ztopo) (regular triangulation and
+  union-of-balls volume) and [ztraj](https://github.com/N283T/ztraj)
+  (XTC/DCD reading).
 
 ## Build
 

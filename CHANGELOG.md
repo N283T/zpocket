@@ -14,7 +14,8 @@
   1.6 Å (ztopo) instead of a Monte Carlo estimate. New JSON field
   `volume_method` (`exact`, or `monte_carlo` when requested, or when ztopo
   rejects a pocket's spheres or cannot vouch for the result).
-- Zig 0.17.1 is required; ztopo (`../ztopo`) is a path dependency; ztraj's
+- Zig 0.17.1 is required; ztopo is fetched by URL and hash (pinned to a
+  commit until ztopo has tags), so no `../ztopo` checkout is needed; ztraj's
   `ztraj-io` reads XTC/DCD.
 
 ### Changed

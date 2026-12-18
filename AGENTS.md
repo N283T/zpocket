@@ -1,53 +1,8 @@
-# AGENTS.md
+# zpocket — protein pocket detection in Zig (follows fpocket)
 
-`zpocket` detects protein pockets the way fpocket does (alpha spheres from a
-Delaunay triangulation, clustering, descriptors, scores), in Zig. Where
-fpocket has a bug, zpocket implements the corrected behaviour; it is not a
-bug-for-bug port.
-
-## Layout
-
-- `src/` — library, CLI and tests. `root.zig` is the library root, `main.zig`
-  the CLI.
-- `bench/main.zig` — `zpocket-bench`: pipeline timing without output.
-- `scripts/` — `vs_fpocket.py` (zpocket vs a patched fpocket, pockets matched
-  by spheres), `cmp_pockets.py` (two zpocket JSON outputs), `pdb_to_json.py`.
-- `test_data/` — `mini_bench/` (tiny to huge), `mdpocket_bench/`,
-  `test_parity.py` (needs a patched fpocket), `mdpocket_grid.py`.
-- `plans/notes/fpocket-verification*` — the fpocket patch used as the
-  reference and what still differs from it.
-- `proofs/` — Lean 4 proofs that the grid scans equal the brute-force scans.
-
-## Pipeline (`pipeline.zig`)
-
-| Stage | Module |
-|---|---|
-| parse: ATOM records for detection; ATOM + non-water HETATM for SASA burial (one pass: `cli.parseAtoms`) | `pdb_reader`, `mmcif_reader`, `json_reader` |
-| Delaunay triangulation of atom centres | `triangulation` (ztopo `regular.triangulate`) |
-| alpha spheres: circumsphere radius filter, B-factor, barycentre and polarity filters | `voronoi` |
-| single-linkage clustering through a cell list | `clustering`, `spatial` |
-| pockets: minimum size, grouping | `pocket` |
-| descriptors per kept cluster, in parallel (`--threads`) | `descriptors`, `sasa`, `convex_hull` |
-| volume: exact union of spheres shrunk by 1.6 Å (default) or Monte Carlo | `descriptors` (ztopo `measure.unionOfBallsOf`) |
-| normalisation, scores, quality filter, ranking | `scoring`, `pocket` |
-| output: fpocket-style directory, `--json`, batch JSON Lines, md CSV | `fpocket_output`, `*_writer` |
-
-`batch.zig` runs files in parallel, `mdpocket.zig` runs trajectory frames
-(XTC/DCD through ztraj's `ztraj-io`) in parallel; both run one thread per
-structure. Energy grids (`-e`, `-y`) are in `energy`, `residue_charges`,
-`topology`, `ff_params`, `coord_grid`, `dx_writer`.
-
-## Rules
-
-- Branch as `feature/<desc>` or `fix/<desc>`; conventional commits.
-- Do not edit ztopo, ztraj or fpocket from here. Changes to them go to their
-  own repositories.
-- A change in results comes with a test and a `CHANGELOG.md` entry under
-  `[Unreleased]`; say how pockets, descriptors and ranks moved on
-  `test_data/mini_bench` (`scripts/cmp_pockets.py`).
-- Compare against fpocket only as built with
-  `plans/notes/fpocket-verification.patch`. Do not copy an fpocket bug into
-  zpocket; add the fix to the patch and its README instead.
+Alpha spheres from a Delaunay triangulation, clustering, descriptors, scores,
+as fpocket does. Where fpocket has a bug, zpocket implements the corrected
+behaviour; it is not a bug-for-bug port.
 
 ## Checks
 
@@ -67,21 +22,27 @@ FPOCKET_BIN=/path/to/patched/fpocket uv run --script test_data/test_parity.py
 cd proofs && lake build
 ```
 
-## Things that are easy to get wrong
+A change in results comes with a test and a `CHANGELOG.md` entry under
+`[Unreleased]`; say how pockets, descriptors and ranks moved on
+`test_data/mini_bench` (`scripts/cmp_pockets.py`).
 
-- **Zig 0.17.1.** `std.Io` is passed explicitly. Release builds are
-  ReleaseFast: out-of-range values are silent corruption, not a panic.
-- **ztopo is a URL dependency** pinned to a commit in `build.zig.zon` (no
-  tags yet; pin a tag once ztopo has releases). To pick up a new ztopo, run
-  `zig fetch --save=ztopo "git+https://github.com/N283T/ztopo.git#<commit>"`.
-  To try unpushed ztopo changes, override it locally
-  (`zig build --fork=/path/to/ztopo`); do not commit a path dependency.
+## Reference & data
+
+- Reference: fpocket master (16ff6d5) built with
+  `plans/notes/fpocket-verification.patch` (fixes the SASA self-burial, adds
+  JSON output). Compare against no other fpocket build.
+- `test_data/mini_bench/` (tiny to huge), `test_data/mdpocket_bench/`.
+- `proofs/`: Lean 4 proofs that the grid scans equal the brute-force scans.
+
+## Invariants
+
 - **Precision.** The pipeline runs in f64. f32 remains only where a format
   stores it (XTC/DCD frames) and in the opt-in energy grids. Do not
   reintroduce f32 rounding to imitate fpocket.
 - **SASA burial skips the atom itself** through `sasa.selfIndex` (detection
-  atom -> its entry in the SASA atom set). The SASA atom set differs from the
-  detection set whenever HETATM records exist.
+  atom -> its entry in the SASA atom set). The SASA atom set (ATOM +
+  non-water HETATM) differs from the detection set (ATOM) whenever HETATM
+  records exist.
 - **Determinism.** Descriptors run in parallel, but each pocket writes its
   per-atom SASA to its own log and the logs are applied in pocket order, and
   the Monte Carlo seed is derived from the pocket's spheres. Output must be
@@ -107,18 +68,12 @@ cd proofs && lake build
   brute-force fallback; a reach at least every accept distance; pairs as
   (min, max) in clustering; candidates in brute-force order for any
   first-match scan. The brute-force versions stay as test oracles.
-- **`--threads`** sets the per-pocket descriptor threads in single-file mode
-  (default: CPU count) and the per-structure threads in batch and md mode.
-  `--timing` prints stage times to stderr; descriptor sub-stages are summed
-  over threads, so with several threads they exceed the wall time.
 
-## Deliberate differences from fpocket
+### Deliberate differences from fpocket
 
-The reference is fpocket master (16ff6d5) with
-`plans/notes/fpocket-verification.patch`, which fixes the SASA self-burial
-and adds a JSON output. The other bugs zpocket avoids (qvoronoi flush,
-one-sphere NaN, min B-factor, Monte Carlo box, mmCIF radii, residues without
-chain) are fixed in fpocket master, though in no release up to 4.2.4.
+The other bugs zpocket avoids (qvoronoi flush, one-sphere NaN, min B-factor,
+Monte Carlo box, mmCIF radii, residues without chain) are fixed in fpocket
+master, though in no release up to 4.2.4.
 
 - SASA: the atom itself does not bury its own test points (fpocket's
   `a != cura` compares pointers from two atom arrays; upstream issue #193,
@@ -126,15 +81,26 @@ chain) are fixed in fpocket master, though in no release up to 4.2.4.
 - Volume: exact union by default; `--volume mc` seeds per pocket.
 - Alpha sphere radius is the circumradius, not the distance to the first
   vertex. Not in the patch (sub-1e-5 Å effect).
-- Calculation in f64 instead of f32. Not in the patch; it accounts for the
-  remaining single-test-point SASA differences and one 1aon cluster.
+- f64 instead of f32. Not in the patch; it accounts for the remaining
+  single-test-point SASA differences and one 1aon cluster.
 
-## Benchmarks
+## Gotchas
 
-```bash
-zig build -Doptimize=ReleaseFast
-./zig-out/bin/zpocket-bench test_data/mini_bench/huge.pdb 5 1    # input, iterations, threads (0 = CPU count)
-./zig-out/bin/zpocket --timing --json input.cif > /dev/null
-```
+- `std.Io` is passed explicitly. Release builds are ReleaseFast:
+  out-of-range values are silent corruption, not a panic.
+- **ztopo is a URL dependency** pinned to a commit in `build.zig.zon` (no
+  tags yet; pin a tag once ztopo has releases). To pick up a new ztopo, run
+  `zig fetch --save=ztopo "git+https://github.com/N283T/ztopo.git#<commit>"`.
+  To try unpushed ztopo changes, override it locally
+  (`zig build --fork=/path/to/ztopo`); do not commit a path dependency.
+- **`--threads`** sets the per-pocket descriptor threads in single-file mode
+  (default: CPU count) and the per-structure threads in batch and md mode.
+  `--timing` prints stage times to stderr; descriptor sub-stages are summed
+  over threads, so with several threads they exceed the wall time.
 
-`README.md` has the table and the inputs used.
+## Do not
+
+- Edit ztopo, ztraj or fpocket from here; changes to them go to their own
+  repositories.
+- Copy an fpocket bug into zpocket; add the fix to
+  `plans/notes/fpocket-verification.patch` and its README instead.

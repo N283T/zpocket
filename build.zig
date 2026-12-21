@@ -4,14 +4,11 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Trajectory readers (XTC, DCD) for `zpocket md`. `io_only` exposes just
-    // ztraj's `ztraj-io` module, so ztraj's own (lazy) zsasa dependency is
-    // never fetched.
-    const ztraj_io = b.dependency("ztraj", .{
+    // Trajectory readers (XTC, DCD) for `zpocket md` from zbiokit-commons.
+    const traj_mod = b.dependency("zbiokit_commons", .{
         .target = target,
         .optimize = optimize,
-        .io_only = true,
-    }).module("ztraj-io");
+    }).module("traj");
 
     // Delaunay triangulation (ztopo.regular, a 4D quickhull with exact
     // predicates).
@@ -24,7 +21,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .imports = &.{
-            .{ .name = "ztraj-io", .module = ztraj_io },
+            .{ .name = "zbiokit_traj", .module = traj_mod },
             .{ .name = "ztopo", .module = ztopo },
         },
     });

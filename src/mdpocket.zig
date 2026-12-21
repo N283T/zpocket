@@ -13,7 +13,7 @@ const zpocket = @import("root.zig");
 const cli = @import("cli.zig");
 const types = @import("types.zig");
 const csv_writer = @import("csv_writer.zig");
-const traj_io = @import("ztraj-io");
+const traj_io = @import("zbiokit_traj");
 // Raw XTC reader: coordinates stay in nm (scaled below), step/time as stored.
 const xtc = traj_io.xdr;
 const dcd = traj_io.dcd;

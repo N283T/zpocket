@@ -6,6 +6,21 @@
 //! geometry), this module batches operations *across* multiple points.
 
 const std = @import("std");
+const builtin = @import("builtin");
+
+/// Cross-backend safe `@Vector(N, bool)` -> `uN` bitmask conversion
+/// (from `zbiokit-commons/src/simd.zig @ dfed06c`).
+inline fn boolMaskToInt(comptime N: comptime_int, v: @Vector(N, bool)) @Int(.unsigned, N) {
+    if (builtin.zig_backend == .stage2_llvm) {
+        return @bitCast(@as(@Vector(N, u1), @intFromBool(v)));
+    }
+    const Mask = @Int(.unsigned, N);
+    var mask: Mask = 0;
+    inline for (0..N) |i| {
+        if (v[i]) mask |= @as(Mask, 1) << i;
+    }
+    return mask;
+}
 
 // ============================================================================
 // Batch distance functions
@@ -45,7 +60,7 @@ pub fn withinDistanceMask4(point: [3]f64, targets: [4][3]f64, threshold_sq: f64)
     const dist_sq: @Vector(4, f64) = distanceSquaredBatch4(point, targets);
     const thresh: @Vector(4, f64) = @splat(threshold_sq);
     const mask: @Vector(4, bool) = dist_sq <= thresh;
-    return @bitCast(mask);
+    return boolMaskToInt(4, mask);
 }
 
 // ============================================================================

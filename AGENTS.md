@@ -100,7 +100,7 @@ master, though in no release up to 4.2.4.
 
 ## Do not
 
-- Edit ztopo, ztraj or fpocket from here; changes to them go to their own
+- Edit ztopo, zbiokit-commons or fpocket from here; changes to them go to their own
   repositories.
 - Copy an fpocket bug into zpocket; add the fix to
   `plans/notes/fpocket-verification.patch` and its README instead.

@@ -1,0 +1,94 @@
+//! Pluggable pocket scoring and ranking interface.
+
+const std = @import("std");
+const params_mod = @import("../model/params.zig");
+const candidate = @import("../model/candidate.zig");
+
+pub const fpocket = @import("fpocket.zig");
+
+/// Score all pockets in place using the configured scorer.
+pub fn scorePockets(
+    allocator: std.mem.Allocator,
+    pockets: []candidate.PocketCandidate,
+    kind: params_mod.ScorerKind,
+) !void {
+    switch (kind) {
+        .fpocket => try fpocket.scorePockets(allocator, pockets),
+        .geometric => scoreGeometric(pockets),
+        .druggability => scoreDruggability(pockets),
+        .energy => scoreEnergy(pockets),
+    }
+}
+
+/// Detector-agnostic geometric score: favors well-enclosed, deep, moderate-to-large pockets.
+fn scoreGeometric(pockets: []candidate.PocketCandidate) void {
+    for (pockets) |*p| {
+        const d = p.descriptors orelse {
+            p.score = 0.0;
+            p.drug_score = 0.0;
+            continue;
+        };
+        const vol_term = std.math.log1p(@max(0.0, d.volume));
+        const enc_term = 0.5 + d.enclosure;
+        const depth_term = 1.0 + 0.1 * @min(d.depth_max, 20.0);
+        p.score = vol_term * enc_term * depth_term;
+        // Logistic druggability heuristic in (0, 1) based on volume, enclosure, and apolar fraction.
+        const apol_frac = 1.0 - (d.prop_polar_atoms / 100.0);
+        const z = -4.0 + 0.004 * @min(d.volume, 1500.0) + 3.0 * d.enclosure + 2.0 * apol_frac;
+        p.drug_score = 1.0 / (1.0 + @exp(-z));
+    }
+}
+
+/// Physics/empirical druggability score combining volume, enclosure, hydrophobicity, and H-bond sites.
+fn scoreDruggability(pockets: []candidate.PocketCandidate) void {
+    for (pockets) |*p| {
+        const d = p.descriptors orelse {
+            p.score = 0.0;
+            p.drug_score = 0.0;
+            continue;
+        };
+        const apol_frac = 1.0 - (d.prop_polar_atoms / 100.0);
+        const hb_term = @min(@as(f64, @floatFromInt(d.n_hbd + d.n_hba)), 15.0) * 0.05;
+        const z = -4.5 + 0.0045 * @min(d.volume, 1500.0) + 3.2 * d.enclosure + 2.2 * apol_frac + hb_term;
+        const ds = 1.0 / (1.0 + @exp(-z));
+        p.drug_score = ds;
+        p.score = ds;
+    }
+}
+
+/// Energy-based score favoring pockets with strong favorable VdW & electrostatic wells.
+fn scoreEnergy(pockets: []candidate.PocketCandidate) void {
+    for (pockets) |*p| {
+        const d = p.descriptors orelse {
+            p.score = 0.0;
+            p.drug_score = 0.0;
+            continue;
+        };
+        if (d.energy_vdw_min != null or d.energy_elec_min != null) {
+            const vdw_fav = @max(0.0, -(d.energy_vdw_min orelse 0.0));
+            const elec_fav = @max(0.0, -(d.energy_elec_min orelse 0.0));
+            p.score = vdw_fav + 0.5 * elec_fav + 0.001 * @min(d.volume, 1500.0);
+            const z = -3.0 + 0.5 * vdw_fav + 0.3 * elec_fav + 2.0 * d.enclosure;
+            p.drug_score = 1.0 / (1.0 + @exp(-z));
+        } else {
+            // Fall back to geometric score if energy grids were not requested.
+            const vol_term = std.math.log1p(@max(0.0, d.volume));
+            p.score = vol_term * (0.5 + d.enclosure);
+            p.drug_score = 1.0 / (1.0 + @exp(-(p.score - 4.0)));
+        }
+    }
+}
+
+/// Sort pockets by `score` descending and assign 1-based `id` ranks.
+pub fn rankPockets(pockets: []candidate.PocketCandidate) void {
+    std.sort.block(candidate.PocketCandidate, pockets, {}, struct {
+        fn lessThan(_: void, lhs: candidate.PocketCandidate, rhs: candidate.PocketCandidate) bool {
+            const l = if (std.math.isNan(lhs.score)) -std.math.inf(f64) else lhs.score;
+            const r = if (std.math.isNan(rhs.score)) -std.math.inf(f64) else rhs.score;
+            return l > r;
+        }
+    }.lessThan);
+    for (pockets, 0..) |*p, i| {
+        p.id = @intCast(i + 1);
+    }
+}

@@ -1,50 +1,47 @@
-//! zpocket CLI entry point.
+//! zpocket CLI entry point (`zpocket [detect] | batch | md`).
 //!
-//! Usage:
-//!   zpocket [options] <input.pdb|input.cif|input.json>
-//!   zpocket batch [options] <file1.pdb> [file2.pdb ...]
-//!   zpocket md [options] -t <trajectory> <topology.pdb>
-//!   zpocket md [options] --list <pdb_list.txt>
-//!
-//! Reads atom data from a PDB, mmCIF, or JSON file, runs the pocket-detection
-//! pipeline, and writes detected pockets as JSON to stdout (or a file via -o).
-//! The `batch` subcommand processes multiple files as JSON Lines.
-//! The `md` subcommand processes MD trajectory frames.
+//! Modern default output: clean JSON to stdout (or `-o <path>` auto-dispatched
+//! by extension: `.json`, `.csv`, `.parquet`, `.cif`/`.mmcif`, `.bcif`).
+//! Supports downstream adapters (`--export-vina`, `--export-boltz`, `--export-mvsj`)
+//! and MRC2014 / OpenDX volumetric energy grid exports (`--energy-dir`).
 
 const std = @import("std");
 const zpocket = @import("zpocket");
-const types = zpocket.types;
 const cli = zpocket.cli;
+const params_mod = zpocket.model.params;
 
-const version = "0.0.1";
+const version = "0.2.0";
 
 const usage_text =
-    \\Usage: zpocket [options] <input.pdb|input.cif|input.json>
-    \\       zpocket batch [options] <files...>
-    \\       zpocket md [options] -t <trajectory> <topology.pdb>
-    \\       zpocket md [options] --list <pdb_list.txt>
-    \\
-    \\  Detect protein pockets from atom coordinate data.
-    \\  Input format is auto-detected from file extension (.pdb, .cif, .mmcif, or .json).
-    \\
-    \\  By default, writes fpocket-compatible output to <pdb_code>_out/ directory.
+    \\Usage: zpocket [detect] [options] <input.pdb|.cif|.mmcif|.bcif[.gz|.zst|.lz4]>
+    \\       zpocket batch [options] <files... | --list <f> | --dir <d>>
+    \\       zpocket md [options] -t <traj.xtc|.trr|.dcd|.nc> <topology>
+    \\       zpocket md [options] --list <frames.txt>
     \\
     \\Subcommands:
-    \\  batch                   Process multiple files (JSON Lines output)
-    \\  md                      MD trajectory pocket detection
+    \\  detect                  Single-structure pocket detection (default)
+    \\  batch                   Parallel LPT batch detection (JSONL / CSV / Parquet)
+    \\  md                      MD trajectory pocket detection (XTC/TRR/DCD/NC)
     \\
-    \\Options:
-    \\  -o, --output <path>     Output directory path (default: <pdb_code>_out)
-    \\  --json                  JSON-only output to stdout (no directory)
-    \\  --stp                   Use STP residue name (fpocket compatibility)
-    \\  -e, --energy            Enable energy grid calculation (built-in ff14SB charges)
+    \\Detect Options:
+    \\  -o, --output <path>     Output file (.json, .csv, .parquet, .cif, .bcif; default: stdout JSON)
+    \\  --json                  Force JSON output (default when -o is omitted)
+    \\  --method <name>         Detector engine: alpha_sphere (default), castp, grid_ray,
+    \\                          dual_probe, energy_probe, topofield
+    \\  --scorer <name>         Scorer: fpocket (default), geometric, druggability, energy
+    \\  -e, --energy            Compute per-pocket VdW & electrostatic energy grids (built-in ff14SB)
     \\  -y, --topology <path>   AMBER prmtop topology for energy grids (implies --energy)
+    \\  --energy-dir <dir>      Write per-pocket energy maps (.mrc + .dx) to directory
+    \\  --export-vina <path>    Write AutoDock Vina/GNINA box config for top pocket (+4 A padding)
+    \\  --export-boltz <path>   Write Boltz-2 pocket constraints YAML for top pocket
+    \\  --export-mvsj <path>    Write MolViewSpec JSON (.mvsj) for Mol* visualization
+    \\  --top <N>               Max pockets in --export-mvsj (default: 5)
     \\  -m, --min-radius <f64>  Min alpha sphere radius (default: 3.4)
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
     \\  -d, --distance <f64>    Clustering distance (default: 2.4)
     \\  -n, --min-spheres <u32> Min spheres per pocket (default: 15)
     \\  --volume exact|mc       Pocket volume: exact union of spheres (default) or Monte Carlo
-    \\  --threads <N>           Threads for per-pocket descriptors (default: CPU count)
+    \\  --threads <N>           Threads for descriptors & energy grids (default: CPU count)
     \\  --timing                Print per-stage wall time to stderr
     \\  -h, --help              Show this help message
     \\  -v, --version           Show version
@@ -56,31 +53,36 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
-    // Subcommand dispatch: check if first arg (after argv[0]) is a subcommand.
     if (args.len > 1 and cli.eql(args[1], "batch")) {
-        try zpocket.batch.runBatch(gpa, io, args[2..]);
+        try zpocket.apps.batch.runBatch(gpa, io, args[2..]);
         return;
     }
     if (args.len > 1 and cli.eql(args[1], "md")) {
-        try zpocket.mdpocket.runMd(gpa, io, args[2..]);
+        try zpocket.apps.md.runMd(gpa, io, args[2..]);
         return;
     }
 
-    // Single-file mode (default).
+    const start_idx: usize = if (args.len > 1 and cli.eql(args[1], "detect")) 2 else 1;
+    try runDetect(gpa, io, args[start_idx..]);
+}
+
+fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void {
     var input_path: ?[]const u8 = null;
     var output_path: ?[]const u8 = null;
     var topology_path: ?[]const u8 = null;
-    var json_only = false;
-    var use_stp = false;
-    var enable_energy = false;
+    var energy_dir: ?[]const u8 = null;
+    var vina_path: ?[]const u8 = null;
+    var boltz_path: ?[]const u8 = null;
+    var mvsj_path: ?[]const u8 = null;
+    var top_k: usize = 5;
+    var force_json = false;
     var show_timing = false;
-    var n_threads: u32 = 0; // 0 = auto-detect CPU count
-    var params = zpocket.types.PipelineParams{};
+    var n_threads: u32 = 0;
+    var params = params_mod.PipelineParams{};
 
-    var i: usize = 1; // skip argv[0]
+    var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
-
         if (cli.eql(arg, "-h") or cli.eql(arg, "--help")) {
             try printUsage(io);
             return;
@@ -88,44 +90,72 @@ pub fn main(init: std.process.Init) !void {
             try printVersion(io);
             return;
         } else if (cli.eql(arg, "--json")) {
-            json_only = true;
+            force_json = true;
         } else if (cli.eql(arg, "--timing")) {
             show_timing = true;
-        } else if (cli.eql(arg, "--stp")) {
-            use_stp = true;
         } else if (cli.eql(arg, "-e") or cli.eql(arg, "--energy")) {
-            enable_energy = true;
+            params.enable_energy = true;
         } else if (cli.eql(arg, "-y") or cli.eql(arg, "--topology")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -y/--topology");
             topology_path = args[i];
+            params.enable_energy = true;
+        } else if (cli.eql(arg, "--energy-dir")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --energy-dir");
+            energy_dir = args[i];
+            params.enable_energy = true;
         } else if (cli.eql(arg, "-o") or cli.eql(arg, "--output")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -o/--output");
             output_path = args[i];
+        } else if (cli.eql(arg, "--method")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --method");
+            params.detector = params_mod.DetectorKind.fromString(args[i]) orelse cli.fatal("unknown --method");
+        } else if (cli.eql(arg, "--scorer")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --scorer");
+            params.scorer = params_mod.ScorerKind.fromString(args[i]) orelse cli.fatal("unknown --scorer");
+        } else if (cli.eql(arg, "--export-vina")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --export-vina");
+            vina_path = args[i];
+        } else if (cli.eql(arg, "--export-boltz")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --export-boltz");
+            boltz_path = args[i];
+        } else if (cli.eql(arg, "--export-mvsj")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --export-mvsj");
+            mvsj_path = args[i];
+        } else if (cli.eql(arg, "--top")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --top");
+            top_k = cli.parseU32(args[i], "--top");
         } else if (cli.eql(arg, "-m") or cli.eql(arg, "--min-radius")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -m/--min-radius");
-            params.min_alpha_radius = cli.parseF64(args[i], "-m/--min-radius");
+            params.alpha_sphere.min_alpha_radius = cli.parseF64(args[i], "-m/--min-radius");
         } else if (cli.eql(arg, "-M") or cli.eql(arg, "--max-radius")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -M/--max-radius");
-            params.max_alpha_radius = cli.parseF64(args[i], "-M/--max-radius");
+            params.alpha_sphere.max_alpha_radius = cli.parseF64(args[i], "-M/--max-radius");
         } else if (cli.eql(arg, "-d") or cli.eql(arg, "--distance")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -d/--distance");
-            params.clustering_distance = cli.parseF64(args[i], "-d/--distance");
+            params.alpha_sphere.clustering_distance = cli.parseF64(args[i], "-d/--distance");
         } else if (cli.eql(arg, "-n") or cli.eql(arg, "--min-spheres")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for -n/--min-spheres");
-            params.min_spheres_per_pocket = cli.parseU32(args[i], "-n/--min-spheres");
+            params.alpha_sphere.min_spheres_per_pocket = cli.parseU32(args[i], "-n/--min-spheres");
         } else if (cli.eql(arg, "--volume")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --volume");
             if (cli.eql(args[i], "exact")) {
-                params.volume_method = .exact;
+                params.alpha_sphere.volume_method = .exact;
             } else if (cli.eql(args[i], "mc")) {
-                params.volume_method = .monte_carlo;
+                params.alpha_sphere.volume_method = .monte_carlo;
             } else cli.fatal("--volume must be 'exact' or 'mc'");
         } else if (cli.eql(arg, "--threads")) {
             i += 1;
@@ -137,197 +167,169 @@ pub fn main(init: std.process.Init) !void {
             const msg = std.fmt.bufPrint(&msg_buf, "unknown option: {s}", .{arg}) catch "unknown option";
             cli.fatal(msg);
         } else {
-            if (input_path != null) {
-                var msg_buf: [256]u8 = undefined;
-                const msg = std.fmt.bufPrint(&msg_buf, "unexpected argument: {s}", .{arg}) catch "unexpected argument";
-                cli.fatal(msg);
-            }
+            if (input_path != null) cli.fatal("unexpected positional argument");
             input_path = arg;
         }
     }
 
-    const in_path = input_path orelse {
-        cli.fatal("missing input file");
-    };
-
-    // -y/--topology implies --energy.
-    if (topology_path != null) enable_energy = true;
-
+    const in_path = input_path orelse cli.fatal("missing input file");
     params.n_threads = if (n_threads == 0) @intCast(std.Thread.getCpuCount() catch 1) else n_threads;
-
-    // Validate parameters early so the user gets a clear error message.
-    params.validate() catch |err| {
-        var buf: [256]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "invalid parameters: {s} (check min-radius <= max-radius, positive counts)", .{@errorName(err)}) catch "invalid parameters";
-        cli.fatal(msg);
-    };
+    params.validate() catch cli.fatal("invalid parameters");
 
     var timing_storage = zpocket.timing.Timing.init(io);
     const timing: ?*zpocket.timing.Timing = if (show_timing) &timing_storage else null;
     var lap = zpocket.timing.Lap.start(timing);
 
-    // Read the input file.
-    const file_bytes = std.Io.Dir.cwd().readFileAlloc(io, in_path, gpa, .limited(256 * 1024 * 1024)) catch |err| {
-        cli.stderrPrint("error: cannot read '{s}': {s}\n", .{ in_path, @errorName(err) });
+    var loaded = zpocket.io.loader.loadFile(gpa, io, in_path, .{}) catch |err| {
+        cli.stderrPrint("error: failed to load '{s}': {s}\n", .{ in_path, @errorName(err) });
         std.process.exit(1);
     };
-    defer gpa.free(file_bytes);
-    lap.mark(.read);
-
-    // Parse atom data: auto-detect format from file extension.
-    const format = cli.detectFormat(in_path);
-    // ATOM records for detection; ATOM plus non-water HETATM records bury
-    // surface in the SASA check.
-    var parsed = cli.parseAtoms(gpa, format, file_bytes) catch |err| {
-        const label = switch (format) {
-            .pdb => "PDB",
-            .mmcif => "mmCIF",
-            .json => "JSON",
-        };
-        cli.stderrPrint("error: failed to parse {s} '{s}': {s}\n", .{ label, in_path, @errorName(err) });
-        std.process.exit(1);
-    };
-    defer parsed.deinit();
-    const atoms = parsed.detection;
-    const sasa_atoms = parsed.sasa();
+    defer loaded.deinit();
     lap.mark(.parse);
 
-    // Run the pocket-detection pipeline.
-    var result = zpocket.pipeline.detectPocketsTimed(gpa, atoms, sasa_atoms, params, timing) catch |err| {
+    var result = zpocket.detectPocketsTimed(gpa, loaded.detectionView(), loaded.sasaView(), params, timing) catch |err| {
         cli.stderrPrint("error: pipeline failed: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     defer result.deinit();
 
-    // Compute energy grids: opt-in via --energy or -y/--topology.
-    // -y/--topology: use explicit AMBER prmtop file.
-    // --energy alone: use built-in ff14SB charge table.
-    var energy_grids_owned: ?[]zpocket.energy.PocketEnergyGrids = null;
+    // Optional energy grid computation (with fixed 8.5 A AutoGrid cutoff).
+    var energy_grids_owned: ?[]zpocket.chem.energy_grid.PocketEnergyGrids = null;
     defer if (energy_grids_owned) |grids| {
-        for (@constCast(grids)) |*g| g.deinit();
+        for (grids) |*g| g.deinit();
         gpa.free(grids);
     };
 
-    if (enable_energy) {
-        // Step 1: Obtain force field parameters.
-        var topo: zpocket.topology.TopologyData = if (topology_path) |topo_path| blk: {
-            const topo_bytes = std.Io.Dir.cwd().readFileAlloc(io, topo_path, gpa, .limited(256 * 1024 * 1024)) catch |err| {
-                cli.stderrPrint("error: cannot read topology '{s}': {s}\n", .{ topo_path, @errorName(err) });
-                std.process.exit(1);
-            };
-            defer gpa.free(topo_bytes);
-
-            const t = zpocket.topology.parseTopology(gpa, topo_bytes) catch |err| {
-                cli.stderrPrint("error: failed to parse topology '{s}': {s}\n", .{ topo_path, @errorName(err) });
-                std.process.exit(1);
-            };
-
-            if (t.atomCount() != atoms.atomCount()) {
-                cli.stderrPrint("error: topology has {d} atoms but PDB has {d} atoms\n", .{ t.atomCount(), atoms.atomCount() });
+    if (params.enable_energy and result.pockets.len > 0) {
+        var topo = if (topology_path) |tp| blk: {
+            const bytes = try std.Io.Dir.cwd().readFileAlloc(io, tp, gpa, .limited(256 * 1024 * 1024));
+            defer gpa.free(bytes);
+            const t = try zpocket.chem.topology.parseTopology(gpa, bytes);
+            if (t.atomCount() != loaded.detectionView().atomCount()) {
+                cli.stderrPrint("error: topology has {d} atoms but structure has {d}\n", .{ t.atomCount(), loaded.detectionView().atomCount() });
                 std.process.exit(1);
             }
             break :blk t;
-        } else blk: {
-            // Built-in charge assignment from ff14SB tables.
-            break :blk zpocket.topology.assignFromBuiltinTable(gpa, atoms) catch |err| {
-                cli.stderrPrint("error: built-in charge assignment failed: {s}\n", .{@errorName(err)});
-                std.process.exit(1);
-            };
-        };
+        } else try zpocket.chem.topology.assignFromBuiltinTable(gpa, loaded.detectionView());
         defer topo.deinit();
 
-        // Step 2: Build spatial grid and compute energy grids.
-        var atom_grid = zpocket.coord_grid.buildCoordGrid(
-            gpa,
-            atoms.x,
-            atoms.y,
-            atoms.z,
-            topo.atoms,
-            zpocket.coord_grid.default_resolution,
-        ) catch |err| {
-            cli.stderrPrint("error: failed to build coordinate grid: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-        defer atom_grid.deinit();
-
-        energy_grids_owned = zpocket.energy.calculatePocketEnergyGrids(
+        energy_grids_owned = try zpocket.chem.energy_grid.calculatePocketEnergyGrids(
             gpa,
             result.pockets,
             result.spheres,
-            atom_grid,
+            loaded.detectionView(),
             topo.atoms,
-            atoms.x,
-            atoms.y,
-            atoms.z,
-        ) catch |err| {
-            cli.stderrPrint("error: energy grid calculation failed: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
+            params.n_threads,
+        );
 
-        if (topology_path != null) {
-            cli.stderrPrint("Energy grids computed for {d} pockets (topology: explicit prmtop)\n", .{result.pockets.len});
-        } else {
-            cli.stderrPrint("Energy grids computed for {d} pockets (charges: built-in ff14SB)\n", .{result.pockets.len});
+        if (energy_dir) |ed| {
+            try std.Io.Dir.cwd().createDirPath(io, ed);
+            for (energy_grids_owned.?, 0..) |grid, idx| {
+                const rank = idx + 1;
+                try writeEnergyPair(gpa, io, ed, rank, grid);
+            }
         }
     }
 
-    const has_energy = energy_grids_owned != null;
+    // Write primary output.
     lap = zpocket.timing.Lap.start(timing);
-
-    // Write output.
-    if (json_only) {
-        // JSON-only mode: write to stdout or file (backwards-compatible).
-        if (output_path) |path| {
-            const file = std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
-                cli.stderrPrint("error: cannot create '{s}': {s}\n", .{ path, @errorName(err) });
-                std.process.exit(1);
-            };
-            defer file.close(io);
-
-            var out_buf: [65536]u8 = undefined;
-            var file_writer = file.writer(io, &out_buf);
-            zpocket.json_writer.writePockets(&file_writer.interface, result.pockets, result.spheres) catch |err| {
-                cli.stderrPrint("error: failed to write JSON: {s}\n", .{@errorName(err)});
-                std.process.exit(1);
-            };
-            file_writer.interface.flush() catch |err| {
-                cli.stderrPrint("error: failed to flush output: {s}\n", .{@errorName(err)});
-                std.process.exit(1);
-            };
+    if (output_path) |op| {
+        if (force_json or std.ascii.endsWithIgnoreCase(op, ".json")) {
+            const f = try std.Io.Dir.cwd().createFile(io, op, .{});
+            defer f.close(io);
+            var buf: [65536]u8 = undefined;
+            var fw = f.writerStreaming(io, &buf);
+            try zpocket.io.json.writeDetectionResult(&fw.interface, &result);
+            try fw.interface.flush();
+        } else if (std.ascii.endsWithIgnoreCase(op, ".csv")) {
+            const f = try std.Io.Dir.cwd().createFile(io, op, .{});
+            defer f.close(io);
+            var buf: [65536]u8 = undefined;
+            var fw = f.writerStreaming(io, &buf);
+            try zpocket.io.table.writeCsvHeader(&fw.interface);
+            for (result.pockets) |p| {
+                try zpocket.io.table.writeCsvRow(&fw.interface, zpocket.io.table.rowFromPocket(loaded.entry_id, 0, p, result.scorer.name()));
+            }
+            try fw.interface.flush();
+        } else if (std.ascii.endsWithIgnoreCase(op, ".parquet")) {
+            const rows = try gpa.alloc(zpocket.io.table.PocketRow, result.pockets.len);
+            defer gpa.free(rows);
+            for (result.pockets, rows) |p, *dst| {
+                dst.* = zpocket.io.table.rowFromPocket(loaded.entry_id, 0, p, result.scorer.name());
+            }
+            const f = try std.Io.Dir.cwd().createFile(io, op, .{});
+            defer f.close(io);
+            var buf: [65536]u8 = undefined;
+            var fw = f.writerStreaming(io, &buf);
+            try zpocket.io.table.writeParquet(gpa, &fw.interface, rows);
+            try fw.interface.flush();
+        } else if (std.ascii.endsWithIgnoreCase(op, ".cif") or std.ascii.endsWithIgnoreCase(op, ".mmcif")) {
+            const f = try std.Io.Dir.cwd().createFile(io, op, .{});
+            defer f.close(io);
+            var buf: [65536]u8 = undefined;
+            var fw = f.writerStreaming(io, &buf);
+            try zpocket.io.struct_out.writeMmcif(&fw.interface, loaded.entry_id, &result);
+            try fw.interface.flush();
+        } else if (std.ascii.endsWithIgnoreCase(op, ".bcif")) {
+            const bcif_bytes = try zpocket.io.struct_out.encodeBcif(gpa, loaded.entry_id, &result);
+            defer gpa.free(bcif_bytes);
+            const f = try std.Io.Dir.cwd().createFile(io, op, .{});
+            defer f.close(io);
+            var buf: [65536]u8 = undefined;
+            var fw = f.writerStreaming(io, &buf);
+            try fw.interface.writeAll(bcif_bytes);
+            try fw.interface.flush();
         } else {
-            var out_buf: [65536]u8 = undefined;
-            var stdout_writer = std.Io.File.stdout().writerStreaming(io, &out_buf);
-            zpocket.json_writer.writePockets(&stdout_writer.interface, result.pockets, result.spheres) catch |err| {
-                cli.stderrPrint("error: failed to write JSON: {s}\n", .{@errorName(err)});
-                std.process.exit(1);
-            };
-            stdout_writer.interface.flush() catch |err| {
-                cli.stderrPrint("error: failed to flush output: {s}\n", .{@errorName(err)});
-                std.process.exit(1);
-            };
+            const f = try std.Io.Dir.cwd().createFile(io, op, .{});
+            defer f.close(io);
+            var buf: [65536]u8 = undefined;
+            var fw = f.writerStreaming(io, &buf);
+            try zpocket.io.json.writeDetectionResult(&fw.interface, &result);
+            try fw.interface.flush();
         }
     } else {
-        // Default: fpocket-compatible directory output.
-        const pdb_code = zpocket.fpocket_output.extractPdbCode(in_path);
-
-        var out_dir_buf: [1024]u8 = undefined;
-        const out_dir = if (output_path) |path|
-            path
-        else
-            zpocket.fpocket_output.buildOutDir(&out_dir_buf, in_path, pdb_code) catch {
-                cli.fatal("output path too long");
-            };
-
-        zpocket.fpocket_output.writeAll(gpa, io, out_dir, pdb_code, atoms, result.pockets, result.spheres, result.atom_sasa, energy_grids_owned, .{
-            .use_stp = use_stp,
-            .has_energy = has_energy,
-        }) catch |err| {
-            cli.stderrPrint("error: output failed: {s}\n", .{@errorName(err)});
-            std.process.exit(1);
-        };
-
-        cli.stderrPrint("Output written to {s}/\n", .{out_dir});
+        var out_buf: [65536]u8 = undefined;
+        var stdout_writer = std.Io.File.stdout().writerStreaming(io, &out_buf);
+        try zpocket.io.json.writeDetectionResult(&stdout_writer.interface, &result);
+        try stdout_writer.interface.flush();
     }
+
+    // Optional downstream adapter exports.
+    if (vina_path) |vp| {
+        if (result.pockets.len > 0) {
+            const f = try std.Io.Dir.cwd().createFile(io, vp, .{});
+            defer f.close(io);
+            var buf: [4096]u8 = undefined;
+            var fw = f.writerStreaming(io, &buf);
+            try zpocket.io.adapters.writeVinaBox(&fw.interface, result.pockets[0], 4.0);
+            try fw.interface.flush();
+        }
+    }
+    if (boltz_path) |bp| {
+        if (result.pockets.len > 0) {
+            const f = try std.Io.Dir.cwd().createFile(io, bp, .{});
+            defer f.close(io);
+            var buf: [16384]u8 = undefined;
+            var fw = f.writerStreaming(io, &buf);
+            try zpocket.io.adapters.writeBoltzPocketYaml(&fw.interface, result.pockets[0], "L");
+            try fw.interface.flush();
+        }
+    }
+    if (mvsj_path) |mp| {
+        const f = try std.Io.Dir.cwd().createFile(io, mp, .{});
+        defer f.close(io);
+        var buf: [65536]u8 = undefined;
+        var fw = f.writerStreaming(io, &buf);
+        const fmt_str = if (std.ascii.endsWithIgnoreCase(in_path, ".bcif"))
+            "bcif"
+        else if (std.ascii.endsWithIgnoreCase(in_path, ".cif") or std.ascii.endsWithIgnoreCase(in_path, ".mmcif"))
+            "mmcif"
+        else
+            "pdb";
+        try zpocket.io.adapters.writeMolViewSpec(&fw.interface, in_path, fmt_str, result.pockets, top_k);
+        try fw.interface.flush();
+    }
+
     lap.mark(.output);
 
     if (timing) |t| {
@@ -338,15 +340,47 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-/// Print usage text to stdout.
+fn writeEnergyPair(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    dir: []const u8,
+    rank: usize,
+    grid: zpocket.chem.energy_grid.PocketEnergyGrids,
+) !void {
+    var path_buf: [1024]u8 = undefined;
+    var wbuf: [65536]u8 = undefined;
+
+    const specs = [_]struct { kind: []const u8, g: zpocket.chem.energy_grid.EnergyGrid }{
+        .{ .kind = "vdw", .g = grid.vdw },
+        .{ .kind = "elec", .g = grid.elec },
+    };
+    for (specs) |s| {
+        const mrc_path = try std.fmt.bufPrint(&path_buf, "{s}/pocket{d}_{s}.mrc", .{ dir, rank, s.kind });
+        {
+            const f = try std.Io.Dir.cwd().createFile(io, mrc_path, .{});
+            defer f.close(io);
+            var fw = f.writerStreaming(io, &wbuf);
+            try zpocket.io.volume_out.writeMrc(allocator, &fw.interface, s.g);
+            try fw.interface.flush();
+        }
+        const dx_path = try std.fmt.bufPrint(&path_buf, "{s}/pocket{d}_{s}.dx", .{ dir, rank, s.kind });
+        {
+            const f = try std.Io.Dir.cwd().createFile(io, dx_path, .{});
+            defer f.close(io);
+            var fw = f.writerStreaming(io, &wbuf);
+            try zpocket.io.volume_out.writeDx(allocator, &fw.interface, s.g);
+            try fw.interface.flush();
+        }
+    }
+}
+
 fn printUsage(io: std.Io) !void {
-    var buf: [2048]u8 = undefined;
+    var buf: [4096]u8 = undefined;
     var w = std.Io.File.stdout().writerStreaming(io, &buf);
     try w.interface.writeAll(usage_text);
     try w.interface.flush();
 }
 
-/// Print version to stdout.
 fn printVersion(io: std.Io) !void {
     var buf: [64]u8 = undefined;
     var w = std.Io.File.stdout().writerStreaming(io, &buf);

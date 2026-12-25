@@ -1,15 +1,6 @@
 //! zpocket benchmark harness.
 //!
-//! Measures wall-clock time for the full pocket-detection pipeline and its
-//! stages (see src/timing.zig).
-//! Build with: zig build bench
-//! Usage: zig build bench -- <input.pdb|input.cif|input.json> [iterations] [threads]
-//!
-//! `threads` is PipelineParams.n_threads (default 1; 0 = CPU count).
-//!
-//! PDB input uses ATOM + non-water HETATM atoms for the SASA burial check,
-//! as the CLI does. Read and parse are timed once; pipeline stages are
-//! averaged over the timed iterations (after one warm-up run).
+//! Usage: zig build bench -- <input.pdb|.cif|.bcif[.gz]> [iterations] [threads]
 
 const std = @import("std");
 const zpocket = @import("zpocket");
@@ -17,7 +8,6 @@ const Timing = zpocket.timing.Timing;
 
 const default_iterations: u32 = 3;
 
-/// Print a formatted message to stderr. Ignores write errors.
 fn eprint(comptime fmt: []const u8, args: anytype) void {
     std.debug.print(fmt, args);
 }
@@ -28,7 +18,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     if (args.len < 2) {
-        eprint("Usage: zpocket-bench <input.pdb|input.cif|input.json> [iterations] [threads]\n", .{});
+        eprint("Usage: zpocket-bench <input.pdb|.cif|.bcif> [iterations] [threads]\n", .{});
         std.process.exit(1);
     }
 
@@ -49,25 +39,17 @@ pub fn main(init: std.process.Init) !void {
         break :blk if (n == 0) @intCast(std.Thread.getCpuCount() catch 1) else n;
     } else 1;
 
-    var load: Timing = .init(io);
-    var lap = zpocket.timing.Lap.start(&load);
-
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, input_path, gpa, .limited(1024 * 1024 * 1024));
-    defer gpa.free(bytes);
-    lap.mark(.read);
-
-    const format = zpocket.cli.detectFormat(input_path);
-    var parsed = try zpocket.cli.parseAtoms(gpa, format, bytes);
-    defer parsed.deinit();
-    const atoms = parsed.detection;
-    const sasa_atoms = parsed.sasa();
+    var load_timing: Timing = .init(io);
+    var lap = zpocket.timing.Lap.start(&load_timing);
+    var loaded = try zpocket.io.loader.loadFile(gpa, io, input_path, .{});
+    defer loaded.deinit();
     lap.mark(.parse);
 
-    const params = zpocket.types.PipelineParams{ .n_threads = n_threads };
+    const params = zpocket.PipelineParams{ .n_threads = n_threads };
 
-    // Warm-up run (not timed).
+    // Warm-up run.
     {
-        var result = try zpocket.pipeline.detectPockets(gpa, atoms, sasa_atoms, params);
+        var result = try zpocket.detectPockets(gpa, loaded.detectionView(), loaded.sasaView(), params);
         result.deinit();
     }
 
@@ -76,15 +58,14 @@ pub fn main(init: std.process.Init) !void {
     var max_ns: u64 = 0;
     for (0..iterations) |_| {
         var t: Timing = .init(io);
-        var result = try zpocket.pipeline.detectPocketsTimed(gpa, atoms, sasa_atoms, params, &t);
+        var result = try zpocket.detectPocketsTimed(gpa, loaded.detectionView(), loaded.sasaView(), params, &t);
         result.deinit();
         const total = t.total();
         min_ns = @min(min_ns, total);
         max_ns = @max(max_ns, total);
         sum.add(&t);
     }
-    // Read and parse ran once; scale them so the averaged table includes them.
-    for (&sum.ns, load.ns) |*a, b| a.* += b * iterations;
+    for (&sum.ns, load_timing.ns) |*a, b| a.* += b * iterations;
 
     var buf: [4096]u8 = undefined;
     var w = std.Io.File.stdout().writerStreaming(io, &buf);

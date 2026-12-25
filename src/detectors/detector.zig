@@ -11,6 +11,7 @@ const candidate = @import("../model/candidate.zig");
 const timing_mod = @import("../timing.zig");
 
 pub const alpha_sphere = @import("alpha_sphere.zig");
+pub const energy_probe = @import("energy_probe.zig");
 
 pub const DetectorError = error{
     DetectorNotImplemented,
@@ -50,6 +51,30 @@ pub fn run(
                 .spheres = raw.spheres,
             };
         },
-        .castp, .grid_ray, .dual_probe, .energy_probe, .topofield => error.DetectorNotImplemented,
+        .energy_probe, .autosite => blk: {
+            const cands = try energy_probe.detect(allocator, atoms, params.energy_probe, .autosite, params.n_threads, timing);
+            break :blk .{
+                .allocator = allocator,
+                .detector = params.detector,
+                .candidates = cands,
+            };
+        },
+        .sitemap => blk: {
+            const cands = try energy_probe.detect(allocator, atoms, params.energy_probe, .sitemap, params.n_threads, timing);
+            break :blk .{
+                .allocator = allocator,
+                .detector = .sitemap,
+                .candidates = cands,
+            };
+        },
+        .qsitefinder => blk: {
+            const cands = try energy_probe.detect(allocator, atoms, params.energy_probe, .qsitefinder, params.n_threads, timing);
+            break :blk .{
+                .allocator = allocator,
+                .detector = .qsitefinder,
+                .candidates = cands,
+            };
+        },
+        .castp, .grid_ray, .dual_probe, .topofield => error.DetectorNotImplemented,
     };
 }

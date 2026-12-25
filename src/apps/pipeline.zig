@@ -69,6 +69,9 @@ pub fn detectPocketsTimed(
     const self_idx = try sasa.selfIndex(allocator, atoms, sasa_atoms);
     defer allocator.free(self_idx);
 
+    var ray_grid = try sasa.buildGridWithReach(allocator, atoms, desc_mod.enclosure_grid_reach);
+    defer if (ray_grid) |*rg| rg.deinit(allocator);
+
     const desc_ctx: desc_mod.Context = .{
         .structure = .{
             .atoms = atoms,
@@ -77,6 +80,7 @@ pub fn detectPocketsTimed(
             .self_index = self_idx,
         },
         .params = params,
+        .ray_grid = if (ray_grid) |*rg| rg else null,
     };
     lap.mark(.atom_grid);
 

@@ -82,6 +82,158 @@ pub const n_type_index: usize = blk: {
 /// AMBER topology charges are in units of electron charge * 18.2223.
 pub const charge_conversion: f32 = 18.2223;
 
+/// Coulomb constant in kcal * A / (mol * e^2): 18.2223^2 = 332.0522.
+pub const coulomb_kcal_angstrom: f32 = charge_conversion * charge_conversion;
+
+/// AutoDock4 empirical free-energy weights used by the AutoSite / SiteMap physical probe field.
+pub const ad4_w_vdw: f32 = 0.1662;
+pub const ad4_w_hbond: f32 = 0.1209;
+pub const ad4_w_elec: f32 = 0.1406;
+
+/// Physical probe types for multi-probe pocket detection (AutoSite, SiteMap, Q-SiteFinder).
+pub const ProbeKind = enum(u8) {
+    /// Hydrophobic sp3 carbon probe (AutoSite C, default cutoff -0.30 kcal/mol).
+    C = 0,
+    /// Hydrogen-bond acceptor oxygen probe (AutoSite OA, default cutoff -0.50 kcal/mol).
+    OA = 1,
+    /// Hydrogen-bond donor hydrogen probe (AutoSite HD, default cutoff -0.66 kcal/mol).
+    HD = 2,
+    /// United-atom methyl vdW-only probe (Q-SiteFinder CH3).
+    CH3 = 3,
+
+    pub fn name(self: ProbeKind) []const u8 {
+        return switch (self) {
+            .C => "C",
+            .OA => "OA",
+            .HD => "HD",
+            .CH3 => "CH3",
+        };
+    }
+
+    pub fn isPolar(self: ProbeKind) bool {
+        return self == .OA or self == .HD;
+    }
+};
+
+/// Hydrogen-bonding capability of a receptor atom or physical probe.
+pub const HBondRole = enum(u8) {
+    none = 0,
+    donor = 1,
+    acceptor = 2,
+    both = 3,
+
+    pub fn isDonor(self: HBondRole) bool {
+        return self == .donor or self == .both;
+    }
+
+    pub fn isAcceptor(self: HBondRole) bool {
+        return self == .acceptor or self == .both;
+    }
+};
+
+/// Complete physical specification of an interaction probe.
+pub const ProbeSpec = struct {
+    kind: ProbeKind,
+    /// Van der Waals R_min/2 radius in Angstroms (AMBER convention).
+    radius: f32,
+    /// Lennard-Jones 12-6 well depth (epsilon) in kcal/mol.
+    well_depth: f32,
+    /// Effective partial charge in electron units (0 for nonpolar / vdW-only probes).
+    charge: f32,
+    /// Hydrogen-bonding capability.
+    hbond_role: HBondRole,
+    /// Multiplicative weight on LJ 12-6 term (AD4 free-energy weight vs raw MM).
+    vdw_weight: f32,
+    /// Multiplicative weight on 12-10 H-bond term.
+    hbond_weight: f32,
+    /// Multiplicative weight on sigmoidal-dielectric Coulomb term.
+    elec_weight: f32,
+    /// Default affinity cutoff in kcal/mol.
+    default_cutoff: f32,
+    /// Minimum clearance outside receptor vdW surface in Angstroms.
+    min_vdw_clearance: f32,
+};
+
+/// Canonical physical probe definitions for C, OA, HD (AutoSite / SiteMap) and CH3 (Q-SiteFinder).
+pub const probe_specs = [4]ProbeSpec{
+    // C: hydrophobic sp3 carbon probe (AutoSite cutoff -0.30 kcal/mol)
+    .{
+        .kind = .C,
+        .radius = 1.9080,
+        .well_depth = 0.1500,
+        .charge = 0.0,
+        .hbond_role = .none,
+        .vdw_weight = ad4_w_vdw,
+        .hbond_weight = 0.0,
+        .elec_weight = 0.0,
+        .default_cutoff = -0.30,
+        .min_vdw_clearance = 0.3,
+    },
+    // OA: H-bond acceptor oxygen probe (AutoSite cutoff -0.50 kcal/mol)
+    .{
+        .kind = .OA,
+        .radius = 1.6612,
+        .well_depth = 0.2100,
+        .charge = -0.25,
+        .hbond_role = .acceptor,
+        .vdw_weight = ad4_w_vdw,
+        .hbond_weight = ad4_w_hbond,
+        .elec_weight = ad4_w_elec,
+        .default_cutoff = -0.50,
+        .min_vdw_clearance = 0.2,
+    },
+    // HD: H-bond donor hydrogen probe (AutoSite cutoff -0.66 kcal/mol)
+    .{
+        .kind = .HD,
+        .radius = 1.0000,
+        .well_depth = 0.0200,
+        .charge = 0.25,
+        .hbond_role = .donor,
+        .vdw_weight = ad4_w_vdw,
+        .hbond_weight = ad4_w_hbond,
+        .elec_weight = ad4_w_elec,
+        .default_cutoff = -0.66,
+        .min_vdw_clearance = 0.0,
+    },
+    // CH3: united-atom methyl vdW-only probe (Q-SiteFinder, unweighted MM LJ 12-6)
+    .{
+        .kind = .CH3,
+        .radius = 1.9500,
+        .well_depth = 0.1810,
+        .charge = 0.0,
+        .hbond_role = .none,
+        .vdw_weight = 1.0,
+        .hbond_weight = 0.0,
+        .elec_weight = 0.0,
+        .default_cutoff = -1.20,
+        .min_vdw_clearance = 0.3,
+    },
+};
+
+/// Return the physical specification for a `ProbeKind`.
+pub inline fn probeSpec(kind: ProbeKind) ProbeSpec {
+    return probe_specs[@backingInt(kind)];
+}
+
+/// Fallback LJ parameters from atomic number when an atom is not in AMBER ff14SB tables
+/// (e.g., HETATM ligands, ions, or synthetic test cavities).
+pub fn elementalFallback(atomic_number: u8, vdw_radius_hint: f64) struct { radius: f32, well_depth: f32 } {
+    return switch (atomic_number) {
+        1 => .{ .radius = 1.2000, .well_depth = 0.0157 }, // H
+        6 => .{ .radius = 1.9080, .well_depth = 0.1094 }, // C
+        7 => .{ .radius = 1.8240, .well_depth = 0.1700 }, // N
+        8 => .{ .radius = 1.6612, .well_depth = 0.2100 }, // O
+        9 => .{ .radius = 1.7500, .well_depth = 0.0610 }, // F
+        15 => .{ .radius = 2.1000, .well_depth = 0.2000 }, // P
+        16 => .{ .radius = 2.0000, .well_depth = 0.2500 }, // S
+        17 => .{ .radius = 1.9480, .well_depth = 0.2650 }, // Cl
+        else => .{
+            .radius = if (vdw_radius_hint > 0.5) @floatCast(vdw_radius_hint) else 1.80,
+            .well_depth = 0.1000,
+        },
+    };
+}
+
 /// Look up a force field atom type by name.
 /// Returns the index into `atom_types`, or null if not found.
 /// Fallback logic (matching fpocket):

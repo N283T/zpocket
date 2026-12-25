@@ -76,6 +76,49 @@ pub fn getCharge(residue: []const u8, atom: []const u8, position: ResiduePositio
     return null;
 }
 
+/// United-atom charge lookup for heavy-atom-only structures (X-ray / AlphaFold PDBs without H).
+/// Absorbs the partial charges of immediately-following bonded hydrogen entries in the same
+/// AMBER ff14SB residue table into the parent heavy atom, conserving exact formal residue
+/// net charge (0.0 for neutral residues, +1.0 for ARG/LYS, -1.0 for ASP/GLU).
+pub fn getUnitedAtomCharge(residue: []const u8, atom: []const u8, position: ResiduePosition) ?ChargeEntry {
+    const lookup_res = if (std.mem.eql(u8, residue, "HIS")) "HID" else residue;
+
+    const table: []const ChargeEntry = switch (position) {
+        .nterminal => &nterminal_charges,
+        .cterminal => &cterminal_charges,
+        .standard => &standard_charges,
+    };
+
+    if (lookupUnitedInTable(table, lookup_res, atom)) |e| return e;
+    if (position != .standard) {
+        if (lookupUnitedInTable(&standard_charges, lookup_res, atom)) |e| return e;
+    }
+    return null;
+}
+
+fn isHydrogenEntry(atom: [4]u8) bool {
+    if (atom[0] == 'H') return true;
+    if (atom[0] >= '0' and atom[0] <= '9' and atom[1] == 'H') return true;
+    return false;
+}
+
+fn lookupUnitedInTable(table: []const ChargeEntry, lookup_res: []const u8, atom: []const u8) ?ChargeEntry {
+    for (table, 0..) |entry, i| {
+        if (eqlPadded4(entry.residue, lookup_res) and eqlPadded4(entry.atom, atom)) {
+            var out = entry;
+            if (!isHydrogenEntry(entry.atom)) {
+                var j = i + 1;
+                while (j < table.len and eqlPadded4(table[j].residue, lookup_res)) : (j += 1) {
+                    if (!isHydrogenEntry(table[j].atom)) break;
+                    out.charge += table[j].charge;
+                }
+            }
+            return out;
+        }
+    }
+    return null;
+}
+
 /// Compare a 0-padded [4]u8 with a variable-length slice.
 fn eqlPadded4(padded: [4]u8, slice: []const u8) bool {
     if (slice.len > 4) return false;
@@ -1475,4 +1518,25 @@ test "atom_type resolves in ff_params" {
             try std.testing.expect(idx != null);
         }
     }
+}
+
+test "getUnitedAtomCharge conserves exact formal net residue charges" {
+    const cases = [_]struct { res: []const u8, atoms: []const []const u8, expected: f32 }{
+        .{ .res = "ALA", .atoms = &.{ "N", "CA", "CB", "C", "O" }, .expected = 0.0 },
+        .{ .res = "ASP", .atoms = &.{ "N", "CA", "CB", "CG", "OD1", "OD2", "C", "O" }, .expected = -1.0 },
+        .{ .res = "GLU", .atoms = &.{ "N", "CA", "CB", "CG", "CD", "OE1", "OE2", "C", "O" }, .expected = -1.0 },
+        .{ .res = "LYS", .atoms = &.{ "N", "CA", "CB", "CG", "CD", "CE", "NZ", "C", "O" }, .expected = 1.0 },
+        .{ .res = "ARG", .atoms = &.{ "N", "CA", "CB", "CG", "CD", "NE", "CZ", "NH1", "NH2", "C", "O" }, .expected = 1.0 },
+    };
+    for (cases) |c| {
+        var net: f32 = 0.0;
+        for (c.atoms) |an| {
+            const e = getUnitedAtomCharge(c.res, an, .standard).?;
+            net += e.charge;
+        }
+        try std.testing.expectApproxEqAbs(c.expected, net, 1e-3);
+    }
+    // LYS NZ must carry a strong positive united-atom charge (+0.6346) after absorbing 3 HZ hydrogens.
+    const lys_nz = getUnitedAtomCharge("LYS", "NZ", .standard).?;
+    try std.testing.expect(lys_nz.charge > 0.6);
 }

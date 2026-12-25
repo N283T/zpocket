@@ -167,6 +167,32 @@ pub fn assignFromBuiltinTable(
     allocator: std.mem.Allocator,
     atoms: sv.StructureView,
 ) std.mem.Allocator.Error!TopologyData {
+    return assignFromBuiltinTableImpl(allocator, atoms, false);
+}
+
+/// Assign AMBER ff14SB parameters for physical multi-probe field evaluation:
+/// automatically uses charge-conserving united-atom charges when the input
+/// structure lacks explicit hydrogens (X-ray / AlphaFold models), and full
+/// all-atom ff14SB charges when explicit hydrogens are present.
+pub fn assignFromBuiltinTableForField(
+    allocator: std.mem.Allocator,
+    atoms: sv.StructureView,
+) std.mem.Allocator.Error!TopologyData {
+    var has_explicit_h = false;
+    for (atoms.element) |el| {
+        if (el == 1) {
+            has_explicit_h = true;
+            break;
+        }
+    }
+    return assignFromBuiltinTableImpl(allocator, atoms, !has_explicit_h);
+}
+
+fn assignFromBuiltinTableImpl(
+    allocator: std.mem.Allocator,
+    atoms: sv.StructureView,
+    united_atom_charges: bool,
+) std.mem.Allocator.Error!TopologyData {
     const n = atoms.atomCount();
     const ff_atoms = try allocator.alloc(AtomFF, n);
     errdefer allocator.free(ff_atoms);
@@ -203,7 +229,10 @@ pub fn assignFromBuiltinTable(
             }
         }
 
-        const entry = residue_charges.getCharge(res_name, atom_name, position) orelse continue;
+        const entry = (if (united_atom_charges)
+            residue_charges.getUnitedAtomCharge(res_name, atom_name, position)
+        else
+            residue_charges.getCharge(res_name, atom_name, position)) orelse continue;
         ff_atoms[i].charge = entry.charge;
         const type_name = entry.atomTypeSlice();
         if (ff_params.getAtomTypeIndex(type_name)) |type_idx| {

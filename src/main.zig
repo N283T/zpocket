@@ -26,9 +26,10 @@ const usage_text =
     \\Detect Options:
     \\  -o, --output <path>     Output file (.json, .csv, .parquet, .cif, .bcif; default: stdout JSON)
     \\  --json                  Force JSON output (default when -o is omitted)
-    \\  --method <name>         Detector engine: alpha_sphere (default), castp, grid_ray,
-    \\                          dual_probe, energy_probe, topofield
-    \\  --scorer <name>         Scorer: fpocket (default), geometric, druggability, energy
+    \\  --method <name>         Detector engine: alpha_sphere (default), autosite, sitemap,
+    \\                          qsitefinder, castp, grid_ray, dual_probe, topofield
+    \\  --scorer <name>         Scorer: fpocket, sitemap, autosite, geometric, druggability, energy
+    \\                          (default: matched to --method)
     \\  -e, --energy            Compute per-pocket VdW & electrostatic energy grids (built-in ff14SB)
     \\  -y, --topology <path>   AMBER prmtop topology for energy grids (implies --energy)
     \\  --energy-dir <dir>      Write per-pocket energy maps (.mrc + .dx) to directory
@@ -77,6 +78,7 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
     var top_k: usize = 5;
     var force_json = false;
     var show_timing = false;
+    var scorer_explicit = false;
     var n_threads: u32 = 0;
     var params = params_mod.PipelineParams{};
 
@@ -112,11 +114,13 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
         } else if (cli.eql(arg, "--method")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --method");
-            params.detector = params_mod.DetectorKind.fromString(args[i]) orelse cli.fatal("unknown --method");
+            params.detector = cli.parseDetector(args[i]);
+            if (!scorer_explicit) params.scorer = cli.defaultScorerForDetector(params.detector);
         } else if (cli.eql(arg, "--scorer")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --scorer");
-            params.scorer = params_mod.ScorerKind.fromString(args[i]) orelse cli.fatal("unknown --scorer");
+            params.scorer = cli.parseScorer(args[i]);
+            scorer_explicit = true;
         } else if (cli.eql(arg, "--export-vina")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --export-vina");

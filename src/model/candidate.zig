@@ -101,8 +101,10 @@ pub const Geometry = union(enum) {
         points: [][3]f64,
         /// Interaction energy at each point (kcal/mol).
         energies: []f32,
-        /// Probe type ID per point.
+        /// Probe type ID per point (`@intFromEnum(ff_params.ProbeKind)`).
         probe_types: []u8,
+        /// Grid spacing in Angstroms (default 1.0 A for AutoSite/SiteMap/Q-SiteFinder).
+        grid_spacing: f64 = 1.0,
     };
 
     pub fn deinit(self: *Geometry, allocator: Allocator) void {

@@ -149,6 +149,7 @@ pub fn detectPocketsTimed(
 // ===== Tests =====
 
 const loader = @import("../io/loader.zig");
+const json_io = @import("../io/json.zig");
 
 test "detectPockets: deterministic across thread counts on medium.pdb" {
     const allocator = std.testing.allocator;
@@ -169,5 +170,39 @@ test "detectPockets: deterministic across thread counts on medium.pdb" {
             try std.testing.expectEqual(a.descriptors.?, b.descriptors.?);
         }
         try std.testing.expectEqualSlices(candidate.AtomSasa, one.atom_sasa, many.atom_sasa);
+    }
+}
+
+test "detectPockets: bit-identical JSON for threads 1 vs 8 on small.pdb for all 4 voxel detectors" {
+    const allocator = std.testing.allocator;
+    var loaded = loader.loadFile(allocator, std.testing.io, "test_data/mini_bench/small.pdb", .{}) catch return error.SkipZigTest;
+    defer loaded.deinit();
+
+    const kinds = [_]params_mod.DetectorKind{ .ligsite, .pocketpicker, .ghecom, .kvfinder };
+    for (kinds) |kind| {
+        var r1 = try detectPockets(allocator, loaded.detectionView(), loaded.sasaView(), .{
+            .detector = kind,
+            .scorer = .geometric,
+            .n_threads = 1,
+        });
+        defer r1.deinit();
+        try std.testing.expect(r1.pockets.len > 0);
+
+        var r8 = try detectPockets(allocator, loaded.detectionView(), loaded.sasaView(), .{
+            .detector = kind,
+            .scorer = .geometric,
+            .n_threads = 8,
+        });
+        defer r8.deinit();
+
+        var aw1: std.Io.Writer.Allocating = .init(allocator);
+        defer aw1.deinit();
+        try json_io.writeDetectionResult(&aw1.writer, &r1);
+
+        var aw8: std.Io.Writer.Allocating = .init(allocator);
+        defer aw8.deinit();
+        try json_io.writeDetectionResult(&aw8.writer, &r8);
+
+        try std.testing.expectEqualStrings(aw1.written(), aw8.written());
     }
 }

@@ -81,6 +81,10 @@ pub const PocketDescriptors = struct {
     h2_birth: ?f64 = null,
     h2_death: ?f64 = null,
     h2_persistence: ?f64 = null,
+    /// Optional GHECOM multiscale morphological descriptors.
+    r_inaccess_min: ?f64 = null,
+    r_inaccess_mean: ?f64 = null,
+    pocketness: ?f64 = null,
 };
 
 pub const Context = struct {
@@ -577,6 +581,31 @@ pub fn calculateBasic(
             desc.depth_max = sh.depth_max;
             desc.depth_mean = sh.depth_mean;
             desc.enclosure = sh.enclosure;
+            if (vg.depths) |dps| {
+                if (dps.len > 0) {
+                    var dmax: f64 = 0.0;
+                    var dsum: f64 = 0.0;
+                    for (dps) |dv| {
+                        dmax = @max(dmax, dv);
+                        dsum += dv;
+                    }
+                    desc.depth_max = dmax;
+                    desc.depth_mean = dsum / @as(f64, @floatFromInt(dps.len));
+                }
+            }
+            if (vg.r_inaccess) |ris| {
+                if (ris.len > 0) {
+                    var rmin: f64 = std.math.inf(f64);
+                    var rsum: f64 = 0.0;
+                    for (ris) |rv| {
+                        rmin = @min(rmin, rv);
+                        rsum += rv;
+                    }
+                    desc.r_inaccess_min = rmin;
+                    desc.r_inaccess_mean = rsum / @as(f64, @floatFromInt(ris.len));
+                }
+            }
+            if (vg.pocketness) |pk| desc.pocketness = pk;
         },
         .probe_points => |pg| {
             const sh = calcShapeMetrics(p.centroid, pg.points, p.mouths, p.lining_atoms, atoms);

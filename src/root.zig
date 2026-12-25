@@ -16,6 +16,10 @@ pub const model = struct {
     pub const ScorerKind = params.ScorerKind;
     pub const VolumeMethod = params.VolumeMethod;
     pub const AlphaSphereParams = params.AlphaSphereParams;
+    pub const LigsiteParams = params.LigsiteParams;
+    pub const PocketPickerParams = params.PocketPickerParams;
+    pub const GhecomParams = params.GhecomParams;
+    pub const KvFinderParams = params.KvFinderParams;
     pub const PipelineParams = params.PipelineParams;
     pub const PocketCandidate = candidate.PocketCandidate;
     pub const DetectionResult = candidate.DetectionResult;
@@ -38,6 +42,7 @@ pub const geom = struct {
     pub const convex_hull = @import("geom/convex_hull.zig");
     pub const clustering = @import("geom/clustering.zig");
     pub const pocket_sasa = @import("geom/pocket_sasa.zig");
+    pub const voxel_grid = @import("geom/voxel_grid.zig");
 };
 
 pub const detectors = @import("detectors/detector.zig");
@@ -87,8 +92,11 @@ test {
     _ = geom.convex_hull;
     _ = geom.clustering;
     _ = geom.pocket_sasa;
+    _ = geom.voxel_grid;
     _ = detectors;
     _ = detectors.alpha_sphere;
+    _ = detectors.grid_ray;
+    _ = detectors.dual_probe;
     _ = score;
     _ = score.fpocket;
     _ = io.loader;

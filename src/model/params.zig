@@ -12,6 +12,10 @@ pub const DetectorKind = enum {
     dual_probe,
     energy_probe,
     topofield,
+    ligsite,
+    pocketpicker,
+    ghecom,
+    kvfinder,
 
     pub fn name(self: DetectorKind) []const u8 {
         return switch (self) {
@@ -21,14 +25,22 @@ pub const DetectorKind = enum {
             .dual_probe => "dual_probe",
             .energy_probe => "energy_probe",
             .topofield => "topofield",
+            .ligsite => "ligsite",
+            .pocketpicker => "pocketpicker",
+            .ghecom => "ghecom",
+            .kvfinder => "kvfinder",
         };
     }
 
     pub fn fromString(s: []const u8) ?DetectorKind {
         if (std.ascii.eqlIgnoreCase(s, "alpha_sphere") or std.ascii.eqlIgnoreCase(s, "alpha-sphere") or std.ascii.eqlIgnoreCase(s, "fpocket")) return .alpha_sphere;
         if (std.ascii.eqlIgnoreCase(s, "castp")) return .castp;
-        if (std.ascii.eqlIgnoreCase(s, "grid_ray") or std.ascii.eqlIgnoreCase(s, "grid-ray") or std.ascii.eqlIgnoreCase(s, "ligsite")) return .grid_ray;
-        if (std.ascii.eqlIgnoreCase(s, "dual_probe") or std.ascii.eqlIgnoreCase(s, "dual-probe") or std.ascii.eqlIgnoreCase(s, "ghecom")) return .dual_probe;
+        if (std.ascii.eqlIgnoreCase(s, "grid_ray") or std.ascii.eqlIgnoreCase(s, "grid-ray")) return .grid_ray;
+        if (std.ascii.eqlIgnoreCase(s, "ligsite")) return .ligsite;
+        if (std.ascii.eqlIgnoreCase(s, "pocketpicker") or std.ascii.eqlIgnoreCase(s, "pocket-picker") or std.ascii.eqlIgnoreCase(s, "pocket_picker")) return .pocketpicker;
+        if (std.ascii.eqlIgnoreCase(s, "dual_probe") or std.ascii.eqlIgnoreCase(s, "dual-probe")) return .dual_probe;
+        if (std.ascii.eqlIgnoreCase(s, "ghecom")) return .ghecom;
+        if (std.ascii.eqlIgnoreCase(s, "kvfinder") or std.ascii.eqlIgnoreCase(s, "kv-finder") or std.ascii.eqlIgnoreCase(s, "kv_finder")) return .kvfinder;
         if (std.ascii.eqlIgnoreCase(s, "energy_probe") or std.ascii.eqlIgnoreCase(s, "energy-probe") or std.ascii.eqlIgnoreCase(s, "sitemap")) return .energy_probe;
         if (std.ascii.eqlIgnoreCase(s, "topofield")) return .topofield;
         return null;
@@ -112,11 +124,112 @@ pub const AlphaSphereParams = struct {
     }
 };
 
+/// Parameters controlling LIGSITE 7-direction PSP pocket detection.
+pub const LigsiteParams = struct {
+    grid_spacing: f64 = 1.0,
+    psp_threshold: u16 = 5,
+    min_voxels: u32 = 15,
+    min_volume: f64 = 15.0,
+    grid_padding: f64 = 4.0,
+    lining_margin: f64 = 2.8,
+
+    pub const ValidationError = error{InvalidParams};
+
+    pub fn validate(self: LigsiteParams) ValidationError!void {
+        if (!std.math.isFinite(self.grid_spacing) or self.grid_spacing <= 0.0) return error.InvalidParams;
+        if (self.psp_threshold == 0 or self.psp_threshold > 7) return error.InvalidParams;
+        if (!std.math.isFinite(self.min_volume) or self.min_volume < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.grid_padding) or self.grid_padding < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.lining_margin) or self.lining_margin <= 0.0) return error.InvalidParams;
+    }
+};
+
+/// Parameters controlling PocketPicker 30-isotropic-ray pocket detection.
+pub const PocketPickerParams = struct {
+    grid_spacing: f64 = 1.0,
+    surface_shell_distance: f64 = 4.5,
+    ray_length: f64 = 10.0,
+    corridor_width: f64 = 0.9,
+    min_buriedness: u16 = 16,
+    max_buriedness: u16 = 26,
+    min_voxels: u32 = 15,
+    min_volume: f64 = 15.0,
+    grid_padding: f64 = 6.0,
+    lining_margin: f64 = 2.8,
+
+    pub const ValidationError = error{InvalidParams};
+
+    pub fn validate(self: PocketPickerParams) ValidationError!void {
+        if (!std.math.isFinite(self.grid_spacing) or self.grid_spacing <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.surface_shell_distance) or self.surface_shell_distance <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.ray_length) or self.ray_length <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.corridor_width) or self.corridor_width <= 0.0) return error.InvalidParams;
+        if (self.min_buriedness > self.max_buriedness or self.max_buriedness > 30) return error.InvalidParams;
+        if (!std.math.isFinite(self.min_volume) or self.min_volume < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.grid_padding) or self.grid_padding < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.lining_margin) or self.lining_margin <= 0.0) return error.InvalidParams;
+    }
+};
+
+/// Parameters controlling GHECOM multiscale morphological closing pocket detection.
+pub const GhecomParams = struct {
+    grid_spacing: f64 = 0.75,
+    r_min: f64 = 1.4,
+    probe_radii: [8]f64 = .{ 2.0, 2.8, 4.0, 5.6, 8.0, 0.0, 0.0, 0.0 },
+    n_probes: u8 = 5,
+    min_volume: f64 = 20.0,
+    lining_margin: f64 = 2.8,
+
+    pub const ValidationError = error{InvalidParams};
+
+    pub fn probes(self: *const GhecomParams) []const f64 {
+        return self.probe_radii[0..@min(self.n_probes, 8)];
+    }
+
+    pub fn validate(self: GhecomParams) ValidationError!void {
+        if (!std.math.isFinite(self.grid_spacing) or self.grid_spacing <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.r_min) or self.r_min <= 0.0) return error.InvalidParams;
+        if (self.n_probes == 0 or self.n_probes > 8) return error.InvalidParams;
+        var prev = self.r_min;
+        for (self.probe_radii[0..self.n_probes]) |r| {
+            if (!std.math.isFinite(r) or r <= prev) return error.InvalidParams;
+            prev = r;
+        }
+        if (!std.math.isFinite(self.min_volume) or self.min_volume < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.lining_margin) or self.lining_margin <= 0.0) return error.InvalidParams;
+    }
+};
+
+/// Parameters controlling KVFinder dual-probe + bulk-frontier erosion detection.
+pub const KvFinderParams = struct {
+    grid_spacing: f64 = 0.6,
+    probe_in: f64 = 1.4,
+    probe_out: f64 = 4.0,
+    removal_distance: f64 = 2.4,
+    min_volume: f64 = 20.0,
+    lining_margin: f64 = 2.8,
+
+    pub const ValidationError = error{InvalidParams};
+
+    pub fn validate(self: KvFinderParams) ValidationError!void {
+        if (!std.math.isFinite(self.grid_spacing) or self.grid_spacing <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.probe_in) or self.probe_in <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.probe_out) or self.probe_out <= self.probe_in) return error.InvalidParams;
+        if (!std.math.isFinite(self.removal_distance) or self.removal_distance < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.min_volume) or self.min_volume < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.lining_margin) or self.lining_margin <= 0.0) return error.InvalidParams;
+    }
+};
+
 /// Top-level pipeline parameters.
 pub const PipelineParams = struct {
     detector: DetectorKind = .alpha_sphere,
     scorer: ScorerKind = .fpocket,
     alpha_sphere: AlphaSphereParams = .{},
+    ligsite: LigsiteParams = .{},
+    pocketpicker: PocketPickerParams = .{},
+    ghecom: GhecomParams = .{},
+    kvfinder: KvFinderParams = .{},
     /// Worker threads for per-pocket descriptors & energy grids (1 = sequential).
     n_threads: u32 = 1,
     /// Compute per-pocket VdW & electrostatic energy grids.
@@ -126,6 +239,10 @@ pub const PipelineParams = struct {
 
     pub fn validate(self: PipelineParams) ValidationError!void {
         try self.alpha_sphere.validate();
+        try self.ligsite.validate();
+        try self.pocketpicker.validate();
+        try self.ghecom.validate();
+        try self.kvfinder.validate();
         if (self.n_threads == 0) return error.InvalidParams;
     }
 };
@@ -144,8 +261,12 @@ test "PipelineParams defaults and validation" {
 test "DetectorKind and ScorerKind string parsing" {
     try std.testing.expectEqual(DetectorKind.alpha_sphere, DetectorKind.fromString("fpocket").?);
     try std.testing.expectEqual(DetectorKind.castp, DetectorKind.fromString("CASTp").?);
-    try std.testing.expectEqual(DetectorKind.grid_ray, DetectorKind.fromString("ligsite").?);
-    try std.testing.expectEqual(DetectorKind.dual_probe, DetectorKind.fromString("ghecom").?);
+    try std.testing.expectEqual(DetectorKind.grid_ray, DetectorKind.fromString("grid_ray").?);
+    try std.testing.expectEqual(DetectorKind.ligsite, DetectorKind.fromString("ligsite").?);
+    try std.testing.expectEqual(DetectorKind.pocketpicker, DetectorKind.fromString("pocketpicker").?);
+    try std.testing.expectEqual(DetectorKind.dual_probe, DetectorKind.fromString("dual_probe").?);
+    try std.testing.expectEqual(DetectorKind.ghecom, DetectorKind.fromString("ghecom").?);
+    try std.testing.expectEqual(DetectorKind.kvfinder, DetectorKind.fromString("kvfinder").?);
     try std.testing.expectEqual(DetectorKind.energy_probe, DetectorKind.fromString("sitemap").?);
     try std.testing.expectEqual(DetectorKind.topofield, DetectorKind.fromString("topofield").?);
     try std.testing.expectEqual(@as(?DetectorKind, null), DetectorKind.fromString("unknown"));

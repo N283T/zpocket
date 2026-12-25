@@ -94,6 +94,12 @@ pub const Geometry = union(enum) {
         voxel_size: f64,
         /// Optional per-voxel PSP/burial ray counts.
         burial_counts: ?[]u16 = null,
+        /// Optional per-voxel depth from bulk solvent frontier in Angstroms (KVFinder).
+        depths: ?[]f64 = null,
+        /// Optional per-voxel minimum inaccessible probe radius in Angstroms (GHECOM).
+        r_inaccess: ?[]f64 = null,
+        /// Optional dimensionless GHECOM pocketness score (`mean(R_min / R_inaccess)`).
+        pocketness: ?f64 = null,
     };
 
     pub const ProbePointGeometry = struct {
@@ -112,6 +118,8 @@ pub const Geometry = union(enum) {
             .voxels => |g| {
                 if (g.points.len > 0) allocator.free(g.points);
                 if (g.burial_counts) |bc| if (bc.len > 0) allocator.free(bc);
+                if (g.depths) |dp| if (dp.len > 0) allocator.free(dp);
+                if (g.r_inaccess) |ri| if (ri.len > 0) allocator.free(ri);
             },
             .probe_points => |g| {
                 if (g.points.len > 0) allocator.free(g.points);

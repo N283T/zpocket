@@ -11,6 +11,8 @@ const candidate = @import("../model/candidate.zig");
 const timing_mod = @import("../timing.zig");
 
 pub const alpha_sphere = @import("alpha_sphere.zig");
+pub const grid_ray = @import("grid_ray.zig");
+pub const dual_probe = @import("dual_probe.zig");
 
 pub const DetectorError = error{
     DetectorNotImplemented,
@@ -50,6 +52,26 @@ pub fn run(
                 .spheres = raw.spheres,
             };
         },
-        .castp, .grid_ray, .dual_probe, .energy_probe, .topofield => error.DetectorNotImplemented,
+        .ligsite, .grid_ray => .{
+            .allocator = allocator,
+            .detector = params.detector,
+            .candidates = try grid_ray.detectLigsite(allocator, atoms, params.ligsite, params.n_threads, timing),
+        },
+        .pocketpicker => .{
+            .allocator = allocator,
+            .detector = .pocketpicker,
+            .candidates = try grid_ray.detectPocketPicker(allocator, atoms, params.pocketpicker, params.n_threads, timing),
+        },
+        .ghecom, .dual_probe => .{
+            .allocator = allocator,
+            .detector = params.detector,
+            .candidates = try dual_probe.detectGhecom(allocator, atoms, params.ghecom, params.n_threads, timing),
+        },
+        .kvfinder => .{
+            .allocator = allocator,
+            .detector = .kvfinder,
+            .candidates = try dual_probe.detectKvFinder(allocator, atoms, params.kvfinder, params.n_threads, timing),
+        },
+        .castp, .energy_probe, .topofield => error.DetectorNotImplemented,
     };
 }

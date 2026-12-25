@@ -26,9 +26,10 @@ const usage_text =
     \\Detect Options:
     \\  -o, --output <path>     Output file (.json, .csv, .parquet, .cif, .bcif; default: stdout JSON)
     \\  --json                  Force JSON output (default when -o is omitted)
-    \\  --method <name>         Detector engine: alpha_sphere (default), castp, grid_ray,
-    \\                          dual_probe, energy_probe, topofield
-    \\  --scorer <name>         Scorer: fpocket (default), geometric, druggability, energy
+    \\  --method <name>         Detector engine: alpha_sphere (default), ligsite, pocketpicker,
+    \\                          ghecom, kvfinder, castp, energy_probe, topofield
+    \\  --scorer <name>         Scorer: fpocket (default for alpha_sphere), geometric,
+    \\                          druggability, energy
     \\  -e, --energy            Compute per-pocket VdW & electrostatic energy grids (built-in ff14SB)
     \\  -y, --topology <path>   AMBER prmtop topology for energy grids (implies --energy)
     \\  --energy-dir <dir>      Write per-pocket energy maps (.mrc + .dx) to directory
@@ -41,6 +42,14 @@ const usage_text =
     \\  -d, --distance <f64>    Clustering distance (default: 2.4)
     \\  -n, --min-spheres <u32> Min spheres per pocket (default: 15)
     \\  --volume exact|mc       Pocket volume: exact union of spheres (default) or Monte Carlo
+    \\  --grid-spacing <f64>    Grid spacing in A for voxel detectors (ligsite/pocketpicker/ghecom/kvfinder)
+    \\  --psp-threshold <u32>   LIGSITE PSP threshold 1..7 (default: 5)
+    \\  --min-buriedness <u32>  PocketPicker min buriedness 0..30 (default: 16)
+    \\  --max-buriedness <u32>  PocketPicker max buriedness 0..30 (default: 26)
+    \\  --probe-in <f64>        Small probe radius in A for ghecom/kvfinder (default: 1.4)
+    \\  --probe-out <f64>       Large probe radius in A for kvfinder (default: 4.0)
+    \\  --removal-distance <f64> Bulk-frontier erosion distance in A for kvfinder (default: 2.4)
+    \\  --min-volume <f64>      Min pocket volume in A^3 for voxel detectors
     \\  --threads <N>           Threads for descriptors & energy grids (default: CPU count)
     \\  --timing                Print per-stage wall time to stderr
     \\  -h, --help              Show this help message
@@ -77,6 +86,7 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
     var top_k: usize = 5;
     var force_json = false;
     var show_timing = false;
+    var scorer_explicit = false;
     var n_threads: u32 = 0;
     var params = params_mod.PipelineParams{};
 
@@ -117,6 +127,7 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --scorer");
             params.scorer = params_mod.ScorerKind.fromString(args[i]) orelse cli.fatal("unknown --scorer");
+            scorer_explicit = true;
         } else if (cli.eql(arg, "--export-vina")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --export-vina");
@@ -157,6 +168,54 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
             } else if (cli.eql(args[i], "mc")) {
                 params.alpha_sphere.volume_method = .monte_carlo;
             } else cli.fatal("--volume must be 'exact' or 'mc'");
+        } else if (cli.eql(arg, "--grid-spacing")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --grid-spacing");
+            const h = cli.parseF64(args[i], "--grid-spacing");
+            params.ligsite.grid_spacing = h;
+            params.pocketpicker.grid_spacing = h;
+            params.ghecom.grid_spacing = h;
+            params.kvfinder.grid_spacing = h;
+        } else if (cli.eql(arg, "--psp-threshold")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --psp-threshold");
+            const v = cli.parseU32(args[i], "--psp-threshold");
+            if (v > 7) cli.fatal("--psp-threshold must be in 1..7");
+            params.ligsite.psp_threshold = @intCast(v);
+        } else if (cli.eql(arg, "--min-buriedness")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --min-buriedness");
+            const v = cli.parseU32(args[i], "--min-buriedness");
+            if (v > 30) cli.fatal("--min-buriedness must be in 0..30");
+            params.pocketpicker.min_buriedness = @intCast(v);
+        } else if (cli.eql(arg, "--max-buriedness")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --max-buriedness");
+            const v = cli.parseU32(args[i], "--max-buriedness");
+            if (v > 30) cli.fatal("--max-buriedness must be in 0..30");
+            params.pocketpicker.max_buriedness = @intCast(v);
+        } else if (cli.eql(arg, "--probe-in")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --probe-in");
+            const r = cli.parseF64(args[i], "--probe-in");
+            params.ghecom.r_min = r;
+            params.kvfinder.probe_in = r;
+        } else if (cli.eql(arg, "--probe-out")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --probe-out");
+            params.kvfinder.probe_out = cli.parseF64(args[i], "--probe-out");
+        } else if (cli.eql(arg, "--removal-distance")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --removal-distance");
+            params.kvfinder.removal_distance = cli.parseF64(args[i], "--removal-distance");
+        } else if (cli.eql(arg, "--min-volume")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --min-volume");
+            const mv = cli.parseF64(args[i], "--min-volume");
+            params.ligsite.min_volume = mv;
+            params.pocketpicker.min_volume = mv;
+            params.ghecom.min_volume = mv;
+            params.kvfinder.min_volume = mv;
         } else if (cli.eql(arg, "--threads")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --threads");
@@ -173,6 +232,9 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
     }
 
     const in_path = input_path orelse cli.fatal("missing input file");
+    if (!scorer_explicit and params.detector != .alpha_sphere) {
+        params.scorer = .geometric;
+    }
     params.n_threads = if (n_threads == 0) @intCast(std.Thread.getCpuCount() catch 1) else n_threads;
     params.validate() catch cli.fatal("invalid parameters");
 

@@ -298,6 +298,9 @@ fn writeDescriptors(jw: *JsonWriter, d: desc_mod.PocketDescriptors) std.Io.Write
     if (d.h2_birth) |v| try jw.fieldFloat("h2_birth", v);
     if (d.h2_death) |v| try jw.fieldFloat("h2_death", v);
     if (d.h2_persistence) |v| try jw.fieldFloat("h2_persistence", v);
+    if (d.r_inaccess_min) |v| try jw.fieldFloat("r_inaccess_min", v);
+    if (d.r_inaccess_mean) |v| try jw.fieldFloat("r_inaccess_mean", v);
+    if (d.pocketness) |v| try jw.fieldFloat("pocketness", v);
     try jw.fieldKey("aa_composition");
     try jw.beginArray();
     for (d.aa_composition) |c| try jw.writeInt(c);

@@ -45,7 +45,14 @@ Any change that alters detection or scoring outputs requires a unit test and a
   `table.zig` (CSV/Snappy Parquet), `struct_out.zig` (compact mmCIF/BCIF),
   `volume_out.zig` (MRC2014/OpenDX), `adapters.zig` (Vina/Boltz-2/MolViewSpec).
 - `src/apps/`: `pipeline.zig`, `batch.zig` (LPT + `OrderedEmitter`), `md.zig`
-  (XTC/TRR/DCD/NetCDF).
+  (XTC/TRR/DCD/NetCDF), `dyn.zig` (`zpocket dyn` CLI + JSON/JSONL/Parquet/MRC/DX/opened-mmCIF/Vina/Boltz exporters).
+- `src/dyn/`: `root.zig`, `ensemble.zig` (`znma.enm` `--enm auto|pfanm|anm|rtb`,
+  `znma.prs.displaceAllAtomRigid` Kabsch lifting, `AutoGrid` steric-clash damping
+  guard, Boltzmann/Halton ensembles), `tracker.zig` (deterministic parallel
+  ensemble tracking + 3D openness/cryptic maps), `cryptic.zig` (noise-gated
+  `cryptic_score`, `hybrid_score`, `allosteric_score`, `--rank`, `znma.prs`
+  effectiveness/sensitivity/compliance & distal `>= 8.0 Å` top-20 couplings,
+  `ResidueDynProfile`).
 
 ## Invariants
 
@@ -89,21 +96,26 @@ Any change that alters detection or scoring outputs requires a unit test and a
     `chem/probe_field.zig`, `score/topofield.zig`) relies on the 14 theorems in
     `proofs/ZpocketProofs/TopoField.lean` (0 `sorry`): closing monotonicity,
     persistence seed stability, Helmholtz bounds, and `V_cap` locality.
+  - `DynPocket` (`dyn/{ensemble,tracker,cryptic}.zig`) relies on the 37 theorems
+    in `proofs/ZpocketProofs/DynPocket.lean` (0 `sorry`): rigid-lift & 3×3
+    orthogonal bond-length invariance, Boltzmann weight normalization, LRT
+    Green's function symmetry & PSD, and gated cryptic/hybrid/allosteric score
+    bounds.
 
 ## Gotchas
 
 - `std.Io` is passed explicitly throughout (Zig 0.17.1). Release builds use
   `ReleaseFast`: out-of-range indices or invalid floats silently corrupt instead
   of panicking.
-- `ztopo` is pinned by commit in `build.zig.zon`; update via
-  `zig fetch --save=ztopo "git+https://github.com/N283T/ztopo.git#<commit>"` once
-  upstream changes are pushed (or pass `--fork=/path/to/ztopo` temporarily when
-  testing unpushed local `ztopo` changes; never commit a path dependency).
+- `ztopo` and `znma` are pinned by commit in `build.zig.zon`; update via
+  `zig fetch --save=<dep> "git+https://github.com/N283T/<dep>.git#<commit>"` once
+  upstream changes are pushed (or pass `--fork=/path/to/<dep>` temporarily when
+  testing unpushed local changes; never commit a path dependency).
 - `--timing` descriptor sub-stages are summed across worker threads and can
   exceed wall time when `--threads > 1`.
 
 ## Do Not
 
-- Edit `ztopo`, `zbiokit-commons`, or `~/datasets` from this repo.
+- Edit `ztopo`, `znma`, `zbiokit-commons`, or `~/datasets` from this repo.
 - Copy fpocket bugs into `zpocket`.
 - Link to private internal planning repos in public docs (`README.md`, `CHANGELOG.md`).

@@ -60,7 +60,20 @@ Built on `zbiokit-commons@v0.11.2`:
   by extension to `.json`, `.csv`, Snappy-compressed Apache `.parquet`, or compact
   mmCIF (`.cif`/`.mmcif`) / BinaryCIF (`.bcif`) site annotations (`_zpocket_site`,
   `_zpocket_residue`, `_zpocket_point` — without duplicating full receptor coordinates).
-- **Batch & MD Modes**:
+- **Batch, MD & NMA Dynamic Modes**:
+  - `zpocket dyn`: Physics-based **NMA-driven dynamic, cryptic & allosteric pocket
+    engine** built on [znma](https://github.com/N283T/znma). Automatically selects
+    parameter-free ANM (`pfanm`, `≤ 600` residues) or RTB (`> 600` residues) via
+    `--enm auto` (or explicit `pfanm`/`anm`/`rtb`), lifts low-frequency collective
+    modes to all heavy atoms via rigid-residue Kabsch isometries (`< 1e-12 Å`
+    intra-residue bond preservation) with an `AutoGrid` steric-clash damping guard
+    (`≥ 1.8 Å`), tracks pockets deterministically across Boltzmann-weighted frames,
+    and scores dynamic tracks with `--rank hybrid|max|cryptic|allosteric` plus
+    Linear Response Theory (PRS) allosteric effectiveness, sensitivity, compliance,
+    and distal (`≥ 8.0 Å`, top-20) pocket-to-pocket couplings. Emits JSON/JSONL,
+    Snappy Parquet (`--parquet`), 3D openness frequency & cryptic opening gain
+    volumetric maps (`--mrc-freq`, `--mrc-cryptic`), exact NMA-opened all-atom
+    mmCIF (`--export-opened-cif`), and Vina/Boltz-2 adapters.
   - `zpocket batch`: LPT file-size scheduled multi-threaded batch detection writing
     input-ordered JSONL plus optional `--csv` and `--parquet` summary tables.
   - `zpocket md`: Full MD trajectory pocket detection on XTC, TRR, DCD, and NetCDF
@@ -82,6 +95,7 @@ All modes produce bit-identical output for any `--threads`.
 - Zig `0.17.1`
 - Dependencies fetched automatically by `zig build`:
   - [ztopo](https://github.com/N283T/ztopo) (regular triangulation, discrete flow, exact union-of-balls volume)
+  - [znma](https://github.com/N283T/znma) (ENM normal modes `pfANM`/`ANM`/`RTB`, Perturbation Response Scanning / LRT allostery, rigid-residue lifting)
   - [zbiokit-commons](https://github.com/N283T/zbiokit-commons) (`v0.11.2`)
 
 ```bash
@@ -109,12 +123,19 @@ zpocket protein.pdb -y system.prmtop --energy-dir maps/
 zpocket batch --dir structures/ --method alpha_sphere --threads 8 --parquet pockets.parquet > pockets.jsonl
 zpocket batch --list files.txt --csv pockets.csv -o pockets.jsonl
 
+# NMA-driven dynamic, cryptic & allosteric pocket engine (`--enm auto`, `--rank hybrid`)
+zpocket dyn apo_protein.cif.gz --threads 8 \
+  --mrc-freq openness.mrc --mrc-cryptic cryptic_gain.mrc \
+  --export-opened-cif opened.cif --export-vina box.txt --export-boltz pocket.yaml \
+  --parquet tracks.parquet -o dyn_report.json
+zpocket dyn protein.cif.gz --rank allosteric --allosteric-min-dist 8.0 --jsonl > tracks.jsonl
+
 # MD trajectory pocket tracking (XTC / TRR / DCD / NetCDF)
 zpocket md -t traj.xtc topology.gro --stride 10 --threads 8 --parquet md_pockets.parquet > frames.jsonl
 zpocket md --list frames.txt --method topofield --csv md_pockets.csv
 ```
 
-Run `zpocket --help`, `zpocket batch --help`, or `zpocket md --help` for the full option list.
+Run `zpocket --help`, `zpocket dyn --help`, `zpocket batch --help`, or `zpocket md --help` for the full option list.
 
 ## Formal Verification (Lean 4)
 
@@ -134,6 +155,17 @@ geometric and scoring invariants with **0 `sorry`** and no custom axioms:
   4. `V_cap` core integral non-negativity, cap monotonicity, uniform boundedness
      independent of pocket volume, and strict invariance under adding distant
      protein domains beyond the interaction cutoff.
+- **`DynPocket` invariants (`DynPocket.lean`, 37 theorems, 0 `sorry`)**:
+  1. Exact intra-residue bond-length invariance under rigid-residue linear
+     isometries and concrete 3×3 orthogonal matrices (`Rᵀ R = I`).
+  2. Harmonic mode energy non-negativity, Boltzmann weight positivity /
+     antitonicity / `[0, 1]` openness probability normalization.
+  3. Linear Response Theory Green's function symmetry & positive
+     semidefiniteness (`fᵀ G f ≥ 0`), plus symmetric residue- and pocket-level
+     PRS couplings (`R(A, B) = R(B, A) ≥ 0`).
+  4. Noise-gated `cryptic_score`, `hybrid_score`, and `allosteric_score`
+     non-negativity, zero-on-static/flicker suppression, monotonicity, and
+     uniform `[0, 1]` bounds for calibrated scorers.
 
 ## Benchmarks
 
@@ -192,11 +224,39 @@ atoms within 4 Å).
 | `ghecom:calibrated` | **124.9** / 281.0 | 421.3 / 1006.3 |
 | `consensus:calibrated` | **189.3** / 502.6 | 642.1 / 1662.4 |
 
+### Dynamic, Cryptic & Allosteric Stress-Test Highlights (`zpocket dyn`)
+
+Evaluated across a 5-axis adversarial stress-test suite (1,606 structures,
+`alpha_sphere:auto`, `--modes 8 --rmsd 1.5 --samples 17`, automatic `pfANM` ≤ 600
+residues / `RTB` > 600 residues):
+
+- **CryptoBench Official Test (`n = 222`, zero test leakage)**: `dyn_max_score`
+  improves pooled residue ROC-AUC from `0.747 → 0.778` (per-protein `+0.035`,
+  Wilcoxon `p = 2.8×10⁻⁶`); `apo + cryptic` (`hybrid`) improves both pooled
+  PR-AUC (`0.176 → 0.185`) and per-protein PR-AUC (`0.278 → 0.306`,
+  `p = 9.9×10⁻⁸`), while pocket `DCA Any` recall rises `+5.4 pp` (`74.7% → 80.1%`).
+- **Strict Apo Druggability (`NRDLD-Apo`, `n = 64`)**: NMA opening rescues 3
+  collapsed apo pockets (`89.1% → 93.8%` matched recall), raising end-to-end
+  druggability ROC-AUC (`0.815 → 0.850` vs standalone static) and MCC@0.5
+  (`0.534 → 0.637`).
+- **Multi-Site Distal Allostery (`n = 143` pairs ≥ 10 Å apart)**: Untruncated
+  `znma.prs` `allosteric_effectiveness` alone achieves `0.765` pooled distal
+  ROC-AUC (outperforming a pure Euclidean distance control at `0.693`), and
+  `--rank allosteric` (`0.8 * score_max + 0.2 * norm_eff`) raises pooled distal
+  PR-AUC by `+55%` relative (`0.123 → 0.191`, ROC-AUC `0.893`).
+- **Strict `apo_holo_test` (`n = 121`)**: `score_max` lifts Any-Site DCA Top-1
+  `44.6% → 51.2%` (`+6.6 pp`, `p = 0.15`) and `DCA Any` `93.4% → 97.5%`.
+
 ### Known Limitations
 
-- **Cryptic apo pockets (`> 2.5 Å` RMSD, `n = 12`)**: Single-structure static
-  detectors recover `33%–42%` Top-1 DCA on collapsed apo conformations; use
-  `zpocket md` over MD trajectories or conformational ensembles for cryptic sites.
+- **Cryptic sidechain-gated & disordered pockets**: Rigid-residue NMA captures
+  collective backbone hinge/loop openings (`~0.6–2.6 s` on single-domain
+  proteins), but cannot open cryptic sites gated solely by local sidechain
+  rotamer flips or disorder-to-order folding (`AFDB pLDDT 70–90` Top-1 remains
+  `23.6%`). Raw `nma_msf` and `prs_sensitivity` reflect floppy solvent-exposed
+  loops/termini and are anti-correlated with binding sites (use `hybrid_score`,
+  `score_max`, or `prs_effectiveness` / `--rank allosteric` instead). For
+  explicit sidechain flexibility, pair with `zpocket md`.
 - **`kvfinder` under `--scorer calibrated`**: Because `kvfinder` was excluded from
   pooled `zscore` training and has bulk-frontier-eroded depth distributions,
   `--scorer auto` pairs `kvfinder` with `.geometric`; passing `--scorer calibrated`
@@ -212,7 +272,8 @@ atoms within 4 Å).
 ```
 src/
 ├── main.zig, cli.zig, root.zig, timing.zig
-├── apps/        pipeline.zig, batch.zig, md.zig
+├── apps/        pipeline.zig, batch.zig, md.zig, dyn.zig
+├── dyn/         root.zig, ensemble.zig, tracker.zig, cryptic.zig
 ├── model/       structure_view.zig, candidate.zig, descriptors.zig, params.zig
 ├── detectors/   detector.zig, alpha_sphere.zig, castp.zig, grid_ray.zig,
 │                dual_probe.zig, energy_probe.zig, topofield.zig
@@ -226,7 +287,7 @@ src/
 └── io/          loader.zig, json.zig, table.zig, struct_out.zig,
                  volume_out.zig, adapters.zig
 bench/main.zig   zpocket-bench harness
-proofs/          Lean 4 proofs (spatial.Grid equivalence + TopoField.lean)
+proofs/          Lean 4 proofs (spatial.Grid equivalence + TopoField.lean + DynPocket.lean)
 scripts/         cmp_pockets.py, vs_fpocket.py, pdb_to_json.py
 ```
 

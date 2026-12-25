@@ -7,5 +7,6 @@ import ZpocketProofs.Float
 import ZpocketProofs.FloatConcrete
 import ZpocketProofs.Queries
 import ZpocketProofs.TopoField
+import ZpocketProofs.DynPocket
 import ZpocketProofs.Tests
 import ZpocketProofs.Audit

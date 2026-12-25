@@ -17,6 +17,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }).module("ztopo");
 
+    // Elastic Network Model (ANM / pfANM / GNM / RTB), Perturbation Response
+    // Scanning (PRS / LRT allostery), and rigid-residue all-atom mode lifting.
+    const znma = b.dependency("znma", .{
+        .target = target,
+        .optimize = optimize,
+    }).module("znma");
+
     const mod = b.addModule("zpocket", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -24,6 +31,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "zbiokit_commons", .module = commons_mod },
             .{ .name = "ztopo", .module = ztopo },
+            .{ .name = "znma", .module = znma },
         },
     });
 

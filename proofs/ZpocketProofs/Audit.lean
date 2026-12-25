@@ -7,6 +7,7 @@ import ZpocketProofs.Float
 import ZpocketProofs.FloatConcrete
 import ZpocketProofs.Queries
 import ZpocketProofs.TopoField
+import ZpocketProofs.DynPocket
 
 /-!
 # Axiom audit
@@ -100,3 +101,42 @@ open ZpocketProofs
 #audit TopoField.topKScore_le_cap_mul_max
 #audit TopoField.local_domain_addition_invariant
 #audit TopoField.score_locality_invariant
+
+-- 6. DynPocket invariants (rigid lifting, Boltzmann weights, PRS symmetry/PSD, crypticity)
+#audit DynPocket.rigidLift_dist_eq
+#audit DynPocket.orthMatrix_sqNorm_sub_eq
+#audit DynPocket.harmonicEnergy_nonneg
+#audit DynPocket.harmonicEnergy_zero
+#audit DynPocket.boltzmannWeight_pos
+#audit DynPocket.boltzmannWeight_le_one
+#audit DynPocket.boltzmannWeight_antitone
+#audit DynPocket.partitionZ_pos
+#audit DynPocket.boltzmannOpenProb_nonneg
+#audit DynPocket.boltzmannOpenProb_le_one
+#audit DynPocket.boltzmannOpenProb_univ_eq_one
+#audit DynPocket.boltzmannOpenProb_empty_eq_zero
+#audit DynPocket.greens_symm
+#audit DynPocket.greens_psd
+#audit DynPocket.prsCoupling_nonneg
+#audit DynPocket.prsCoupling_symm
+#audit DynPocket.pocketCoupling_nonneg
+#audit DynPocket.pocketCoupling_symm
+#audit DynPocket.volGainFactor_nonneg
+#audit DynPocket.volGainFactor_le_one
+#audit DynPocket.crypticScore_nonneg
+#audit DynPocket.crypticScore_zero_of_static_vol
+#audit DynPocket.crypticScore_zero_of_static_score
+#audit DynPocket.crypticScore_le_bound
+#audit DynPocket.crypticScore_le_one
+#audit DynPocket.crypticScore_mono_p_open
+#audit DynPocket.crypticScore_pos_of_opening
+#audit DynPocket.gatedCrypticScore_nonneg
+#audit DynPocket.gatedCrypticScore_le_crypticScore
+#audit DynPocket.gatedCrypticScore_zero_of_low_score
+#audit DynPocket.gatedCrypticScore_zero_of_low_open
+#audit DynPocket.gatedCrypticScore_zero_of_static_vol
+#audit DynPocket.gatedCrypticScore_le_one
+#audit DynPocket.hybridScore_nonneg
+#audit DynPocket.hybridScore_ge_apo
+#audit DynPocket.allostericScore_nonneg
+#audit DynPocket.allostericScore_le_one

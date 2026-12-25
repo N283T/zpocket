@@ -43,10 +43,40 @@
     MRC2014 (`.mrc`) + OpenDX (`.dx`) volumetric energy map exports (`--energy-dir`).
   - Downstream adapters: `--export-vina`, `--export-boltz`, `--export-mvsj`.
   - Full MD trajectory support in `zpocket md` (XTC, TRR, DCD, NetCDF + GRO/PDB/mmCIF/BCIF).
-- **Lean 4 proofs (`proofs/ZpocketProofs/TopoField.lean`)**: 14 machine-checked
-  theorems (0 `sorry`) covering morphological closing monotonicity & clearance
-  bounds, persistence watershed seed stability & single-peak non-fragmentation,
-  Helmholtz free-energy bounds, and `V_cap` boundedness & cross-protein locality.
+- **`zpocket dyn` (`DynPocket`) — NMA-driven dynamic, cryptic & allosteric pocket engine**:
+  - Built on `znma` (`pfANM`/`ANM`/`RTB` + `znma.prs` Linear Response Theory allostery
+    and rigid-residue Kabsch all-atom mode lifting with `< 1e-12 Å` intra-residue
+    bond-length preservation) and `zbiokit_commons` `AutoGrid` steric-clash damping
+    guard (`≥ 1.8 Å` non-bonded inter-residue clearance).
+  - Built-in `--enm auto` (default: `pfanm` ≤ 600 residues, `rtb` > 600 residues,
+    configurable via `--rtb-threshold`), deterministic Boltzmann-weighted ensemble
+    (`apo` + single-mode `±rmsd` + Halton multi-mode thermal combinations), and
+    bit-identical multi-threaded ensemble pocket tracking (`--threads`).
+  - Noise-gated dimensionless `cryptic_score` (`score_max >= 0.25`,
+    `boltzmann_p_open >= 0.05`), `hybrid_score = max(0, score_apo) + cryptic_score`,
+    `allosteric_score = 0.8 * max(0, score_max) + 0.2 * norm_prs_effectiveness`,
+    configurable `--rank hybrid|max|cryptic|allosteric` (default: `hybrid`), and
+    distal (`>= 8.0 Å`, configurable `--allosteric-min-dist`, top-20) symmetric
+    LRT `allosteric_couplings[]` (`partner_track_id`, `distance`, `coupling_mean`,
+    `coupling_max`, `normalized_coupling`).
+  - Per-residue `ResidueDynProfile` (dual `label_*`/`auth_*` IDs), 3D openness
+    frequency & cryptic opening gain volumetric maps (`--mrc-freq`, `--mrc-cryptic`,
+    `.mrc`/`.dx`), JSON/JSONL/Snappy Parquet output, exact NMA-opened all-atom
+    mmCIF export (`--export-opened-cif`), and Vina/Boltz-2 adapters.
+  - Verified on a 5-axis hard-benchmark suite (1,606 structures): CryptoBench
+    Test (`n = 222`) residue ROC-AUC `0.747 → 0.778` (`p = 2.8×10⁻⁶`) and
+    `apo + cryptic` PR-AUC `0.176 → 0.185` (`p = 9.9×10⁻⁸`); NRDLD-Apo
+    (`n = 64`) E2E druggability ROC-AUC `0.815 → 0.850` and MCC `0.534 → 0.637`;
+    Multi-Site (`n = 143`) distal PR-AUC `0.123 → 0.191` (`+55%` rel) with
+    `--rank allosteric`.
+- **Lean 4 proofs (`proofs/ZpocketProofs/TopoField.lean`, `DynPocket.lean`)**: 14
+  `TopoField` + 37 `DynPocket` machine-checked theorems (0 `sorry`, standard 3
+  axioms only) covering morphological closing monotonicity & clearance bounds,
+  persistence watershed seed stability & single-peak non-fragmentation,
+  Helmholtz free-energy bounds, `V_cap` boundedness & cross-protein locality,
+  rigid-residue bond-length invariance, Boltzmann weight normalization, LRT
+  Green's function symmetry & PSD, and gated cryptic/hybrid/allosteric score
+  bounds.
 
 ### Changed
 

@@ -44,7 +44,7 @@ const md_usage_text =
     \\  --csv <path>            CSV descriptor table output file
     \\  --parquet <path>        Snappy Parquet descriptor table output file
     \\  --method <name>         Detector engine (default: alpha_sphere)
-    \\  --scorer <name>         Scoring model (default: fpocket)
+    \\  --scorer <name>         Scoring model (default: auto -> calibrated/zscore)
     \\  --threads <N>           Worker threads (default: auto CPU count)
     \\  --stride <N>            Process every Nth frame (default: 1)
     \\  --start <N>             Start frame index (default: 0)
@@ -114,8 +114,13 @@ pub fn runMd(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
         } else if (cli.eql(arg, "--scorer")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --scorer");
-            mp.pipeline_params.scorer = cli.parseScorer(raw_args[i]);
-            scorer_explicit = true;
+            if (cli.isAutoScorer(raw_args[i])) {
+                scorer_explicit = false;
+                mp.pipeline_params.scorer = cli.defaultScorerForDetector(mp.pipeline_params.detector);
+            } else {
+                mp.pipeline_params.scorer = cli.parseScorer(raw_args[i]);
+                scorer_explicit = true;
+            }
         } else if (cli.eql(arg, "--threads")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --threads");
@@ -157,6 +162,9 @@ pub fn runMd(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
         }
     }
 
+    if (!scorer_explicit) {
+        mp.pipeline_params.scorer = cli.defaultScorerForDetector(mp.pipeline_params.detector);
+    }
     mp.pipeline_params.validate() catch cli.fatal("invalid pipeline parameters");
 
     if (mp.list_path != null and mp.traj_path != null) {

@@ -128,15 +128,59 @@ inline fn mehlerSolmajerDielectric(d: f64) f64 {
     return diel_a + diel_b / (1.0 + diel_k * @exp(-diel_lambda * diel_b * d));
 }
 
-/// Soft-capped AMBER R_min Lennard-Jones 12-6 term.
-inline fn ljCapped(d_eff: f64, r_star: f64, eps_ij: f64, sw: f64) f64 {
-    const u = r_star / d_eff;
+/// Soft-capped AMBER R_min Lennard-Jones 12-6 term using precomputed `inv_d_eff = 1 / d_eff`.
+inline fn ljCappedInv(inv_d_eff: f64, r_star: f64, eps_ij: f64, sw: f64) f64 {
+    const u = r_star * inv_d_eff;
     const u_sq = u * u;
     const u_6 = u_sq * u_sq * u_sq;
     const u_12 = u_6 * u_6;
     const raw = sw * eps_ij * (u_12 - 2.0 * u_6);
     return @min(lj_soft_cap, raw);
 }
+
+/// Precomputed per-atom interaction constants for `probe_field` (avoids per-pair `@sqrt` and `f32->f64` casts).
+const PrecompAtom = struct {
+    x: f64,
+    y: f64,
+    z: f64,
+    r_hyd: f64,
+    r_hbd: f64,
+    r_hba: f64,
+    eps_hyd: f64,
+    eps_hbd: f64,
+    eps_hba: f64,
+    kq: f64,
+    has_lj: bool,
+    has_q: bool,
+    is_acc: bool,
+    is_don: bool,
+    is_metal: bool,
+
+    fn fromReceptorAtom(a: energy_grid.ReceptorAtom, enable_metals: bool) PrecompAtom {
+        const r_i: f64 = a.ff_radius;
+        const eps_i: f64 = a.well_depth;
+        const has_lj = (eps_i > 0.0 and r_i > 0.0);
+        const sqrt_eps = if (has_lj) @sqrt(eps_i) else 0.0;
+        const q_i: f64 = a.charge;
+        return .{
+            .x = a.x,
+            .y = a.y,
+            .z = a.z,
+            .r_hyd = r_i + hyd_r,
+            .r_hbd = r_i + hbd_r,
+            .r_hba = r_i + hba_r,
+            .eps_hyd = sqrt_eps * @sqrt(hyd_eps),
+            .eps_hbd = sqrt_eps * @sqrt(hbd_eps),
+            .eps_hba = sqrt_eps * @sqrt(hba_eps),
+            .kq = k_e * q_i,
+            .has_lj = has_lj,
+            .has_q = (q_i != 0.0),
+            .is_acc = a.hbond_role.isAcceptor(),
+            .is_don = a.hbond_role.isDonor(),
+            .is_metal = enable_metals and isMetalElement(a.element),
+        };
+    }
+};
 
 /// Isotropic heavy-atom H-bond Gaussian well: `-1.5 * exp(-(d - 2.9)^2 / (2 * 0.45^2))` for `d in [2.2, 4.0]`.
 inline fn hbondWell(d: f64) f64 {
@@ -163,6 +207,7 @@ pub inline fn helmholtzBest(e_c: f64, e_hbd: f64, e_hba: f64) f64 {
 
 /// Fast 3D Amanatides-Woo DDA raycast against binary protein mask `m_prot` from
 /// voxel `(ix0, iy0, iz0)` along unit ray `dir` up to distance `max_steps` (in voxel units).
+/// Uses incremental flat-index arithmetic (zero multiplies per step).
 fn ddaHitsMask(
     grid: vg.VoxelGrid,
     m_prot: []const u8,
@@ -178,11 +223,17 @@ fn ddaHitsMask(
     const nx: i64 = @intCast(grid.nx);
     const ny: i64 = @intCast(grid.ny);
     const nz: i64 = @intCast(grid.nz);
+    const nyz: isize = @intCast(@as(usize, grid.ny) * @as(usize, grid.nz));
+    const nz_s: isize = @intCast(grid.nz);
 
     const eps = 1e-12;
     const step_x: i64 = if (dir[0] > eps) 1 else if (dir[0] < -eps) -1 else 0;
     const step_y: i64 = if (dir[1] > eps) 1 else if (dir[1] < -eps) -1 else 0;
     const step_z: i64 = if (dir[2] > eps) 1 else if (dir[2] < -eps) -1 else 0;
+
+    const dfi_x: isize = @as(isize, @intCast(step_x)) * nyz;
+    const dfi_y: isize = @as(isize, @intCast(step_y)) * nz_s;
+    const dfi_z: isize = @intCast(step_z);
 
     const t_delta_x: f64 = if (step_x != 0) 1.0 / @abs(dir[0]) else std.math.inf(f64);
     const t_delta_y: f64 = if (step_y != 0) 1.0 / @abs(dir[1]) else std.math.inf(f64);
@@ -192,6 +243,7 @@ fn ddaHitsMask(
     var t_max_x: f64 = 0.5 * t_delta_x;
     var t_max_y: f64 = 0.5 * t_delta_y;
     var t_max_z: f64 = 0.5 * t_delta_z;
+    var fi: isize = @intCast(grid.flatIndex(ix0, iy0, iz0));
 
     var t: f64 = 0.0;
     while (t <= max_steps) {
@@ -199,19 +251,21 @@ fn ddaHitsMask(
             t = t_max_x;
             t_max_x += t_delta_x;
             ix += step_x;
+            fi += dfi_x;
         } else if (t_max_y <= t_max_z) {
             t = t_max_y;
             t_max_y += t_delta_y;
             iy += step_y;
+            fi += dfi_y;
         } else {
             t = t_max_z;
             t_max_z += t_delta_z;
             iz += step_z;
+            fi += dfi_z;
         }
         if (t > max_steps) break;
         if (ix < 0 or ix >= nx or iy < 0 or iy >= ny or iz < 0 or iz >= nz) return false;
-        const fi = grid.flatIndex(@intCast(ix), @intCast(iy), @intCast(iz));
-        if (m_prot[fi] != 0) return true;
+        if (m_prot[@intCast(fi)] != 0) return true;
     }
     return false;
 }
@@ -244,6 +298,112 @@ pub const PointProbeEval = struct {
     dominant: DominantProbe,
 };
 
+inline fn accumPrecompStep(
+    atom: PrecompAtom,
+    p: [3]f64,
+    c_sq: f64,
+    ron: f64,
+    roff: f64,
+    ec: *f64,
+    ehbd_lj: *f64,
+    ehba_lj: *f64,
+    ehbd_hb: *f64,
+    ehba_hb: *f64,
+    psi_out: *f64,
+) void {
+    const dx = p[0] - atom.x;
+    const dy = p[1] - atom.y;
+    const dz = p[2] - atom.z;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 >= c_sq) return;
+
+    const d = @sqrt(d2);
+    const sw = cosineSwitch(d, ron, roff);
+    if (sw <= 0.0) return;
+
+    const d_eff = @max(d, d_soft);
+    const inv_d_eff = 1.0 / d_eff;
+
+    if (atom.has_lj) {
+        ec.* += ljCappedInv(inv_d_eff, atom.r_hyd, atom.eps_hyd, sw);
+        ehbd_lj.* += ljCappedInv(inv_d_eff, atom.r_hbd, atom.eps_hbd, sw);
+        ehba_lj.* += ljCappedInv(inv_d_eff, atom.r_hba, atom.eps_hba, sw);
+    }
+
+    if (atom.has_q) {
+        const eps_d = mehlerSolmajerDielectric(d_eff);
+        psi_out.* += sw * atom.kq * inv_d_eff / eps_d;
+    }
+
+    if (atom.is_acc) {
+        ehbd_hb.* += hbondWell(d);
+    }
+    if (atom.is_don) {
+        ehba_hb.* += hbondWell(d);
+    }
+    if (atom.is_metal) {
+        ehba_hb.* += metalCoordWell(d);
+    }
+}
+
+fn evaluatePointPrecomp(
+    model: *const energy_grid.ReceptorFieldModel,
+    precomp: []const PrecompAtom,
+    gp: [3]f64,
+    r_cut: f64,
+) PointProbeEval {
+    const r_on = @max(0.0, r_cut - 1.5);
+    const cut_sq = r_cut * r_cut;
+
+    var e_c: f64 = 0.0;
+    var e_hbd_lj: f64 = 0.0;
+    var e_hba_lj: f64 = 0.0;
+    var e_hbd_hb: f64 = 0.0;
+    var e_hba_hb: f64 = 0.0;
+    var psi: f64 = 0.0;
+
+    if (model.grid) |*g| {
+        if (g.neighbors(gp)) |it_const| {
+            var it = it_const;
+            while (it.next()) |j| {
+                accumPrecompStep(precomp[j], gp, cut_sq, r_on, r_cut, &e_c, &e_hbd_lj, &e_hba_lj, &e_hbd_hb, &e_hba_hb, &psi);
+            }
+        } else {
+            for (precomp) |atom| {
+                accumPrecompStep(atom, gp, cut_sq, r_on, r_cut, &e_c, &e_hbd_lj, &e_hba_lj, &e_hbd_hb, &e_hba_hb, &psi);
+            }
+        }
+    } else {
+        for (precomp) |atom| {
+            accumPrecompStep(atom, gp, cut_sq, r_on, r_cut, &e_c, &e_hbd_lj, &e_hba_lj, &e_hbd_hb, &e_hba_hb, &psi);
+        }
+    }
+
+    const e_hbd = e_hbd_lj + hbd_q * psi + e_hbd_hb;
+    const e_hba = e_hba_lj + hba_q * psi + e_hba_hb;
+    const e_best = helmholtzBest(e_c, e_hbd, e_hba);
+    const affinity = @max(0.0, -e_best - e_ref);
+
+    var dom: DominantProbe = .hyd;
+    var best_e = e_c;
+    if (e_hbd < best_e) {
+        best_e = e_hbd;
+        dom = .hbd;
+    }
+    if (e_hba < best_e) {
+        dom = .hba;
+    }
+
+    return .{
+        .e_c = e_c,
+        .e_hbd = e_hbd,
+        .e_hba = e_hba,
+        .e_best = e_best,
+        .affinity = affinity,
+        .dominant = dom,
+    };
+}
+
 /// Evaluate all three drug-fragment probes and Helmholtz affinity at world point `gp`.
 pub fn evaluatePoint(
     model: *const energy_grid.ReceptorFieldModel,
@@ -261,73 +421,20 @@ pub fn evaluatePoint(
     var e_hba_hb: f64 = 0.0;
     var psi: f64 = 0.0;
 
-    const Accum = struct {
-        inline fn step(
-            atom: energy_grid.ReceptorAtom,
-            p: [3]f64,
-            c_sq: f64,
-            ron: f64,
-            roff: f64,
-            metals: bool,
-            ec: *f64,
-            ehbd_lj: *f64,
-            ehba_lj: *f64,
-            ehbd_hb: *f64,
-            ehba_hb: *f64,
-            psi_out: *f64,
-        ) void {
-            const dx = p[0] - @as(f64, atom.x);
-            const dy = p[1] - @as(f64, atom.y);
-            const dz = p[2] - @as(f64, atom.z);
-            const d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 >= c_sq) return;
-
-            const d = @sqrt(d2);
-            const sw = cosineSwitch(d, ron, roff);
-            if (sw <= 0.0) return;
-
-            const d_eff = @max(d, d_soft);
-            const r_i: f64 = atom.ff_radius;
-            const eps_i: f64 = atom.well_depth;
-
-            if (eps_i > 0.0 and r_i > 0.0) {
-                ec.* += ljCapped(d_eff, r_i + hyd_r, @sqrt(eps_i * hyd_eps), sw);
-                ehbd_lj.* += ljCapped(d_eff, r_i + hbd_r, @sqrt(eps_i * hbd_eps), sw);
-                ehba_lj.* += ljCapped(d_eff, r_i + hba_r, @sqrt(eps_i * hba_eps), sw);
-            }
-
-            const q_i: f64 = atom.charge;
-            if (q_i != 0.0) {
-                const eps_d = mehlerSolmajerDielectric(d_eff);
-                psi_out.* += sw * (k_e * q_i) / (d_eff * eps_d);
-            }
-
-            if (atom.hbond_role.isAcceptor()) {
-                ehbd_hb.* += hbondWell(d);
-            }
-            if (atom.hbond_role.isDonor()) {
-                ehba_hb.* += hbondWell(d);
-            }
-            if (metals and isMetalElement(atom.element)) {
-                ehba_hb.* += metalCoordWell(d);
-            }
-        }
-    };
-
     if (model.grid) |*g| {
         if (g.neighbors(gp)) |it_const| {
             var it = it_const;
             while (it.next()) |j| {
-                Accum.step(model.atoms[j], gp, cut_sq, r_on, r_cut, enable_metals, &e_c, &e_hbd_lj, &e_hba_lj, &e_hbd_hb, &e_hba_hb, &psi);
+                accumPrecompStep(PrecompAtom.fromReceptorAtom(model.atoms[j], enable_metals), gp, cut_sq, r_on, r_cut, &e_c, &e_hbd_lj, &e_hba_lj, &e_hbd_hb, &e_hba_hb, &psi);
             }
         } else {
             for (model.atoms) |atom| {
-                Accum.step(atom, gp, cut_sq, r_on, r_cut, enable_metals, &e_c, &e_hbd_lj, &e_hba_lj, &e_hbd_hb, &e_hba_hb, &psi);
+                accumPrecompStep(PrecompAtom.fromReceptorAtom(atom, enable_metals), gp, cut_sq, r_on, r_cut, &e_c, &e_hbd_lj, &e_hba_lj, &e_hbd_hb, &e_hba_hb, &psi);
             }
         }
     } else {
         for (model.atoms) |atom| {
-            Accum.step(atom, gp, cut_sq, r_on, r_cut, enable_metals, &e_c, &e_hbd_lj, &e_hba_lj, &e_hbd_hb, &e_hba_hb, &psi);
+            accumPrecompStep(PrecompAtom.fromReceptorAtom(atom, enable_metals), gp, cut_sq, r_on, r_cut, &e_c, &e_hbd_lj, &e_hba_lj, &e_hbd_hb, &e_hba_hb, &psi);
         }
     }
 
@@ -389,8 +496,15 @@ pub fn evaluateDomain(
 
     var model_opt: ?energy_grid.ReceptorFieldModel = null;
     defer if (model_opt) |*mdl| mdl.deinit();
+    var precomp: []PrecompAtom = &.{};
+    defer if (precomp.len > 0) allocator.free(precomp);
     if (params.enable_physics) {
         model_opt = try energy_grid.ReceptorFieldModel.initBuiltin(allocator, atoms);
+        const mdl = &model_opt.?;
+        precomp = try allocator.alloc(PrecompAtom, mdl.atoms.len);
+        for (mdl.atoms, precomp) |ra, *dst| {
+            dst.* = PrecompAtom.fromReceptorAtom(ra, params.enable_metals);
+        }
     }
 
     const Ctx = struct {
@@ -398,6 +512,7 @@ pub fn evaluateDomain(
         m_prot: []const u8,
         domain_voxels: []const u32,
         model: ?*const energy_grid.ReceptorFieldModel,
+        precomp: []const PrecompAtom,
         params: FieldParams,
         burial: []f64,
         affinity: []f64,
@@ -413,7 +528,7 @@ pub fn evaluateDomain(
 
                 if (c.model) |mdl| {
                     const gp = c.grid.voxelCenter(coords[0], coords[1], coords[2]);
-                    const ev = evaluatePoint(mdl, gp, c.params.r_cut, c.params.enable_metals);
+                    const ev = evaluatePointPrecomp(mdl, c.precomp, gp, c.params.r_cut);
                     c.affinity[di] = ev.affinity;
                     c.phi[di] = (b * b) * ev.affinity;
                     c.dominant_probe[di] = @backingInt(ev.dominant);
@@ -431,6 +546,7 @@ pub fn evaluateDomain(
         .m_prot = m_prot,
         .domain_voxels = domain_voxels,
         .model = if (model_opt) |*mdl| mdl else null,
+        .precomp = precomp,
         .params = params,
         .burial = burial,
         .affinity = affinity,

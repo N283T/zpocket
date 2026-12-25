@@ -113,6 +113,7 @@ test {
     _ = detectors.energy_probe;
     _ = detectors.topofield;
     _ = score;
+    _ = score.calibrated;
     _ = score.fpocket;
     _ = score.sitemap;
     _ = score.autosite;

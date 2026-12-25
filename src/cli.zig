@@ -8,7 +8,12 @@ pub fn parseDetector(s: []const u8) params_mod.DetectorKind {
 }
 
 pub fn parseScorer(s: []const u8) params_mod.ScorerKind {
-    return params_mod.ScorerKind.fromString(s) orelse fatal("unknown --scorer (expected fpocket, geometric, druggability, energy, sitemap, autosite, topofield)");
+    return params_mod.ScorerKind.fromString(s) orelse fatal("unknown --scorer (expected auto, calibrated, zscore, fpocket, geometric, druggability, energy, sitemap, autosite, topofield)");
+}
+
+/// True if the `--scorer` argument requests automatic default selection (`auto`).
+pub fn isAutoScorer(s: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(s, "auto");
 }
 
 /// Default scorer paired with a detector when `--scorer` is not explicitly provided on the CLI.

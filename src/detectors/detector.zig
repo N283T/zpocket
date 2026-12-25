@@ -107,7 +107,14 @@ pub fn run(
         .topofield => .{
             .allocator = allocator,
             .detector = .topofield,
-            .candidates = try topofield.detect(allocator, atoms, params.topofield, params.n_threads, timing),
+            .candidates = try topofield.detectWithMode(
+                allocator,
+                atoms,
+                params.topofield,
+                params.topofield.effectiveFlags().enable_physics and (params.scorer == .topofield or params.enable_energy),
+                params.n_threads,
+                timing,
+            ),
         },
         .consensus => error.DetectorNotImplemented,
     };

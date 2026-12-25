@@ -246,8 +246,9 @@ pub fn rasterizeAtoms(
 
 /// Exact integer separation coordinate `ceil((u^2 - i^2 + gu - gi) / (2*(u - i)))`
 /// where parabola `u` (`(x - u)^2 + gu`) becomes `<=` parabola `i` (`(x - i)^2 + gi`),
-/// given `i < u`.
+/// given `0 <= i < u`.
 inline fn parabolaSepCeil(i: i64, u: i64, gi: i64, gu: i64) i64 {
+    if (gi == gu) return (u + i + 1) >> 1;
     const num = u * u - i * i + gu - gi;
     const den = 2 * (u - i);
     return @divFloor(num + den - 1, den);
@@ -393,7 +394,7 @@ pub fn computeSquaredEdtInto(
         .out = out,
     }, PassZ.run);
 
-    // Pass 2: exact 1D parabola envelope along Y (parallel over X slices).
+    // Pass 2: exact 1D parabola envelope along Y (parallel over X slices, tiled along Z for cache locality).
     if (ny > 1) {
         var oom = std.atomic.Value(bool).init(false);
         const PassY = struct {
@@ -404,9 +405,10 @@ pub fn computeSquaredEdtInto(
             oom: *std.atomic.Value(bool),
 
             fn run(c: @This(), start_ix: usize, end_ix: usize) void {
+                const tile_z = 16;
                 const stack_cap = 256;
-                var stack_g: [stack_cap]u32 = undefined;
-                var stack_o: [stack_cap]u32 = undefined;
+                var stack_g: [tile_z * stack_cap]u32 = undefined;
+                var stack_o: [tile_z * stack_cap]u32 = undefined;
                 var stack_s: [stack_cap]i64 = undefined;
                 var stack_t: [stack_cap]i64 = undefined;
 
@@ -421,15 +423,15 @@ pub fn computeSquaredEdtInto(
                     if (heap_t.len > 0) c.allocator.free(heap_t);
                 }
 
-                const g_buf: []u32 = if (c.ny <= stack_cap) stack_g[0..c.ny] else blk: {
-                    heap_g = c.allocator.alloc(u32, c.ny) catch {
+                const g_all: []u32 = if (c.ny <= stack_cap) stack_g[0 .. tile_z * c.ny] else blk: {
+                    heap_g = c.allocator.alloc(u32, tile_z * c.ny) catch {
                         c.oom.store(true, .release);
                         return;
                     };
                     break :blk heap_g;
                 };
-                const o_buf: []u32 = if (c.ny <= stack_cap) stack_o[0..c.ny] else blk: {
-                    heap_o = c.allocator.alloc(u32, c.ny) catch {
+                const o_all: []u32 = if (c.ny <= stack_cap) stack_o[0 .. tile_z * c.ny] else blk: {
+                    heap_o = c.allocator.alloc(u32, tile_z * c.ny) catch {
                         c.oom.store(true, .release);
                         return;
                     };
@@ -452,13 +454,33 @@ pub fn computeSquaredEdtInto(
 
                 for (start_ix..end_ix) |ix| {
                     const x_base = ix * c.ny * c.nz;
-                    for (0..c.nz) |iz| {
+                    var iz0: usize = 0;
+                    while (iz0 < c.nz) : (iz0 += tile_z) {
+                        const tz = @min(tile_z, c.nz - iz0);
+                        var all_zero: [tile_z]bool = @splat(true);
+                        var all_inf: [tile_z]bool = @splat(true);
                         for (0..c.ny) |iy| {
-                            g_buf[iy] = c.out[x_base + iy * c.nz + iz];
+                            const row = c.out[x_base + iy * c.nz + iz0 ..][0..tz];
+                            for (0..tz) |t| {
+                                const v = row[t];
+                                g_all[t * c.ny + iy] = v;
+                                if (v != 0) all_zero[t] = false;
+                                if (v < edt_inf) all_inf[t] = false;
+                            }
                         }
-                        edt1dExact(g_buf, o_buf, s_buf, t_buf);
-                        for (0..c.ny) |iy| {
-                            c.out[x_base + iy * c.nz + iz] = o_buf[iy];
+                        var any_active = false;
+                        for (0..tz) |t| {
+                            if (all_zero[t] or all_inf[t]) continue;
+                            any_active = true;
+                            edt1dExact(g_all[t * c.ny ..][0..c.ny], o_all[t * c.ny ..][0..c.ny], s_buf, t_buf);
+                        }
+                        if (any_active) {
+                            for (0..c.ny) |iy| {
+                                const row = c.out[x_base + iy * c.nz + iz0 ..][0..tz];
+                                for (0..tz) |t| {
+                                    if (!all_zero[t] and !all_inf[t]) row[t] = o_all[t * c.ny + iy];
+                                }
+                            }
                         }
                     }
                 }
@@ -474,7 +496,7 @@ pub fn computeSquaredEdtInto(
         if (oom.load(.acquire)) return error.OutOfMemory;
     }
 
-    // Pass 3: exact 1D parabola envelope along X (parallel over Y slices).
+    // Pass 3: exact 1D parabola envelope along X (parallel over Y slices, tiled along Z for cache-line utilization).
     if (nx > 1) {
         var oom = std.atomic.Value(bool).init(false);
         const PassX = struct {
@@ -486,9 +508,10 @@ pub fn computeSquaredEdtInto(
             oom: *std.atomic.Value(bool),
 
             fn run(c: @This(), start_iy: usize, end_iy: usize) void {
+                const tile_z = 16;
                 const stack_cap = 256;
-                var stack_g: [stack_cap]u32 = undefined;
-                var stack_o: [stack_cap]u32 = undefined;
+                var stack_g: [tile_z * stack_cap]u32 = undefined;
+                var stack_o: [tile_z * stack_cap]u32 = undefined;
                 var stack_s: [stack_cap]i64 = undefined;
                 var stack_t: [stack_cap]i64 = undefined;
 
@@ -503,15 +526,15 @@ pub fn computeSquaredEdtInto(
                     if (heap_t.len > 0) c.allocator.free(heap_t);
                 }
 
-                const g_buf: []u32 = if (c.nx <= stack_cap) stack_g[0..c.nx] else blk: {
-                    heap_g = c.allocator.alloc(u32, c.nx) catch {
+                const g_all: []u32 = if (c.nx <= stack_cap) stack_g[0 .. tile_z * c.nx] else blk: {
+                    heap_g = c.allocator.alloc(u32, tile_z * c.nx) catch {
                         c.oom.store(true, .release);
                         return;
                     };
                     break :blk heap_g;
                 };
-                const o_buf: []u32 = if (c.nx <= stack_cap) stack_o[0..c.nx] else blk: {
-                    heap_o = c.allocator.alloc(u32, c.nx) catch {
+                const o_all: []u32 = if (c.nx <= stack_cap) stack_o[0 .. tile_z * c.nx] else blk: {
+                    heap_o = c.allocator.alloc(u32, tile_z * c.nx) catch {
                         c.oom.store(true, .release);
                         return;
                     };
@@ -535,14 +558,33 @@ pub fn computeSquaredEdtInto(
                 const stride_x = c.ny * c.nz;
                 for (start_iy..end_iy) |iy| {
                     const y_off = iy * c.nz;
-                    for (0..c.nz) |iz| {
-                        const base = y_off + iz;
+                    var iz0: usize = 0;
+                    while (iz0 < c.nz) : (iz0 += tile_z) {
+                        const tz = @min(tile_z, c.nz - iz0);
+                        var all_zero: [tile_z]bool = @splat(true);
+                        var all_inf: [tile_z]bool = @splat(true);
                         for (0..c.nx) |ix| {
-                            g_buf[ix] = c.out[ix * stride_x + base];
+                            const row = c.out[ix * stride_x + y_off + iz0 ..][0..tz];
+                            for (0..tz) |t| {
+                                const v = row[t];
+                                g_all[t * c.nx + ix] = v;
+                                if (v != 0) all_zero[t] = false;
+                                if (v < edt_inf) all_inf[t] = false;
+                            }
                         }
-                        edt1dExact(g_buf, o_buf, s_buf, t_buf);
-                        for (0..c.nx) |ix| {
-                            c.out[ix * stride_x + base] = o_buf[ix];
+                        var any_active = false;
+                        for (0..tz) |t| {
+                            if (all_zero[t] or all_inf[t]) continue;
+                            any_active = true;
+                            edt1dExact(g_all[t * c.nx ..][0..c.nx], o_all[t * c.nx ..][0..c.nx], s_buf, t_buf);
+                        }
+                        if (any_active) {
+                            for (0..c.nx) |ix| {
+                                const row = c.out[ix * stride_x + y_off + iz0 ..][0..tz];
+                                for (0..tz) |t| {
+                                    if (!all_zero[t] and !all_inf[t]) row[t] = o_all[t * c.nx + ix];
+                                }
+                            }
                         }
                     }
                 }
@@ -562,7 +604,8 @@ pub fn computeSquaredEdtInto(
 
 /// Restrict a binary solvent mask to voxels 6-connected to the outer boundary
 /// faces of the grid (excluding isolated interior voids unreachable by an
-/// exterior probe).
+/// exterior probe). Uses a 1-voxel padded sentinel halo so the 6-neighbor BFS
+/// executes with zero bounds checks, zero integer divisions, and zero reallocations.
 pub fn markExteriorConnected(
     allocator: Allocator,
     grid: VoxelGrid,
@@ -575,82 +618,145 @@ pub fn markExteriorConnected(
     @memset(out_exterior, 0);
     if (total == 0) return;
 
-    var queue: std.ArrayList(u32) = .empty;
-    defer queue.deinit(allocator);
+    const nx: usize = grid.nx;
+    const ny: usize = grid.ny;
+    const nz: usize = grid.nz;
+    const pnx = nx + 2;
+    const pny = ny + 2;
+    const pnz = nz + 2;
+    const pnyz = pny * pnz;
+    const ptotal = pnx * pnyz;
 
-    const nx = grid.nx;
-    const ny = grid.ny;
-    const nz = grid.nz;
+    // Padded state: 0 = unvisited open voxel, 1 = closed/halo/already-visited, 2 = exterior-visited.
+    const state = try allocator.alloc(u8, ptotal);
+    defer allocator.free(state);
+    @memset(state, 1);
 
-    // Seed all 6 boundary faces where `open_mask != 0`.
-    for (0..nx) |ix_u| {
-        const ix: u32 = @intCast(ix_u);
-        for (0..ny) |iy_u| {
-            const iy: u32 = @intCast(iy_u);
-            for (0..nz) |iz_u| {
-                const iz: u32 = @intCast(iz_u);
-                if (ix != 0 and ix + 1 != nx and iy != 0 and iy + 1 != ny and iz != 0 and iz + 1 != nz) continue;
-                const fi = grid.flatIndex(ix, iy, iz);
-                if (open_mask[fi] != 0 and out_exterior[fi] == 0) {
-                    out_exterior[fi] = 1;
-                    try queue.append(allocator, @intCast(fi));
-                }
+    for (0..nx) |ix| {
+        const src_x = ix * ny * nz;
+        const dst_x = (ix + 1) * pnyz;
+        for (0..ny) |iy| {
+            const src_row = open_mask[src_x + iy * nz ..][0..nz];
+            const dst_row = state[dst_x + (iy + 1) * pnz + 1 ..][0..nz];
+            for (src_row, dst_row) |m, *st| {
+                if (m != 0) st.* = 0;
             }
         }
     }
 
-    const nyz: usize = @as(usize, ny) * @as(usize, nz);
+    const queue = try allocator.alloc(u32, total);
+    defer allocator.free(queue);
+    var tail: usize = 0;
+
+    // Seed all 6 boundary faces directly without scanning interior voxels.
+    const pushIfOpen = struct {
+        inline fn apply(st: []u8, q: []u32, t: *usize, pi: usize) void {
+            if (st[pi] == 0) {
+                st[pi] = 2;
+                q[t.*] = @intCast(pi);
+                t.* += 1;
+            }
+        }
+    }.apply;
+
+    // X = 0 and X = nx - 1 faces.
+    for (0..ny) |iy| {
+        const row0 = 1 * pnyz + (iy + 1) * pnz + 1;
+        const row1 = nx * pnyz + (iy + 1) * pnz + 1;
+        for (0..nz) |iz| {
+            pushIfOpen(state, queue, &tail, row0 + iz);
+            pushIfOpen(state, queue, &tail, row1 + iz);
+        }
+    }
+    // Y = 0 and Y = ny - 1 faces (remaining interior X).
+    if (nx > 2) {
+        for (1..nx - 1) |ix| {
+            const xb = (ix + 1) * pnyz;
+            const row0 = xb + 1 * pnz + 1;
+            const row1 = xb + ny * pnz + 1;
+            for (0..nz) |iz| {
+                pushIfOpen(state, queue, &tail, row0 + iz);
+                pushIfOpen(state, queue, &tail, row1 + iz);
+            }
+        }
+    }
+    // Z = 0 and Z = nz - 1 faces (remaining interior X, Y).
+    if (nx > 2 and ny > 2) {
+        for (1..nx - 1) |ix| {
+            const xb = (ix + 1) * pnyz;
+            for (1..ny - 1) |iy| {
+                const yb = xb + (iy + 1) * pnz;
+                pushIfOpen(state, queue, &tail, yb + 1);
+                pushIfOpen(state, queue, &tail, yb + nz);
+            }
+        }
+    }
+
     var head: usize = 0;
-    while (head < queue.items.len) : (head += 1) {
-        const cur: usize = queue.items[head];
-        const c = grid.coordsFromIndex(cur);
-        const ix = c[0];
-        const iy = c[1];
-        const iz = c[2];
+    while (head < tail) : (head += 1) {
+        const cur: usize = queue[head];
+        const n0 = cur - pnyz;
+        if (state[n0] == 0) {
+            state[n0] = 2;
+            queue[tail] = @intCast(n0);
+            tail += 1;
+        }
+        const n1 = cur + pnyz;
+        if (state[n1] == 0) {
+            state[n1] = 2;
+            queue[tail] = @intCast(n1);
+            tail += 1;
+        }
+        const n2 = cur - pnz;
+        if (state[n2] == 0) {
+            state[n2] = 2;
+            queue[tail] = @intCast(n2);
+            tail += 1;
+        }
+        const n3 = cur + pnz;
+        if (state[n3] == 0) {
+            state[n3] = 2;
+            queue[tail] = @intCast(n3);
+            tail += 1;
+        }
+        const n4 = cur - 1;
+        if (state[n4] == 0) {
+            state[n4] = 2;
+            queue[tail] = @intCast(n4);
+            tail += 1;
+        }
+        const n5 = cur + 1;
+        if (state[n5] == 0) {
+            state[n5] = 2;
+            queue[tail] = @intCast(n5);
+            tail += 1;
+        }
+    }
 
-        if (ix > 0) {
-            const ni = cur - nyz;
-            if (open_mask[ni] != 0 and out_exterior[ni] == 0) {
-                out_exterior[ni] = 1;
-                try queue.append(allocator, @intCast(ni));
-            }
-        }
-        if (ix + 1 < nx) {
-            const ni = cur + nyz;
-            if (open_mask[ni] != 0 and out_exterior[ni] == 0) {
-                out_exterior[ni] = 1;
-                try queue.append(allocator, @intCast(ni));
-            }
-        }
-        if (iy > 0) {
-            const ni = cur - @as(usize, nz);
-            if (open_mask[ni] != 0 and out_exterior[ni] == 0) {
-                out_exterior[ni] = 1;
-                try queue.append(allocator, @intCast(ni));
-            }
-        }
-        if (iy + 1 < ny) {
-            const ni = cur + @as(usize, nz);
-            if (open_mask[ni] != 0 and out_exterior[ni] == 0) {
-                out_exterior[ni] = 1;
-                try queue.append(allocator, @intCast(ni));
-            }
-        }
-        if (iz > 0) {
-            const ni = cur - 1;
-            if (open_mask[ni] != 0 and out_exterior[ni] == 0) {
-                out_exterior[ni] = 1;
-                try queue.append(allocator, @intCast(ni));
-            }
-        }
-        if (iz + 1 < nz) {
-            const ni = cur + 1;
-            if (open_mask[ni] != 0 and out_exterior[ni] == 0) {
-                out_exterior[ni] = 1;
-                try queue.append(allocator, @intCast(ni));
+    for (0..nx) |ix| {
+        const src_x = (ix + 1) * pnyz;
+        const dst_x = ix * ny * nz;
+        for (0..ny) |iy| {
+            const src_row = state[src_x + (iy + 1) * pnz + 1 ..][0..nz];
+            const dst_row = out_exterior[dst_x + iy * nz ..][0..nz];
+            for (src_row, dst_row) |st, *dst| {
+                if (st == 2) dst.* = 1;
             }
         }
     }
+}
+
+/// Exact integer squared-voxel threshold `T` such that `d2 * h^2 > r^2` iff `d2 >= edt_inf or d2 > T`.
+inline fn maxInsideSquaredVoxels(radius: f64, spacing: f64) u32 {
+    const h2 = spacing * spacing;
+    const r2 = radius * radius;
+    const ratio = r2 / h2;
+    if (!std.math.isFinite(ratio) or ratio >= @as(f64, @floatFromInt(edt_inf - 1))) return edt_inf - 1;
+    var thr: u32 = @intFromFloat(@floor(ratio));
+    // Guard floating-point rounding boundary so `(d2 * h2 > r2)` is bit-exact.
+    while (thr + 1 < edt_inf and @as(f64, @floatFromInt(thr + 1)) * h2 <= r2) : (thr += 1) {}
+    while (thr > 0 and @as(f64, @floatFromInt(thr)) * h2 > r2) : (thr -= 1) {}
+    return thr;
 }
 
 /// Morphological closing `C_R(P) = (P ⊕ S(R)) ⊖ S(R)` computed from an
@@ -683,14 +789,11 @@ pub fn morphologicalCloseFromEdt(
     std.debug.assert(scratch_edt.len == total);
     if (total == 0) return;
 
-    const h2 = grid.spacing * grid.spacing;
-    const r2 = radius * radius;
+    const max_in_d2 = maxInsideSquaredVoxels(radius, grid.spacing);
 
     // Build complement of dilated set: ~D = { x | dist(x, P) > R }.
-    for (0..total) |i| {
-        const d2_vox = protein_edt_sq[i];
-        const outside_dilated = (d2_vox >= edt_inf) or (@as(f64, @floatFromInt(d2_vox)) * h2 > r2);
-        scratch_mask[i] = if (outside_dilated) 1 else 0;
+    for (protein_edt_sq, scratch_mask) |d2_vox, *dst| {
+        dst.* = if (d2_vox > max_in_d2) 1 else 0;
     }
 
     const seed_mask: []const u8 = if (exterior_only) blk: {
@@ -703,11 +806,140 @@ pub fn morphologicalCloseFromEdt(
     try computeSquaredEdtInto(allocator, grid, seed_mask, n_threads, scratch_edt);
 
     // Erode: x in C_R(P) iff dist(x, ~D) > R.
-    for (0..total) |i| {
-        const d2_vox = scratch_edt[i];
-        const inside_closed = (d2_vox >= edt_inf) or (@as(f64, @floatFromInt(d2_vox)) * h2 > r2);
-        out_closed[i] = if (inside_closed) 1 else 0;
+    for (scratch_edt, out_closed) |d2_vox, *dst| {
+        dst.* = if (d2_vox > max_in_d2) 1 else 0;
     }
+}
+
+/// Compute exact continuous clearance `min_i (||p - c_i|| - r_i^vdw)` for every
+/// voxel in `voxels` in parallel using a 2-tier `AutoGrid` (tight 3.5 A clearance
+/// fast path with squared-distance culling before `@sqrt`, falling back to a
+/// wider grid only for rare deep-chamber voxels > 3.5 A from all walls).
+pub fn computeExactClearance(
+    allocator: Allocator,
+    grid: VoxelGrid,
+    atoms: sv.StructureView,
+    voxels: []const u32,
+    max_search_clearance: f64,
+    n_threads: u32,
+) Allocator.Error![]f64 {
+    const out = try allocator.alloc(f64, voxels.len);
+    errdefer allocator.free(out);
+    if (voxels.len == 0) return out;
+
+    const n = atoms.atomCount();
+    if (n == 0) {
+        @memset(out, std.math.inf(f64));
+        return out;
+    }
+
+    const atom_coords = try allocator.alloc([3]f64, n);
+    defer allocator.free(atom_coords);
+    const atom_vdw = try allocator.alloc(f64, n);
+    defer allocator.free(atom_vdw);
+    var max_vdw: f64 = default_vdw_radius;
+    for (0..n) |i| {
+        atom_coords[i] = atoms.pos(i);
+        const r = if (atoms.vdw_radius[i] > 0.0) atoms.vdw_radius[i] else default_vdw_radius;
+        atom_vdw[i] = r;
+        max_vdw = @max(max_vdw, r);
+    }
+
+    const fast_clear_limit: f64 = 3.5;
+    var small_grid = try spatial.AutoGrid.init(allocator, atom_coords, max_vdw + fast_clear_limit);
+    defer if (small_grid) |*g| g.deinit(allocator);
+    var wide_grid = if (max_search_clearance > fast_clear_limit)
+        try spatial.AutoGrid.init(allocator, atom_coords, max_vdw + max_search_clearance + 1.0)
+    else
+        null;
+    defer if (wide_grid) |*g| g.deinit(allocator);
+
+    const Ctx = struct {
+        grid: VoxelGrid,
+        atom_coords: []const [3]f64,
+        atom_vdw: []const f64,
+        max_vdw: f64,
+        fast_limit: f64,
+        small_grid: ?*const spatial.AutoGrid,
+        wide_grid: ?*const spatial.AutoGrid,
+        voxels: []const u32,
+        out: []f64,
+
+        inline fn evalGrid(
+            c: @This(),
+            p: [3]f64,
+            g: *const spatial.AutoGrid,
+        ) ?f64 {
+            var it = g.neighbors(p) orelse return null;
+            var min_c: f64 = std.math.inf(f64);
+            var upper_sq: f64 = std.math.inf(f64);
+            while (it.next()) |ai| {
+                const a = c.atom_coords[ai];
+                const dx = p[0] - a[0];
+                const dy = p[1] - a[1];
+                const dz = p[2] - a[2];
+                const d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 >= upper_sq) continue;
+                const clear = @sqrt(d2) - c.atom_vdw[ai];
+                if (clear < min_c) {
+                    min_c = clear;
+                    const u = min_c + c.max_vdw;
+                    upper_sq = if (u > 0.0) u * u else 0.0;
+                }
+            }
+            return if (std.math.isFinite(min_c)) min_c else null;
+        }
+
+        fn run(c: @This(), start: usize, end: usize) void {
+            for (start..end) |i| {
+                const p = c.grid.voxelCenterFromIndex(c.voxels[i]);
+                if (c.small_grid) |sg| {
+                    if (c.evalGrid(p, sg)) |mc| {
+                        if (mc <= c.fast_limit) {
+                            c.out[i] = mc;
+                            continue;
+                        }
+                    }
+                }
+                if (c.wide_grid) |wg| {
+                    if (c.evalGrid(p, wg)) |mc| {
+                        c.out[i] = mc;
+                        continue;
+                    }
+                }
+                var min_c: f64 = std.math.inf(f64);
+                var upper_sq: f64 = std.math.inf(f64);
+                for (c.atom_coords, c.atom_vdw) |a, r| {
+                    const dx = p[0] - a[0];
+                    const dy = p[1] - a[1];
+                    const dz = p[2] - a[2];
+                    const d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 >= upper_sq) continue;
+                    const clear = @sqrt(d2) - r;
+                    if (clear < min_c) {
+                        min_c = clear;
+                        const u = min_c + c.max_vdw;
+                        upper_sq = if (u > 0.0) u * u else 0.0;
+                    }
+                }
+                c.out[i] = min_c;
+            }
+        }
+    };
+
+    try runParallel(allocator, voxels.len, n_threads, Ctx{
+        .grid = grid,
+        .atom_coords = atom_coords,
+        .atom_vdw = atom_vdw,
+        .max_vdw = max_vdw,
+        .fast_limit = fast_clear_limit,
+        .small_grid = if (small_grid) |*g| g else null,
+        .wide_grid = if (wide_grid) |*g| g else null,
+        .voxels = voxels,
+        .out = out,
+    }, Ctx.run);
+
+    return out;
 }
 
 /// Standalone two-pass morphological closing `C_R(P) = (P ⊕ S(R)) ⊖ S(R)` on a binary mask.

@@ -742,27 +742,28 @@ fn calcShapeMetrics(
     var depth_sum: f64 = 0.0;
     if (mouths.len > 0) {
         for (points) |p| {
-            var dmin: f64 = std.math.inf(f64);
+            var dmin_sq: f64 = std.math.inf(f64);
             for (mouths) |m| {
                 const dx = p[0] - m.center[0];
                 const dy = p[1] - m.center[1];
                 const dz = p[2] - m.center[2];
-                dmin = @min(dmin, @sqrt(dx * dx + dy * dy + dz * dz));
+                dmin_sq = @min(dmin_sq, dx * dx + dy * dy + dz * dz);
             }
+            const dmin = @sqrt(dmin_sq);
             depth_max = @max(depth_max, dmin);
             depth_sum += dmin;
         }
     } else if (lining_atoms.len > 0) {
         for (points) |p| {
-            var dmin: f64 = std.math.inf(f64);
+            var dmin_sq: f64 = std.math.inf(f64);
             for (lining_atoms) |ai| {
-                const a = atoms.pos(ai);
-                const dx = p[0] - a[0];
-                const dy = p[1] - a[1];
-                const dz = p[2] - a[2];
-                dmin = @min(dmin, @sqrt(dx * dx + dy * dy + dz * dz));
+                const dx = p[0] - atoms.x[ai];
+                const dy = p[1] - atoms.y[ai];
+                const dz = p[2] - atoms.z[ai];
+                dmin_sq = @min(dmin_sq, dx * dx + dy * dy + dz * dz);
             }
-            if (std.math.isFinite(dmin)) {
+            if (std.math.isFinite(dmin_sq)) {
+                const dmin = @sqrt(dmin_sq);
                 depth_max = @max(depth_max, dmin);
                 depth_sum += dmin;
             }

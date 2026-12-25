@@ -4,6 +4,7 @@ const std = @import("std");
 const params_mod = @import("../model/params.zig");
 const candidate = @import("../model/candidate.zig");
 
+pub const calibrated = @import("calibrated.zig");
 pub const fpocket = @import("fpocket.zig");
 pub const sitemap = @import("sitemap.zig");
 pub const autosite = @import("autosite.zig");
@@ -25,6 +26,7 @@ pub fn scorePocketsWithParams(
     params: params_mod.PipelineParams,
 ) !void {
     switch (params.scorer) {
+        .calibrated => calibrated.scorePockets(pockets),
         .fpocket => try fpocket.scorePockets(allocator, pockets),
         .geometric => scoreGeometric(pockets),
         .druggability => scoreDruggability(pockets),

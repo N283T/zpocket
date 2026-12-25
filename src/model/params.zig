@@ -59,6 +59,7 @@ pub const DetectorKind = enum {
 
 /// Pluggable pocket scoring / ranking model.
 pub const ScorerKind = enum {
+    calibrated,
     fpocket,
     geometric,
     druggability,
@@ -69,6 +70,7 @@ pub const ScorerKind = enum {
 
     pub fn name(self: ScorerKind) []const u8 {
         return switch (self) {
+            .calibrated => "calibrated",
             .fpocket => "fpocket",
             .geometric => "geometric",
             .druggability => "druggability",
@@ -80,6 +82,7 @@ pub const ScorerKind = enum {
     }
 
     pub fn fromString(s: []const u8) ?ScorerKind {
+        if (std.ascii.eqlIgnoreCase(s, "calibrated") or std.ascii.eqlIgnoreCase(s, "zscore") or std.ascii.eqlIgnoreCase(s, "z-score") or std.ascii.eqlIgnoreCase(s, "z_score")) return .calibrated;
         if (std.ascii.eqlIgnoreCase(s, "fpocket")) return .fpocket;
         if (std.ascii.eqlIgnoreCase(s, "geometric")) return .geometric;
         if (std.ascii.eqlIgnoreCase(s, "druggability")) return .druggability;
@@ -91,16 +94,12 @@ pub const ScorerKind = enum {
     }
 };
 
-/// Default scorer paired with a detector when `--scorer` is not explicitly overridden.
+/// Default scorer paired with a detector when `--scorer` is omitted or set to `auto`.
+/// Uses the zero-leakage calibrated scale-free scorer (`.calibrated` / `zscore` + `zdrug`);
+/// pass `--scorer fpocket` explicitly for exact legacy fpocket parity.
 pub fn defaultScorerForDetector(detector: DetectorKind) ScorerKind {
-    return switch (detector) {
-        .alpha_sphere => .fpocket,
-        .autosite, .energy_probe => .autosite,
-        .sitemap => .sitemap,
-        .qsitefinder => .energy,
-        .topofield => .topofield,
-        .castp, .grid_ray, .ligsite, .pocketpicker, .dual_probe, .ghecom, .kvfinder, .consensus => .geometric,
-    };
+    _ = detector;
+    return .calibrated;
 }
 
 /// How pocket volume was computed.
@@ -158,7 +157,7 @@ pub const AlphaSphereParams = struct {
 /// Parameters controlling LIGSITE 7-direction PSP pocket detection.
 pub const LigsiteParams = struct {
     grid_spacing: f64 = 1.0,
-    psp_threshold: u16 = 5,
+    psp_threshold: u16 = 6,
     min_voxels: u32 = 15,
     min_volume: f64 = 15.0,
     grid_padding: f64 = 4.0,
@@ -181,7 +180,7 @@ pub const PocketPickerParams = struct {
     surface_shell_distance: f64 = 4.5,
     ray_length: f64 = 10.0,
     corridor_width: f64 = 0.9,
-    min_buriedness: u16 = 16,
+    min_buriedness: u16 = 20,
     max_buriedness: u16 = 26,
     min_voxels: u32 = 15,
     min_volume: f64 = 15.0,
@@ -208,6 +207,8 @@ pub const GhecomParams = struct {
     r_min: f64 = 1.4,
     probe_radii: [8]f64 = .{ 2.0, 2.8, 4.0, 5.6, 8.0, 0.0, 0.0, 0.0 },
     n_probes: u8 = 5,
+    /// Maximum `R_inaccess` (A) kept for pocket cores to trim shallow exposed surface films.
+    max_r_inaccess: f64 = 6.0,
     min_volume: f64 = 20.0,
     lining_margin: f64 = 2.8,
 
@@ -226,6 +227,7 @@ pub const GhecomParams = struct {
             if (!std.math.isFinite(r) or r <= prev) return error.InvalidParams;
             prev = r;
         }
+        if (!std.math.isFinite(self.max_r_inaccess) or self.max_r_inaccess <= self.r_min) return error.InvalidParams;
         if (!std.math.isFinite(self.min_volume) or self.min_volume < 0.0) return error.InvalidParams;
         if (!std.math.isFinite(self.lining_margin) or self.lining_margin <= 0.0) return error.InvalidParams;
     }
@@ -415,13 +417,15 @@ pub const TopoFieldParams = struct {
 
 /// Parameters controlling Multi-Detector Consensus Mode (`--method consensus`).
 pub const ConsensusParams = struct {
-    /// Orthogonal detector panel (default: alpha_sphere + castp + ghecom + autosite).
-    panel: [8]DetectorKind = .{ .alpha_sphere, .castp, .ghecom, .autosite, .alpha_sphere, .alpha_sphere, .alpha_sphere, .alpha_sphere },
+    /// Orthogonal non-percolating detector panel (default: alpha_sphere + castp + sitemap + topofield).
+    panel: [8]DetectorKind = .{ .alpha_sphere, .castp, .sitemap, .topofield, .alpha_sphere, .alpha_sphere, .alpha_sphere, .alpha_sphere },
     n_panel: u8 = 4,
-    /// Maximum centroid distance (A) for spatial pocket overlap merging.
+    /// Maximum centroid distance (A) for spatial pocket overlap merging against cluster anchor.
     centroid_distance: f64 = 4.0,
-    /// Minimum lining-residue Jaccard index to merge overlapping pockets.
-    min_residue_jaccard: f64 = 0.25,
+    /// Minimum lining-residue Jaccard index to merge overlapping pockets against cluster anchor.
+    min_residue_jaccard: f64 = 0.35,
+    /// Giant-pocket guard: ignore member pockets exceeding this many lining residues.
+    max_lining_residues: u32 = 80,
     /// Minimum detector agreement count required to emit a consensus pocket.
     min_agreement: u32 = 1,
 
@@ -435,6 +439,7 @@ pub const ConsensusParams = struct {
         if (self.n_panel == 0 or self.n_panel > 8) return error.InvalidParams;
         if (!std.math.isFinite(self.centroid_distance) or self.centroid_distance < 0.0) return error.InvalidParams;
         if (!std.math.isFinite(self.min_residue_jaccard) or self.min_residue_jaccard < 0.0 or self.min_residue_jaccard > 1.0) return error.InvalidParams;
+        if (self.max_lining_residues == 0) return error.InvalidParams;
         if (self.min_agreement == 0) return error.InvalidParams;
     }
 };
@@ -442,7 +447,7 @@ pub const ConsensusParams = struct {
 /// Top-level pipeline parameters.
 pub const PipelineParams = struct {
     detector: DetectorKind = .alpha_sphere,
-    scorer: ScorerKind = .fpocket,
+    scorer: ScorerKind = .calibrated,
     alpha_sphere: AlphaSphereParams = .{},
     castp: CastpParams = .{},
     ligsite: LigsiteParams = .{},
@@ -477,7 +482,7 @@ test "PipelineParams defaults and validation" {
     const p = PipelineParams{};
     try p.validate();
     try std.testing.expectEqual(DetectorKind.alpha_sphere, p.detector);
-    try std.testing.expectEqual(ScorerKind.fpocket, p.scorer);
+    try std.testing.expectEqual(ScorerKind.calibrated, p.scorer);
 
     const bad = PipelineParams{ .alpha_sphere = .{ .min_alpha_radius = 10.0, .max_alpha_radius = 3.0 } };
     try std.testing.expectError(error.InvalidParams, bad.validate());
@@ -502,6 +507,8 @@ test "DetectorKind and ScorerKind string parsing" {
     try std.testing.expectEqual(DetectorKind.topofield, DetectorKind.fromString("topofield").?);
     try std.testing.expectEqual(@as(?DetectorKind, null), DetectorKind.fromString("unknown"));
 
+    try std.testing.expectEqual(ScorerKind.calibrated, ScorerKind.fromString("calibrated").?);
+    try std.testing.expectEqual(ScorerKind.calibrated, ScorerKind.fromString("zscore").?);
     try std.testing.expectEqual(ScorerKind.fpocket, ScorerKind.fromString("fpocket").?);
     try std.testing.expectEqual(ScorerKind.sitemap, ScorerKind.fromString("sitemap").?);
     try std.testing.expectEqual(ScorerKind.autosite, ScorerKind.fromString("autosite").?);

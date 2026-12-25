@@ -25,6 +25,7 @@ const sv = @import("../model/structure_view.zig");
 const params_mod = @import("../model/params.zig");
 const candidate = @import("../model/candidate.zig");
 const vg = @import("../geom/voxel_grid.zig");
+const watershed = @import("../geom/watershed.zig");
 const timing_mod = @import("../timing.zig");
 
 /// Run GHECOM multiscale morphological closing pocket detection on `atoms`.
@@ -39,7 +40,15 @@ pub fn detectGhecom(
 
     const probes = params.probes();
     if (probes.len == 0) return try allocator.alloc(candidate.PocketCandidate, 0);
-    const r_max = probes[probes.len - 1];
+    // Determine effective probe ladder bounded by `max_r_inaccess` to prevent
+    // shallow high-R_inaccess surface films from percolating around the protein.
+    var n_eff_probes: usize = 0;
+    for (probes) |rk| {
+        if (rk <= params.max_r_inaccess) n_eff_probes += 1;
+    }
+    if (n_eff_probes == 0) n_eff_probes = 1;
+    const eff_probes = probes[0..n_eff_probes];
+    const r_max = eff_probes[eff_probes.len - 1];
 
     var lap = timing_mod.Lap.start(timing);
     const padding = r_max + 2.0 * params.grid_spacing;
@@ -81,7 +90,7 @@ pub fn detectGhecom(
         scratch_edt,
     );
 
-    // Evaluate probe ladder R_1 < R_2 < ... < R_M and record per-voxel R_inaccess(x).
+    // Evaluate probe ladder R_1 < R_2 < ... <= max_r_inaccess and record per-voxel R_inaccess(x).
     const r_inaccess_grid = try allocator.alloc(f64, total);
     defer allocator.free(r_inaccess_grid);
     @memset(r_inaccess_grid, 0.0);
@@ -90,7 +99,7 @@ pub fn detectGhecom(
     defer allocator.free(pocket_mask);
     @memset(pocket_mask, 0);
 
-    for (probes) |rk| {
+    for (eff_probes) |rk| {
         try vg.morphologicalCloseFromEdt(
             allocator,
             grid,
@@ -115,38 +124,56 @@ pub fn detectGhecom(
     }
 
     // Restrict pocket cores to water-accessible space (dist(x, P) > R_min) so
-    // sub-1.4 A exterior surface-dimple skins cannot bridge distinct pockets
-    // around the outside of a protein (Kawabata 2010), then re-expand each
-    // cluster's core by R_min within `pocket_mask` (morphological opening
-    // O_{R_min}) to recover exact SES cavity volume without merging clusters.
+    // sub-1.4 A exterior surface-dimple skins cannot bridge distinct pockets,
+    // split cores at steric necks via persistence-guided watershed on exact
+    // continuous clearance, then re-expand each sub-pocket core by R_min within
+    // `pocket_mask` to recover exact SES cavity volume without merging clusters.
     const h2 = grid.spacing * grid.spacing;
     const r_min_sq = params.r_min * params.r_min;
     const core_mask = scratch_mask;
+    var core_dom: std.ArrayList(u32) = .empty;
+    defer core_dom.deinit(allocator);
     for (0..total) |i| {
         const d2 = protein_edt_sq[i];
         const fits_small = (d2 >= vg.edt_inf) or (@as(f64, @floatFromInt(d2)) * h2 > r_min_sq);
-        core_mask[i] = if (pocket_mask[i] != 0 and fits_small) 1 else 0;
+        const is_core = (pocket_mask[i] != 0 and fits_small);
+        core_mask[i] = if (is_core) 1 else 0;
+        if (is_core) try core_dom.append(allocator, @intCast(i));
     }
 
-    var core_cc = try vg.labelConnectedComponents(allocator, grid, core_mask, .conn26);
-    defer core_cc.deinit();
+    const core_rclear = try vg.computeExactClearance(allocator, grid, atoms, core_dom.items, r_max, n_threads);
+    defer allocator.free(core_rclear);
 
-    // Assign non-core boundary voxels in `pocket_mask` within R_min of a core
-    // component to their nearest core component (deterministic BFS flood up to R_min).
-    const final_labels = try allocator.dupe(u32, core_cc.labels);
+    var ws = try watershed.decompose(allocator, grid, core_dom.items, core_rclear, .{
+        .tau_pers = 0.65,
+        .eta_max = 0.78,
+        .v_min_sub = 15.0,
+        .enable_split = true,
+    });
+    defer ws.deinit();
+
+    // Assign watershed sub-pocket labels (1..n_comp) to core voxels, then propagate
+    // into non-core boundary voxels in `pocket_mask` within R_min of core.
+    const final_labels = try allocator.alloc(u32, total);
     defer allocator.free(final_labels);
+    @memset(final_labels, 0);
 
-    const n_comp = core_cc.components.len;
+    const n_comp = ws.sub_pockets.len;
+    for (ws.sub_pockets, 0..) |sp, si| {
+        const lbl: u32 = @intCast(si + 1);
+        for (sp.dom_indices) |di| {
+            final_labels[core_dom.items[di]] = lbl;
+        }
+    }
+
     if (n_comp > 0) {
-        // Compute exact EDT from core_mask so only voxels within R_min of core
-        // are included, and propagate labels via deterministic ascending-radius
-        // multi-source BFS seeded from core voxels in ascending flat-index order.
         try vg.computeSquaredEdtInto(allocator, grid, core_mask, n_threads, scratch_edt);
 
         var bfs_q: std.ArrayList(u32) = .empty;
         defer bfs_q.deinit(allocator);
-        for (0..total) |i| {
-            if (final_labels[i] != 0) try bfs_q.append(allocator, @intCast(i));
+        try bfs_q.ensureTotalCapacity(allocator, core_dom.items.len);
+        for (core_dom.items) |vi| {
+            if (final_labels[vi] != 0) bfs_q.appendAssumeCapacity(vi);
         }
 
         var head: usize = 0;

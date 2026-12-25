@@ -36,7 +36,7 @@ const batch_usage_text =
     \\  --parquet <path>        Write flat Snappy Parquet summary table
     \\  --csv <path>            Write flat CSV summary table
     \\  --method <name>         Detector engine (default: alpha_sphere)
-    \\  --scorer <name>         Scoring model (default: fpocket)
+    \\  --scorer <name>         Scoring model (default: auto -> calibrated/zscore)
     \\  --threads <N>           Worker threads (default: auto CPU count)
     \\  -m, --min-radius <f64>  Min alpha sphere radius (default: 3.4)
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)
@@ -105,8 +105,13 @@ pub fn runBatch(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []co
         } else if (cli.eql(arg, "--scorer")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --scorer");
-            bp.pipeline_params.scorer = cli.parseScorer(raw_args[i]);
-            scorer_explicit = true;
+            if (cli.isAutoScorer(raw_args[i])) {
+                scorer_explicit = false;
+                bp.pipeline_params.scorer = cli.defaultScorerForDetector(bp.pipeline_params.detector);
+            } else {
+                bp.pipeline_params.scorer = cli.parseScorer(raw_args[i]);
+                scorer_explicit = true;
+            }
         } else if (cli.eql(arg, "--threads")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --threads");
@@ -143,6 +148,9 @@ pub fn runBatch(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []co
         }
     }
 
+    if (!scorer_explicit) {
+        bp.pipeline_params.scorer = cli.defaultScorerForDetector(bp.pipeline_params.detector);
+    }
     bp.pipeline_params.validate() catch cli.fatal("invalid pipeline parameters");
 
     var file_list: std.ArrayList([]u8) = .empty;

@@ -22,8 +22,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ztopo = @import("ztopo");
-const commons = @import("zbiokit_commons");
-const spatial = commons.spatial;
 const sv = @import("../model/structure_view.zig");
 const params_mod = @import("../model/params.zig");
 const candidate = @import("../model/candidate.zig");
@@ -115,39 +113,7 @@ fn rasterizeTet(
     }
 }
 
-/// Compute exact continuous clearance `min_i (||p - c_i|| - r_i^vdw)` at world point `p`.
-fn exactClearanceAtPoint(
-    p: [3]f64,
-    atoms: sv.StructureView,
-    clear_grid: ?*const spatial.AutoGrid,
-) f64 {
-    var min_c: f64 = std.math.inf(f64);
-    if (clear_grid) |g| {
-        if (g.neighbors(p)) |it_const| {
-            var it = it_const;
-            while (it.next()) |ai| {
-                const dx = p[0] - atoms.x[ai];
-                const dy = p[1] - atoms.y[ai];
-                const dz = p[2] - atoms.z[ai];
-                const r = if (atoms.vdw_radius[ai] > 0.0) atoms.vdw_radius[ai] else vg.default_vdw_radius;
-                const c = @sqrt(dx * dx + dy * dy + dz * dz) - r;
-                if (c < min_c) min_c = c;
-            }
-            if (std.math.isFinite(min_c)) return min_c;
-        }
-    }
-    for (0..atoms.atomCount()) |ai| {
-        const dx = p[0] - atoms.x[ai];
-        const dy = p[1] - atoms.y[ai];
-        const dz = p[2] - atoms.z[ai];
-        const r = if (atoms.vdw_radius[ai] > 0.0) atoms.vdw_radius[ai] else vg.default_vdw_radius;
-        const c = @sqrt(dx * dx + dy * dy + dz * dz) - r;
-        if (c < min_c) min_c = c;
-    }
-    return min_c;
-}
-
-/// Detect pockets using `TopoField` (Engine 6).
+/// Detect pockets using `TopoField` (Engine 6) with default physics settings from `params.ablation`.
 pub fn detect(
     allocator: Allocator,
     atoms: sv.StructureView,
@@ -155,10 +121,26 @@ pub fn detect(
     n_threads: u32,
     timing: ?*timing_mod.Timing,
 ) DetectError![]candidate.PocketCandidate {
+    return detectWithMode(allocator, atoms, params, params.effectiveFlags().enable_physics, n_threads, timing);
+}
+
+/// Detect pockets using `TopoField` with explicit control over whether Stage 3
+/// 3-probe Helmholtz physics is computed (skipped automatically under `--scorer calibrated`
+/// when `TF-A3` physics scores are not requested).
+pub fn detectWithMode(
+    allocator: Allocator,
+    atoms: sv.StructureView,
+    params: params_mod.TopoFieldParams,
+    compute_physics: bool,
+    n_threads: u32,
+    timing: ?*timing_mod.Timing,
+) DetectError![]candidate.PocketCandidate {
     const n = atoms.atomCount();
     if (n == 0) return &.{};
 
     const flags = params.effectiveFlags();
+    const run_physics = flags.enable_physics and compute_physics;
+    const need_multiscale_rinaccess = !flags.enable_physics;
     const r_max = params.closing_radii[params.closing_radii.len - 1];
     const padding = r_max + 2.0 * params.grid_spacing;
 
@@ -221,7 +203,10 @@ pub fn detect(
         }
     }
 
-    // ===== Stage 1b: Multiscale 3D-EDT Morphological Closing (5 scales) =====
+    // ===== Stage 1b: Exterior 3D-EDT Morphological Closing =====
+    // By closing monotonicity (`closing_mono_normed`), Union_{k} C_{R_k}^{ext}(P) = C_{R_max}^{ext}(P).
+    // When full multiscale `R_inaccess` is not needed for geometry-only `geomAffinity` ablations,
+    // a single exterior closing at `R_max` yields the exact cavity envelope ~5x faster!
     const m_prot = try vg.rasterizeAtoms(allocator, grid, atoms, 0.0);
     defer allocator.free(m_prot);
     const m_in = try vg.rasterizeAtoms(allocator, grid, atoms, params.r_min);
@@ -244,13 +229,33 @@ pub fn detect(
         const scratch_edt = try allocator.alloc(u32, total);
         defer allocator.free(scratch_edt);
 
-        // Scales are ascending; smallest R_k that closes voxel `g` is `R_inaccess(g)`.
-        for (params.closing_radii) |rk| {
+        if (need_multiscale_rinaccess) {
+            // Scales are ascending; smallest R_k that closes voxel `g` is `R_inaccess(g)`.
+            for (params.closing_radii) |rk| {
+                try vg.morphologicalCloseFromEdt(
+                    allocator,
+                    grid,
+                    prot_edt,
+                    rk,
+                    true,
+                    n_threads,
+                    closed,
+                    scratch_mask,
+                    scratch_ext,
+                    scratch_edt,
+                );
+                for (0..total) |gi| {
+                    if (closed[gi] != 0 and !std.math.isFinite(r_inaccess_grid[gi])) {
+                        r_inaccess_grid[gi] = rk;
+                    }
+                }
+            }
+        } else {
             try vg.morphologicalCloseFromEdt(
                 allocator,
                 grid,
                 prot_edt,
-                rk,
+                r_max,
                 true,
                 n_threads,
                 closed,
@@ -259,9 +264,7 @@ pub fn detect(
                 scratch_edt,
             );
             for (0..total) |gi| {
-                if (closed[gi] != 0 and !std.math.isFinite(r_inaccess_grid[gi])) {
-                    r_inaccess_grid[gi] = rk;
-                }
+                if (closed[gi] != 0) r_inaccess_grid[gi] = r_max;
             }
         }
     }
@@ -282,42 +285,8 @@ pub fn detect(
         return &.{};
     }
 
-    // Build AutoGrid over atoms for O(1) exact continuous clearance queries on D.
-    const atom_coords = try allocator.alloc([3]f64, n);
-    defer allocator.free(atom_coords);
-    var max_vdw: f64 = vg.default_vdw_radius;
-    for (0..n) |i| {
-        atom_coords[i] = atoms.pos(i);
-        const r = if (atoms.vdw_radius[i] > 0.0) atoms.vdw_radius[i] else vg.default_vdw_radius;
-        max_vdw = @max(max_vdw, r);
-    }
-    var clear_grid = try spatial.AutoGrid.init(allocator, atom_coords, max_vdw + r_max + 2.0);
-    defer if (clear_grid) |*g| g.deinit(allocator);
-
-    const raw_rclear = try allocator.alloc(f64, raw_dom.items.len);
+    const raw_rclear = try vg.computeExactClearance(allocator, grid, atoms, raw_dom.items, r_max, n_threads);
     defer allocator.free(raw_rclear);
-
-    const ClearCtx = struct {
-        grid: vg.VoxelGrid,
-        atoms: sv.StructureView,
-        clear_grid: ?*const spatial.AutoGrid,
-        raw_dom: []const u32,
-        out: []f64,
-
-        fn run(c: @This(), start: usize, end: usize) void {
-            for (start..end) |i| {
-                const p = c.grid.voxelCenterFromIndex(c.raw_dom[i]);
-                c.out[i] = exactClearanceAtPoint(p, c.atoms, c.clear_grid);
-            }
-        }
-    };
-    try vg.runParallel(allocator, raw_dom.items.len, n_threads, ClearCtx{
-        .grid = grid,
-        .atoms = atoms,
-        .clear_grid = if (clear_grid) |*g| g else null,
-        .raw_dom = raw_dom.items,
-        .out = raw_rclear,
-    }, ClearCtx.run);
 
     // Filter strictly to `r_clear >= r_min` (ascending grid_idx order preserved).
     var dom_voxels: std.ArrayList(u32) = .empty;
@@ -348,15 +317,16 @@ pub fn detect(
     if (ws.sub_pockets.len == 0) return &.{};
 
     // ===== Stage 3: Multi-Probe Physical Field + 42-Ray Burial on D =====
+    lap = timing_mod.Lap.start(timing);
     var field = try probe_field.evaluateDomain(allocator, grid, m_prot, atoms, dom_voxels.items, .{
         .l_burial = params.l_burial,
         .r_cut = params.r_cut,
         .enable_metals = flags.enable_metals,
-        .enable_physics = flags.enable_physics,
+        .enable_physics = run_physics,
     }, n_threads);
     defer field.deinit();
 
-    // If geometry-only ablation (`!enable_physics`), populate `field.phi` with `B_Omega^2 * a_geom`.
+    // If geometry-only ablation (`!flags.enable_physics`), populate `field.phi` with `B_Omega^2 * a_geom`.
     if (!flags.enable_physics) {
         for (dom_voxels.items, dom_rclear.items, 0..) |gidx, rc, di| {
             const b = field.burial[di];
@@ -535,6 +505,8 @@ pub fn detect(
         try out.append(allocator, cand);
     }
 
+    lap.mark(.pocket_assignment);
+    if (timing) |t| t.counts.atoms = atoms.atomCount();
     return out.toOwnedSlice(allocator);
 }
 

@@ -29,8 +29,9 @@ const usage_text =
     \\  --method <name>         Detector engine: alpha_sphere (default), castp, ligsite,
     \\                          pocketpicker, ghecom, kvfinder, autosite, sitemap,
     \\                          qsitefinder, topofield, consensus
-    \\  --scorer <name>         Scorer: fpocket, sitemap, autosite, topofield, geometric,
-    \\                          druggability, energy (default: matched to --method)
+    \\  --scorer <name>         Scorer: auto (default -> calibrated/zscore), calibrated (zscore),
+    \\                          fpocket (legacy exact parity), sitemap, autosite, topofield,
+    \\                          geometric, druggability, energy
     \\  --tunnels               Compute Voronoi dual-graph exit tunnels (CAVER/MOLE) in castp
     \\  --topofield-ablation <m> TopoField ablation: full (default), flow_only, geom_only,
     \\                          geom_split, uncapped, no_metals
@@ -47,8 +48,8 @@ const usage_text =
     \\  -n, --min-spheres <u32> Min spheres per pocket (default: 15)
     \\  --volume exact|mc       Pocket volume: exact union of spheres (default) or Monte Carlo
     \\  --grid-spacing <f64>    Grid spacing in A for voxel detectors (ligsite/pocketpicker/ghecom/kvfinder)
-    \\  --psp-threshold <u32>   LIGSITE PSP threshold 1..7 (default: 5)
-    \\  --min-buriedness <u32>  PocketPicker min buriedness 0..30 (default: 16)
+    \\  --psp-threshold <u32>   LIGSITE PSP threshold 1..7 (default: 6)
+    \\  --min-buriedness <u32>  PocketPicker min buriedness 0..30 (default: 20)
     \\  --max-buriedness <u32>  PocketPicker max buriedness 0..30 (default: 26)
     \\  --probe-in <f64>        Small probe radius in A for ghecom/kvfinder (default: 1.4)
     \\  --probe-out <f64>       Large probe radius in A for kvfinder (default: 4.0)
@@ -131,8 +132,13 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
         } else if (cli.eql(arg, "--scorer")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --scorer");
-            params.scorer = cli.parseScorer(args[i]);
-            scorer_explicit = true;
+            if (cli.isAutoScorer(args[i])) {
+                scorer_explicit = false;
+                params.scorer = cli.defaultScorerForDetector(params.detector);
+            } else {
+                params.scorer = cli.parseScorer(args[i]);
+                scorer_explicit = true;
+            }
         } else if (cli.eql(arg, "--export-vina")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --export-vina");

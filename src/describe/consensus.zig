@@ -1,11 +1,12 @@
 //! Multi-Detector Consensus Mode (`--method consensus`).
 //!
-//! Runs a fast orthogonal panel of pocket detectors (default: `alpha_sphere`,
-//! `castp`, `ghecom`, `autosite`, configurable via `ConsensusParams`), merges
-//! spatially overlapping pockets across distinct detectors via centroid distance
-//! OR lining-residue Jaccard overlap, and emits unified consensus pockets with
-//! detector agreement counts (`n_detectors`), per-detector votes, and reciprocal-
-//! rank-boosted consensus scores.
+//! Runs a high-precision orthogonal non-percolating panel of pocket detectors
+//! (default: `alpha_sphere`, `castp`, `sitemap`, `topofield`, configurable via
+//! `ConsensusParams`), ranks every member detector with the zero-leakage
+//! calibrated `zscore` scorer, filters giant percolating outlier pockets
+//! (`max_lining_residues`), and merges overlapping pockets across distinct
+//! detectors via non-chaining greedy anchor clustering (`centroid <= 4.0 A` OR
+//! `residue Jaccard >= 0.35`, at most one pocket per detector per cluster).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -20,29 +21,8 @@ const MemberPocket = struct {
     detector: params_mod.DetectorKind,
     rank_zero: usize,
     pocket_idx: usize,
+    score: f64,
 };
-
-fn ufFind(parent: []u32, x: u32) u32 {
-    var r = x;
-    while (parent[r] != r) r = parent[r];
-    var c = x;
-    while (parent[c] != r) {
-        const next = parent[c];
-        parent[c] = r;
-        c = next;
-    }
-    return r;
-}
-
-fn ufUnite(parent: []u32, a: u32, b: u32) void {
-    const ra = ufFind(parent, a);
-    const rb = ufFind(parent, b);
-    if (ra < rb) {
-        parent[rb] = ra;
-    } else if (rb < ra) {
-        parent[ra] = rb;
-    }
-}
 
 fn residueKeyEql(a: candidate.ResidueRef, b: candidate.ResidueRef) bool {
     return a.auth_seq_id == b.auth_seq_id and
@@ -75,7 +55,7 @@ fn centroidDistSq(a: [3]f64, b: [3]f64) f64 {
 }
 
 /// Execute the orthogonal detector panel and merge overlapping detections into
-/// ranked consensus pockets.
+/// ranked consensus pockets without transitive chaining.
 pub fn detectConsensus(
     allocator: Allocator,
     atoms: sv.StructureView,
@@ -124,22 +104,27 @@ pub fn detectConsensus(
         allocator.free(sub_results);
     }
 
-    // Run each detector in the orthogonal panel.
+    // Run each detector in the orthogonal panel, scored with calibrated `zscore`.
     var members: std.ArrayList(MemberPocket) = .empty;
     defer members.deinit(allocator);
 
+    const max_res = params.consensus.max_lining_residues;
     for (panel_list.items, 0..) |dk, pi| {
         var sub_p = params;
         sub_p.detector = dk;
-        sub_p.scorer = params_mod.defaultScorerForDetector(dk);
+        sub_p.scorer = .calibrated;
         const res = try pipeline.detectSinglePocketsTimed(allocator, atoms, sasa_atoms, sub_p, null);
         sub_results[pi] = res;
-        for (0..res.pockets.len) |ki| {
+        for (res.pockets, 0..) |pk, ki| {
+            // Giant-pocket guard: skip abnormal percolating outlier pockets.
+            if (pk.lining_residues.len > max_res) continue;
+            const sc = if (std.math.isFinite(pk.score)) pk.score else 0.0;
             try members.append(allocator, .{
                 .panel_idx = pi,
                 .detector = dk,
                 .rank_zero = ki,
                 .pocket_idx = ki,
+                .score = sc,
             });
         }
     }
@@ -155,47 +140,65 @@ pub fn detectConsensus(
         };
     }
 
-    // Build overlap graph across distinct detectors using Union-Find.
-    const n_mem = members.items.len;
-    const parent = try allocator.alloc(u32, n_mem);
-    defer allocator.free(parent);
-    for (0..n_mem) |i| parent[i] = @intCast(i);
+    // Sort candidate member pockets globally by descending calibrated score
+    // (tie-break by rank, then panel index, then pocket index) for deterministic
+    // non-chaining anchor clustering.
+    std.sort.block(MemberPocket, members.items, {}, struct {
+        fn lessThan(_: void, a: MemberPocket, b: MemberPocket) bool {
+            if (a.score != b.score) return a.score > b.score;
+            if (a.rank_zero != b.rank_zero) return a.rank_zero < b.rank_zero;
+            if (a.panel_idx != b.panel_idx) return a.panel_idx < b.panel_idx;
+            return a.pocket_idx < b.pocket_idx;
+        }
+    }.lessThan);
+
+    const Cluster = struct {
+        anchor: usize,
+        has_panel: [8]bool = @splat(false),
+        member_indices: std.ArrayList(usize) = .empty,
+    };
+    var clusters: std.ArrayList(Cluster) = .empty;
+    defer {
+        for (clusters.items) |*cl| cl.member_indices.deinit(allocator);
+        clusters.deinit(allocator);
+    }
 
     const max_d2 = params.consensus.centroid_distance * params.consensus.centroid_distance;
     const min_jacc = params.consensus.min_residue_jaccard;
 
-    for (0..n_mem) |i| {
-        const mi = members.items[i];
-        const pi = sub_results[mi.panel_idx].?.pockets[mi.pocket_idx];
-        for (i + 1..n_mem) |j| {
-            const mj = members.items[j];
-            if (mi.detector == mj.detector) continue;
-            const pj = sub_results[mj.panel_idx].?.pockets[mj.pocket_idx];
-            const close_centroid = centroidDistSq(pi.centroid, pj.centroid) <= max_d2;
-            const high_jacc = residueJaccard(pi.lining_residues, pj.lining_residues) >= min_jacc;
-            if (close_centroid or high_jacc) {
-                ufUnite(parent, @intCast(i), @intCast(j));
+    for (members.items, 0..) |m, mi| {
+        const pm = sub_results[m.panel_idx].?.pockets[m.pocket_idx];
+
+        var best_cl: ?usize = null;
+        var best_jacc: f64 = -1.0;
+        var best_d2: f64 = std.math.inf(f64);
+
+        for (clusters.items, 0..) |cl, ci| {
+            // At most one pocket per detector per consensus cluster (prevents chaining).
+            if (cl.has_panel[m.panel_idx]) continue;
+            const am = members.items[cl.anchor];
+            const pa = sub_results[am.panel_idx].?.pockets[am.pocket_idx];
+
+            const d2 = centroidDistSq(pm.centroid, pa.centroid);
+            const jacc = residueJaccard(pm.lining_residues, pa.lining_residues);
+            if (d2 <= max_d2 or jacc >= min_jacc) {
+                if (best_cl == null or jacc > best_jacc or (jacc == best_jacc and d2 < best_d2)) {
+                    best_cl = ci;
+                    best_jacc = jacc;
+                    best_d2 = d2;
+                }
             }
         }
-    }
 
-    // Group members by root component in deterministic ascending root order.
-    var root_map: std.AutoHashMapUnmanaged(u32, usize) = .empty;
-    defer root_map.deinit(allocator);
-    var clusters: std.ArrayList(std.ArrayList(usize)) = .empty;
-    defer {
-        for (clusters.items) |*cl| cl.deinit(allocator);
-        clusters.deinit(allocator);
-    }
-
-    for (0..n_mem) |i| {
-        const r = ufFind(parent, @intCast(i));
-        const gop = try root_map.getOrPut(allocator, r);
-        if (!gop.found_existing) {
-            gop.value_ptr.* = clusters.items.len;
-            try clusters.append(allocator, .empty);
+        if (best_cl) |ci| {
+            clusters.items[ci].has_panel[m.panel_idx] = true;
+            try clusters.items[ci].member_indices.append(allocator, mi);
+        } else {
+            var cl: Cluster = .{ .anchor = mi };
+            cl.has_panel[m.panel_idx] = true;
+            try cl.member_indices.append(allocator, mi);
+            try clusters.append(allocator, cl);
         }
-        try clusters.items[gop.value_ptr.*].append(allocator, i);
     }
 
     // Build consensus PocketCandidates.
@@ -209,61 +212,65 @@ pub fn detectConsensus(
     defer raw_lining.deinit(allocator);
     var rep_points: std.ArrayList([3]f64) = .empty;
     defer rep_points.deinit(allocator);
+    var atom_counts: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+    defer atom_counts.deinit(allocator);
 
     for (clusters.items) |cl| {
-        // Deduplicate detector votes and compute best rank per voting detector.
-        var best_rank_per_panel = try allocator.alloc(?usize, n_panel);
-        defer allocator.free(best_rank_per_panel);
-        @memset(best_rank_per_panel, null);
+        const n_agree: u32 = @intCast(cl.member_indices.items.len);
+        if (n_agree < params.consensus.min_agreement) continue;
 
-        var cx: f64 = 0.0;
-        var cy: f64 = 0.0;
-        var cz: f64 = 0.0;
-        var aabb_min: [3]f64 = @splat(std.math.inf(f64));
-        var aabb_max: [3]f64 = @splat(-std.math.inf(f64));
-        var drug_sum: f64 = 0.0;
+        var votes_list: std.ArrayList(params_mod.DetectorKind) = .empty;
+        errdefer votes_list.deinit(allocator);
+
+        var wx: f64 = 0.0;
+        var wy: f64 = 0.0;
+        var wz: f64 = 0.0;
+        var w_sum: f64 = 0.0;
+        var score_sum: f64 = 0.0;
+        var max_score: f64 = 0.0;
+        var drug_w_sum: f64 = 0.0;
         var all_void = true;
 
         raw_lining.clearRetainingCapacity();
         rep_points.clearRetainingCapacity();
+        atom_counts.clearRetainingCapacity();
 
-        // Pick representative pocket (lowest rank_zero, tie-break by earlier panel index) for descriptors.
-        var rep_mem: MemberPocket = members.items[cl.items[0]];
-        for (cl.items) |mi_idx| {
+        const anchor_m = members.items[cl.anchor];
+        const anchor_p = sub_results[anchor_m.panel_idx].?.pockets[anchor_m.pocket_idx];
+        var aabb_min: [3]f64 = anchor_p.aabb_min;
+        var aabb_max: [3]f64 = anchor_p.aabb_max;
+
+        for (cl.member_indices.items) |mi_idx| {
             const m = members.items[mi_idx];
-            if (m.rank_zero < rep_mem.rank_zero or (m.rank_zero == rep_mem.rank_zero and m.panel_idx < rep_mem.panel_idx)) {
-                rep_mem = m;
-            }
             const p = sub_results[m.panel_idx].?.pockets[m.pocket_idx];
-            if (best_rank_per_panel[m.panel_idx] == null or m.rank_zero < best_rank_per_panel[m.panel_idx].?) {
-                best_rank_per_panel[m.panel_idx] = m.rank_zero;
-            }
-            cx += p.centroid[0];
-            cy += p.centroid[1];
-            cz += p.centroid[2];
+            try votes_list.append(allocator, m.detector);
+
+            const sc = std.math.clamp(m.score, 0.0, 1.0);
+            const wt = @max(sc, 1e-4);
+            wx += wt * p.centroid[0];
+            wy += wt * p.centroid[1];
+            wz += wt * p.centroid[2];
+            w_sum += wt;
+            score_sum += sc;
+            max_score = @max(max_score, sc);
+            const ds = if (std.math.isFinite(p.drug_score)) std.math.clamp(p.drug_score, 0.0, 1.0) else 0.0;
+            drug_w_sum += wt * ds;
+
             inline for (0..3) |d| {
                 aabb_min[d] = @min(aabb_min[d], p.aabb_min[d]);
                 aabb_max[d] = @max(aabb_max[d], p.aabb_max[d]);
             }
-            drug_sum += p.drug_score;
             if (!p.is_void) all_void = false;
-            try raw_lining.appendSlice(allocator, p.lining_atoms);
             try rep_points.append(allocator, p.centroid);
-        }
 
-        var votes_list: std.ArrayList(params_mod.DetectorKind) = .empty;
-        errdefer votes_list.deinit(allocator);
-        var rrf_sum: f64 = 0.0;
-        for (best_rank_per_panel, 0..) |maybe_r, pi| {
-            if (maybe_r) |rk| {
-                try votes_list.append(allocator, panel_list.items[pi]);
-                rrf_sum += 1.0 / (1.0 + @as(f64, @floatFromInt(rk)));
+            for (p.lining_atoms) |ai| {
+                const gop = try atom_counts.getOrPut(allocator, ai);
+                if (!gop.found_existing) {
+                    gop.value_ptr.* = 1;
+                } else {
+                    gop.value_ptr.* += 1;
+                }
             }
-        }
-        const n_agree: u32 = @intCast(votes_list.items.len);
-        if (n_agree < params.consensus.min_agreement) {
-            votes_list.deinit(allocator);
-            continue;
         }
 
         // Canonical vote order (sorted by DetectorKind enum value).
@@ -273,11 +280,23 @@ pub fn detectConsensus(
             }
         }.asc);
 
-        const inv_n = 1.0 / @as(f64, @floatFromInt(cl.items.len));
-        const centroid = [3]f64{ cx * inv_n, cy * inv_n, cz * inv_n };
+        const inv_w = if (w_sum > 0.0) 1.0 / w_sum else 1.0;
+        const centroid = [3]f64{ wx * inv_w, wy * inv_w, wz * inv_w };
         var max_r2: f64 = 0.0;
         for (rep_points.items) |pt| {
             max_r2 = @max(max_r2, centroidDistSq(pt, centroid));
+        }
+
+        // Lining atoms: prefer atoms supported by >= 2 agreeing detectors (improves
+        // residue precision & prevents union bloat), falling back to anchor pocket atoms.
+        if (n_agree >= 2) {
+            var ait = atom_counts.iterator();
+            while (ait.next()) |entry| {
+                if (entry.value_ptr.* >= 2) try raw_lining.append(allocator, entry.key_ptr.*);
+            }
+        }
+        if (raw_lining.items.len == 0) {
+            try raw_lining.appendSlice(allocator, anchor_p.lining_atoms);
         }
 
         const lining = try candidate.populateLining(allocator, atoms, raw_lining.items);
@@ -292,8 +311,10 @@ pub fn detectConsensus(
         const votes_owned = try votes_list.toOwnedSlice(allocator);
         errdefer allocator.free(votes_owned);
 
-        const rep_p = sub_results[rep_mem.panel_idx].?.pockets[rep_mem.pocket_idx];
-        const consensus_score = @as(f64, @floatFromInt(n_agree)) + rrf_sum / @as(f64, @floatFromInt(n_panel));
+        // Scale-free calibrated consensus score in [0, 1] combining multi-detector
+        // calibrated probability mass with peak member confidence.
+        const panel_f: f64 = @floatFromInt(n_panel);
+        const consensus_score = 0.75 * (score_sum / panel_f) + 0.25 * max_score;
 
         try out_pockets.append(allocator, .{
             .detector = .consensus,
@@ -308,13 +329,13 @@ pub fn detectConsensus(
             .centroid = centroid,
             .aabb_min = aabb_min,
             .aabb_max = aabb_max,
-            .bounding_radius = @max(@sqrt(max_r2), rep_p.bounding_radius),
+            .bounding_radius = @max(@sqrt(max_r2), anchor_p.bounding_radius),
             .is_void = all_void,
             .consensus_detectors = n_agree,
             .detector_votes = votes_owned,
             .score = consensus_score,
-            .drug_score = drug_sum * inv_n,
-            .descriptors = rep_p.descriptors,
+            .drug_score = drug_w_sum * inv_w,
+            .descriptors = anchor_p.descriptors,
         });
     }
 

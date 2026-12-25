@@ -26,6 +26,7 @@ const sv = @import("../model/structure_view.zig");
 const params_mod = @import("../model/params.zig");
 const candidate = @import("../model/candidate.zig");
 const vg = @import("../geom/voxel_grid.zig");
+const watershed = @import("../geom/watershed.zig");
 const timing_mod = @import("../timing.zig");
 
 /// 7 bidirectional scan directions for LIGSITE:
@@ -199,15 +200,27 @@ pub fn detectLigsite(
         }, ScanCtx.run);
     }
 
-    // Threshold solvent voxels by PSP >= psp_threshold.
-    const pocket_mask = try allocator.alloc(u8, total);
-    defer allocator.free(pocket_mask);
+    // Collect solvent voxels passing PSP >= psp_threshold and split at steric necks
+    // via persistence-guided watershed on exact continuous clearance (prevents 26-CC
+    // percolation across shallow surface shells while keeping single-chamber voids intact).
+    var dom_voxels: std.ArrayList(u32) = .empty;
+    defer dom_voxels.deinit(allocator);
     for (0..total) |i| {
-        pocket_mask[i] = if (protein_mask[i] == 0 and psp_counts[i] >= params.psp_threshold) 1 else 0;
+        if (protein_mask[i] == 0 and psp_counts[i] >= params.psp_threshold) {
+            try dom_voxels.append(allocator, @intCast(i));
+        }
     }
 
-    var cc = try vg.labelConnectedComponents(allocator, grid, pocket_mask, .conn26);
-    defer cc.deinit();
+    const dom_rclear = try vg.computeExactClearance(allocator, grid, atoms, dom_voxels.items, 8.0, n_threads);
+    defer allocator.free(dom_rclear);
+
+    var ws = try watershed.decompose(allocator, grid, dom_voxels.items, dom_rclear, .{
+        .tau_pers = 0.65,
+        .eta_max = 0.78,
+        .v_min_sub = 15.0,
+        .enable_split = true,
+    });
+    defer ws.deinit();
     lap.mark(.clustering);
 
     var atom_index = try vg.AtomSpatialIndex.init(allocator, atoms, params.lining_margin);
@@ -222,14 +235,20 @@ pub fn detectLigsite(
     defer raw_lining.deinit(allocator);
 
     const vox_vol = grid.voxelVolume();
-    for (cc.components) |comp| {
-        if (comp.len < params.min_voxels) continue;
-        const vol = @as(f64, @floatFromInt(comp.len)) * vox_vol;
+    for (ws.sub_pockets) |sp| {
+        if (sp.dom_indices.len < params.min_voxels) continue;
+        const vol = @as(f64, @floatFromInt(sp.dom_indices.len)) * vox_vol;
         if (vol < params.min_volume) continue;
 
-        const burial = try allocator.alloc(u16, comp.len);
+        const comp = try allocator.alloc(u32, sp.dom_indices.len);
+        defer allocator.free(comp);
+        const burial = try allocator.alloc(u16, sp.dom_indices.len);
         errdefer allocator.free(burial);
-        for (comp, burial) |vi, *dst| dst.* = psp_counts[vi];
+        for (sp.dom_indices, comp, burial) |di, *g_dst, *b_dst| {
+            const vi = dom_voxels.items[di];
+            g_dst.* = vi;
+            b_dst.* = psp_counts[vi];
+        }
 
         const cand = try vg.buildPocketCandidate(
             allocator,
@@ -403,24 +422,31 @@ pub fn detectPocketPicker(
         .burial = shell_burial,
     }, RayCtx.run);
 
-    // Build pocket mask for buriedness in [min_buriedness, max_buriedness] and lookup table.
-    const pocket_mask = try allocator.alloc(u8, total);
-    defer allocator.free(pocket_mask);
-    @memset(pocket_mask, 0);
-
-    const grid_burial = try allocator.alloc(u16, total);
-    defer allocator.free(grid_burial);
-    @memset(grid_burial, 0);
+    // Collect surface-shell voxels in buriedness band [min_buriedness, max_buriedness]
+    // and split via persistence-guided watershed on exact continuous clearance so
+    // pockets remain localized rather than percolating across surface shells.
+    var dom_voxels: std.ArrayList(u32) = .empty;
+    defer dom_voxels.deinit(allocator);
+    var dom_burial: std.ArrayList(u16) = .empty;
+    defer dom_burial.deinit(allocator);
 
     for (shell_voxels.items, shell_burial) |vi, b| {
-        grid_burial[vi] = b;
         if (b >= params.min_buriedness and b <= params.max_buriedness) {
-            pocket_mask[vi] = 1;
+            try dom_voxels.append(allocator, vi);
+            try dom_burial.append(allocator, b);
         }
     }
 
-    var cc = try vg.labelConnectedComponents(allocator, grid, pocket_mask, .conn26);
-    defer cc.deinit();
+    const dom_rclear = try vg.computeExactClearance(allocator, grid, atoms, dom_voxels.items, params.surface_shell_distance + 2.0, n_threads);
+    defer allocator.free(dom_rclear);
+
+    var ws = try watershed.decompose(allocator, grid, dom_voxels.items, dom_rclear, .{
+        .tau_pers = 0.65,
+        .eta_max = 0.78,
+        .v_min_sub = 15.0,
+        .enable_split = true,
+    });
+    defer ws.deinit();
     lap.mark(.clustering);
 
     var atom_index = try vg.AtomSpatialIndex.init(allocator, atoms, params.lining_margin);
@@ -435,14 +461,19 @@ pub fn detectPocketPicker(
     defer raw_lining.deinit(allocator);
 
     const vox_vol = grid.voxelVolume();
-    for (cc.components) |comp| {
-        if (comp.len < params.min_voxels) continue;
-        const vol = @as(f64, @floatFromInt(comp.len)) * vox_vol;
+    for (ws.sub_pockets) |sp| {
+        if (sp.dom_indices.len < params.min_voxels) continue;
+        const vol = @as(f64, @floatFromInt(sp.dom_indices.len)) * vox_vol;
         if (vol < params.min_volume) continue;
 
-        const burial = try allocator.alloc(u16, comp.len);
+        const comp = try allocator.alloc(u32, sp.dom_indices.len);
+        defer allocator.free(comp);
+        const burial = try allocator.alloc(u16, sp.dom_indices.len);
         errdefer allocator.free(burial);
-        for (comp, burial) |vi, *dst| dst.* = grid_burial[vi];
+        for (sp.dom_indices, comp, burial) |di, *g_dst, *b_dst| {
+            g_dst.* = dom_voxels.items[di];
+            b_dst.* = dom_burial.items[di];
+        }
 
         const cand = try vg.buildPocketCandidate(
             allocator,

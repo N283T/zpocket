@@ -4,14 +4,14 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Trajectory readers (XTC, DCD) for `zpocket md` from zbiokit-commons.
-    const traj_mod = b.dependency("zbiokit_commons", .{
+    // Shared ZBioKit infrastructure (PDB/mmCIF/BCIF/traj/JSONL/Parquet/MRC/DX,
+    // Lean 4-proven spatial.Grid/AutoGrid, parallel/batch execution, elements).
+    const commons_mod = b.dependency("zbiokit_commons", .{
         .target = target,
         .optimize = optimize,
-    }).module("traj");
+    }).module("zbiokit_commons");
 
-    // Delaunay triangulation (ztopo.regular, a 4D quickhull with exact
-    // predicates).
+    // Regular (weighted Delaunay) triangulation and exact union-of-balls volume.
     const ztopo = b.dependency("ztopo", .{
         .target = target,
         .optimize = optimize,
@@ -20,8 +20,9 @@ pub fn build(b: *std.Build) void {
     const mod = b.addModule("zpocket", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
-            .{ .name = "zbiokit_traj", .module = traj_mod },
+            .{ .name = "zbiokit_commons", .module = commons_mod },
             .{ .name = "ztopo", .module = ztopo },
         },
     });
@@ -34,6 +35,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "zpocket", .module = mod },
+                .{ .name = "zbiokit_commons", .module = commons_mod },
             },
         }),
     });

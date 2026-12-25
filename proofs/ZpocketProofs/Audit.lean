@@ -6,6 +6,7 @@ import ZpocketProofs.Clustering
 import ZpocketProofs.Float
 import ZpocketProofs.FloatConcrete
 import ZpocketProofs.Queries
+import ZpocketProofs.TopoField
 
 /-!
 # Axiom audit
@@ -83,3 +84,19 @@ open ZpocketProofs
 #audit find?_grid_eq_real
 #audit any_grid_eq_float
 #audit find?_grid_eq_float
+
+-- 5. TopoField invariants (closing, persistence seeds, Helmholtz, V_cap & locality)
+#audit TopoField.closing_extensive
+#audit TopoField.not_mem_closing_of_clearance_gt
+#audit TopoField.closing_mono_normed
+#audit TopoField.persistentSeed_antitone_tau
+#audit TopoField.persistentSeed_mono_eta
+#audit TopoField.persistentSeed_antitone_vol
+#audit TopoField.unique_local_max_singleton
+#audit TopoField.helmholtzBest_le_min
+#audit TopoField.min_sub_log3_le_helmholtzBest
+#audit TopoField.topKScore_nonneg
+#audit TopoField.topKScore_mono_k
+#audit TopoField.topKScore_le_cap_mul_max
+#audit TopoField.local_domain_addition_invariant
+#audit TopoField.score_locality_invariant

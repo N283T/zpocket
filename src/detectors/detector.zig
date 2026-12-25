@@ -11,9 +11,11 @@ const candidate = @import("../model/candidate.zig");
 const timing_mod = @import("../timing.zig");
 
 pub const alpha_sphere = @import("alpha_sphere.zig");
+pub const castp = @import("castp.zig");
 pub const grid_ray = @import("grid_ray.zig");
 pub const dual_probe = @import("dual_probe.zig");
 pub const energy_probe = @import("energy_probe.zig");
+pub const topofield = @import("topofield.zig");
 
 pub const DetectorError = error{
     DetectorNotImplemented,
@@ -97,6 +99,16 @@ pub fn run(
                 .candidates = cands,
             };
         },
-        .castp, .topofield => error.DetectorNotImplemented,
+        .castp => .{
+            .allocator = allocator,
+            .detector = .castp,
+            .candidates = try castp.detect(allocator, atoms, params.castp, timing),
+        },
+        .topofield => .{
+            .allocator = allocator,
+            .detector = .topofield,
+            .candidates = try topofield.detect(allocator, atoms, params.topofield, params.n_threads, timing),
+        },
+        .consensus => error.DetectorNotImplemented,
     };
 }

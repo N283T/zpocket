@@ -96,6 +96,14 @@ pub const PocketDescriptors = struct {
     r_inaccess_min: ?f64 = null,
     r_inaccess_mean: ?f64 = null,
     pocketness: ?f64 = null,
+    /// Optional TopoField clearance, burial, flow SA volume, and portal/tunnel summaries.
+    r_clear_max: ?f64 = null,
+    burial_mean: ?f64 = null,
+    flow_sa_volume: ?f64 = null,
+    tunnel_bottleneck: ?f64 = null,
+    tunnel_length: ?f64 = null,
+    tunnel_curvature: ?f64 = null,
+    n_portals: u32 = 0,
 };
 
 pub const Context = struct {
@@ -784,9 +792,21 @@ pub fn calculateBasic(
     var lap = timing_mod.Lap.start(timing);
     var desc: PocketDescriptors = .{};
 
-    // Mouth summary.
+    // Mouth, portal, and tunnel summaries.
     desc.mouth_count = @intCast(p.mouths.len);
     for (p.mouths) |m| desc.mouth_area += m.area;
+    desc.n_portals = @intCast(p.portals.len);
+    if (p.tunnels.len > 0) {
+        var best_b = -std.math.inf(f64);
+        for (p.tunnels) |t| {
+            if (t.bottleneck_radius > best_b) {
+                best_b = t.bottleneck_radius;
+                desc.tunnel_bottleneck = t.bottleneck_radius;
+                desc.tunnel_length = t.length;
+                desc.tunnel_curvature = t.curvature;
+            }
+        }
+    }
 
     // Chemical / atom contact descriptors from lining_atoms.
     if (p.lining_atoms.len > 0) {
@@ -903,6 +923,37 @@ pub fn calculateBasic(
                 }
             }
             if (vg.pocketness) |pk| desc.pocketness = pk;
+            if (vg.r_clear) |rcs| {
+                if (rcs.len > 0) {
+                    var rmax: f64 = 0.0;
+                    for (rcs) |rv| rmax = @max(rmax, rv);
+                    desc.r_clear_max = rmax;
+                }
+            }
+            if (vg.burial) |bs| {
+                if (bs.len > 0) {
+                    var bsum: f64 = 0.0;
+                    for (bs) |bv| bsum += bv;
+                    desc.burial_mean = bsum / @as(f64, @floatFromInt(bs.len));
+                }
+            }
+            if (vg.flow_sa_volume) |fvol| desc.flow_sa_volume = fvol;
+            if (vg.probe_types) |pts| {
+                var nc: u32 = 0;
+                var nhbd: u32 = 0;
+                var nhba: u32 = 0;
+                for (pts) |pt| {
+                    switch (pt) {
+                        0 => nc += 1,
+                        1 => nhbd += 1,
+                        2 => nhba += 1,
+                        else => {},
+                    }
+                }
+                desc.n_probe_c = nc;
+                desc.n_probe_hd = nhbd;
+                desc.n_probe_oa = nhba;
+            }
         },
         .probe_points => |pg| {
             const sh = calcShapeMetrics(p.centroid, pg.points, p.mouths, p.lining_atoms, atoms, ctx.ray_grid);
@@ -912,8 +963,15 @@ pub fn calculateBasic(
             desc.enclosure = sh.enclosure;
             populateProbeEnergyStats(pg, &desc);
         },
-        .tetrahedra => {
+        .tetrahedra => |tg| {
             desc.enclosure = rayEnclosureAtPoint(p.centroid, atoms, ctx.ray_grid, enclosure_ray_distance);
+            desc.h2_birth = tg.h2_birth;
+            desc.h2_death = tg.h2_death;
+            if (tg.h2_birth) |b| {
+                if (tg.h2_death) |d_val| {
+                    desc.h2_persistence = d_val - b;
+                }
+            }
         },
     }
     lap.mark(.desc_residues);
@@ -1042,7 +1100,7 @@ pub fn addExpensive(
             desc.n_abpa = sasa_res.n_abpa;
         },
         .tetrahedra => |tg| {
-            desc.volume = tg.tet_volume;
+            desc.volume = if (tg.sa_volume > 0.0) tg.sa_volume else tg.tet_volume;
             desc.volume_method = .analytical_tet;
             desc.enclosure = rayEnclosureAtPoint(p.centroid, atoms, ctx.ray_grid, enclosure_ray_distance);
             desc.buriedness = try calcShellBuriedness(allocator, &.{p.centroid}, 1.0, ctx.structure.sasa_atoms, ctx.structure.sasa_grid);
@@ -1053,7 +1111,7 @@ pub fn addExpensive(
             desc.surf_pol_vdw22 = sasa_res.sasa22.surf_pol;
             desc.surf_apol_vdw22 = sasa_res.sasa22.surf_apol;
             desc.surf_vdw22 = sasa_res.sasa22.surf_total;
-            desc.surface_area = sasa_res.sasa14.surf_total;
+            desc.surface_area = if (tg.sa_area > 0.0) tg.sa_area else sasa_res.sasa14.surf_total;
             desc.n_abpa = sasa_res.n_abpa;
         },
         .voxels => |vg| {

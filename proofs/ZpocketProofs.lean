@@ -6,5 +6,6 @@ import ZpocketProofs.Clustering
 import ZpocketProofs.Float
 import ZpocketProofs.FloatConcrete
 import ZpocketProofs.Queries
+import ZpocketProofs.TopoField
 import ZpocketProofs.Tests
 import ZpocketProofs.Audit

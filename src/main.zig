@@ -28,9 +28,12 @@ const usage_text =
     \\  --json                  Force JSON output (default when -o is omitted)
     \\  --method <name>         Detector engine: alpha_sphere (default), castp, ligsite,
     \\                          pocketpicker, ghecom, kvfinder, autosite, sitemap,
-    \\                          qsitefinder, topofield
-    \\  --scorer <name>         Scorer: fpocket, sitemap, autosite, geometric, druggability, energy
-    \\                          (default: matched to --method)
+    \\                          qsitefinder, topofield, consensus
+    \\  --scorer <name>         Scorer: fpocket, sitemap, autosite, topofield, geometric,
+    \\                          druggability, energy (default: matched to --method)
+    \\  --tunnels               Compute Voronoi dual-graph exit tunnels (CAVER/MOLE) in castp
+    \\  --topofield-ablation <m> TopoField ablation: full (default), flow_only, geom_only,
+    \\                          geom_split, uncapped, no_metals
     \\  -e, --energy            Compute per-pocket VdW & electrostatic energy grids (built-in ff14SB)
     \\  -y, --topology <path>   AMBER prmtop topology for energy grids (implies --energy)
     \\  --energy-dir <dir>      Write per-pocket energy maps (.mrc + .dx) to directory
@@ -170,6 +173,13 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
             } else if (cli.eql(args[i], "mc")) {
                 params.alpha_sphere.volume_method = .monte_carlo;
             } else cli.fatal("--volume must be 'exact' or 'mc'");
+        } else if (cli.eql(arg, "--tunnels")) {
+            params.castp.compute_tunnels = true;
+        } else if (cli.eql(arg, "--topofield-ablation")) {
+            i += 1;
+            if (i >= args.len) cli.fatal("missing argument for --topofield-ablation");
+            params.topofield.ablation = params_mod.TopoFieldAblation.fromString(args[i]) orelse
+                cli.fatal("unknown --topofield-ablation (expected full, flow_only, geom_only, geom_split, uncapped, no_metals)");
         } else if (cli.eql(arg, "--grid-spacing")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --grid-spacing");
@@ -178,6 +188,8 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
             params.pocketpicker.grid_spacing = h;
             params.ghecom.grid_spacing = h;
             params.kvfinder.grid_spacing = h;
+            params.energy_probe.grid_spacing = h;
+            params.topofield.grid_spacing = h;
         } else if (cli.eql(arg, "--psp-threshold")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --psp-threshold");
@@ -200,8 +212,10 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --probe-in");
             const r = cli.parseF64(args[i], "--probe-in");
+            params.castp.probe_radius = r;
             params.ghecom.r_min = r;
             params.kvfinder.probe_in = r;
+            params.topofield.probe_radius = r;
         } else if (cli.eql(arg, "--probe-out")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --probe-out");
@@ -214,10 +228,12 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --min-volume");
             const mv = cli.parseF64(args[i], "--min-volume");
+            params.castp.min_volume = mv;
             params.ligsite.min_volume = mv;
             params.pocketpicker.min_volume = mv;
             params.ghecom.min_volume = mv;
             params.kvfinder.min_volume = mv;
+            params.topofield.v_min_pocket = mv;
         } else if (cli.eql(arg, "--threads")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --threads");

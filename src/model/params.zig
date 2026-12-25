@@ -17,6 +17,7 @@ pub const DetectorKind = enum {
     pocketpicker,
     ghecom,
     kvfinder,
+    consensus,
 
     pub fn name(self: DetectorKind) []const u8 {
         return switch (self) {
@@ -33,6 +34,7 @@ pub const DetectorKind = enum {
             .pocketpicker => "pocketpicker",
             .ghecom => "ghecom",
             .kvfinder => "kvfinder",
+            .consensus => "consensus",
         };
     }
 
@@ -49,7 +51,8 @@ pub const DetectorKind = enum {
         if (std.ascii.eqlIgnoreCase(s, "autosite") or std.ascii.eqlIgnoreCase(s, "auto-site") or std.ascii.eqlIgnoreCase(s, "auto_site")) return .autosite;
         if (std.ascii.eqlIgnoreCase(s, "sitemap") or std.ascii.eqlIgnoreCase(s, "site-map") or std.ascii.eqlIgnoreCase(s, "site_map")) return .sitemap;
         if (std.ascii.eqlIgnoreCase(s, "qsitefinder") or std.ascii.eqlIgnoreCase(s, "q-sitefinder") or std.ascii.eqlIgnoreCase(s, "q_sitefinder")) return .qsitefinder;
-        if (std.ascii.eqlIgnoreCase(s, "topofield")) return .topofield;
+        if (std.ascii.eqlIgnoreCase(s, "topofield") or std.ascii.eqlIgnoreCase(s, "topo-field") or std.ascii.eqlIgnoreCase(s, "topo_field")) return .topofield;
+        if (std.ascii.eqlIgnoreCase(s, "consensus")) return .consensus;
         return null;
     }
 };
@@ -62,6 +65,7 @@ pub const ScorerKind = enum {
     energy,
     sitemap,
     autosite,
+    topofield,
 
     pub fn name(self: ScorerKind) []const u8 {
         return switch (self) {
@@ -71,6 +75,7 @@ pub const ScorerKind = enum {
             .energy => "energy",
             .sitemap => "sitemap",
             .autosite => "autosite",
+            .topofield => "topofield",
         };
     }
 
@@ -81,9 +86,22 @@ pub const ScorerKind = enum {
         if (std.ascii.eqlIgnoreCase(s, "energy")) return .energy;
         if (std.ascii.eqlIgnoreCase(s, "sitemap") or std.ascii.eqlIgnoreCase(s, "site-map") or std.ascii.eqlIgnoreCase(s, "sitescore") or std.ascii.eqlIgnoreCase(s, "dscore")) return .sitemap;
         if (std.ascii.eqlIgnoreCase(s, "autosite") or std.ascii.eqlIgnoreCase(s, "auto-site") or std.ascii.eqlIgnoreCase(s, "auto_site")) return .autosite;
+        if (std.ascii.eqlIgnoreCase(s, "topofield") or std.ascii.eqlIgnoreCase(s, "topo-field") or std.ascii.eqlIgnoreCase(s, "topo_field")) return .topofield;
         return null;
     }
 };
+
+/// Default scorer paired with a detector when `--scorer` is not explicitly overridden.
+pub fn defaultScorerForDetector(detector: DetectorKind) ScorerKind {
+    return switch (detector) {
+        .alpha_sphere => .fpocket,
+        .autosite, .energy_probe => .autosite,
+        .sitemap => .sitemap,
+        .qsitefinder => .energy,
+        .topofield => .topofield,
+        .castp, .grid_ray, .ligsite, .pocketpicker, .dual_probe, .ghecom, .kvfinder, .consensus => .geometric,
+    };
+}
 
 /// How pocket volume was computed.
 pub const VolumeMethod = enum {
@@ -271,16 +289,169 @@ pub const EnergyProbeParams = struct {
     }
 };
 
+/// Parameters controlling Engine 2 (CASTp Discrete Flow + Optional Voronoi Tunnels).
+pub const CastpParams = struct {
+    /// Solvent probe radius in Angstroms (default: 1.4 A; SAS weights w_i = (r_i + r_p)^2).
+    probe_radius: f64 = 1.4,
+    /// Minimum exact analytical SA volume (A^3) to emit a pocket/void.
+    min_volume: f64 = 10.0,
+    /// Also compute H2 persistent homology (`birth`/`death`) on the weighted alpha filtration.
+    compute_persistence: bool = true,
+    /// Compute Voronoi dual-graph exit tunnels (CAVER/MOLE) from each pocket's deepest finite sink.
+    compute_tunnels: bool = false,
+    /// Tunnel path objective (`caver` or `widest`).
+    tunnel_cost_model: enum { caver, widest } = .caver,
+    /// Minimum allowed bottleneck clearance (A) along tunnel dual edges.
+    tunnel_min_radius: f64 = 0.0,
+
+    pub const ValidationError = error{InvalidParams};
+
+    pub fn validate(self: CastpParams) ValidationError!void {
+        if (!std.math.isFinite(self.probe_radius) or self.probe_radius < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.min_volume) or self.min_volume < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.tunnel_min_radius) or self.tunnel_min_radius < 0.0) return error.InvalidParams;
+    }
+};
+
+/// Ablation mode for Engine 6 (`TopoField`), mapping directly onto the TF-A0..A5 matrix.
+pub const TopoFieldAblation = enum {
+    /// TF-A3: Full TopoField (flow U closing + persistence watershed + B_Omega^2 * Helmholtz + V_cap + metals).
+    full,
+    /// TF-A0: ztopo.flow basins only (no closing, no watershed split) + geometric score.
+    flow_only,
+    /// TF-A1: flow U closing + plain 26-CC (no watershed split) + geometric score.
+    geom_only,
+    /// TF-A2: flow U closing + persistence watershed split + geometric score.
+    geom_split,
+    /// TF-A4: Full TopoField without V_cap upper volume cap.
+    uncapped,
+    /// TF-A5: Full TopoField with metal coordination wells disabled.
+    no_metals,
+
+    pub fn fromString(s: []const u8) ?TopoFieldAblation {
+        if (std.ascii.eqlIgnoreCase(s, "full") or std.ascii.eqlIgnoreCase(s, "tf-a3")) return .full;
+        if (std.ascii.eqlIgnoreCase(s, "flow-only") or std.ascii.eqlIgnoreCase(s, "flow_only") or std.ascii.eqlIgnoreCase(s, "tf-a0")) return .flow_only;
+        if (std.ascii.eqlIgnoreCase(s, "geom-only") or std.ascii.eqlIgnoreCase(s, "geom_only") or std.ascii.eqlIgnoreCase(s, "tf-a1")) return .geom_only;
+        if (std.ascii.eqlIgnoreCase(s, "geom-split") or std.ascii.eqlIgnoreCase(s, "geom_split") or std.ascii.eqlIgnoreCase(s, "tf-a2")) return .geom_split;
+        if (std.ascii.eqlIgnoreCase(s, "uncapped") or std.ascii.eqlIgnoreCase(s, "tf-a4")) return .uncapped;
+        if (std.ascii.eqlIgnoreCase(s, "no-metals") or std.ascii.eqlIgnoreCase(s, "no_metals") or std.ascii.eqlIgnoreCase(s, "tf-a5")) return .no_metals;
+        return null;
+    }
+};
+
+/// Parameters controlling Engine 6 (`TopoField`: Persistence-Decomposed Multiscale-Enclosure Physical-Field).
+pub const TopoFieldParams = struct {
+    /// Regular 3D grid spacing in Angstroms (default: 0.75 A; high-res: 0.50 A).
+    grid_spacing: f64 = 0.75,
+    /// Water probe radius for `ztopo.flow` discrete flow core (default: 1.4 A).
+    probe_radius: f64 = 1.4,
+    /// Inner clearance radius (default: 1.25 A = 2.8 A heavy-atom H-bond clearance).
+    r_min: f64 = 1.25,
+    /// 5 logarithmically spaced closing probe scales in Angstroms.
+    closing_radii: [5]f64 = .{ 2.0, 2.8, 4.0, 5.6, 8.0 },
+    /// Persistence threshold for sub-pocket seed survival (default: 0.65 A).
+    tau_pers: f64 = 0.65,
+    /// Maximum relative neck ratio `d(m) / r_clear(peak)` for splitting (default: 0.78).
+    eta_max: f64 = 0.78,
+    /// Minimum probe-center volume at death (A^3) for a sub-pocket seed (default: 15.0 A^3).
+    v_min_sub: f64 = 15.0,
+    /// Minimum probe-center volume (A^3) to emit a pocket (default: 20.0 A^3).
+    v_min_pocket: f64 = 20.0,
+    /// Ligand-sized core volume cap (A^3 probe-center vol; ~450-500 A^3 SES; default: 180.0).
+    v_cap: f64 = 180.0,
+    /// Probe-center volume per heavy atom (default: 7.5 A^3; V_cap / V_atom = 24 atoms).
+    v_atom_center: f64 = 7.5,
+    /// 42-ray solid-angle burial horizon length in Angstroms (default: 12.0 A).
+    l_burial: f64 = 12.0,
+    /// Nonbonded interaction cutoff in Angstroms (default: 8.5 A, C^1 switch 7.0-8.5 A).
+    r_cut: f64 = 8.5,
+    /// Lining atom distance margin outside receptor VdW surface (default: 2.8 A).
+    lining_margin: f64 = 2.8,
+    /// Ablation preset (`full`, `flow_only`, `geom_only`, `geom_split`, `uncapped`, `no_metals`).
+    ablation: TopoFieldAblation = .full,
+
+    pub const EffectiveFlags = struct {
+        enable_flow: bool,
+        enable_closing: bool,
+        enable_watershed: bool,
+        enable_physics: bool,
+        enable_v_cap: bool,
+        enable_metals: bool,
+    };
+
+    pub fn effectiveFlags(self: TopoFieldParams) EffectiveFlags {
+        return switch (self.ablation) {
+            .full => .{ .enable_flow = true, .enable_closing = true, .enable_watershed = true, .enable_physics = true, .enable_v_cap = true, .enable_metals = true },
+            .flow_only => .{ .enable_flow = true, .enable_closing = false, .enable_watershed = false, .enable_physics = false, .enable_v_cap = true, .enable_metals = false },
+            .geom_only => .{ .enable_flow = true, .enable_closing = true, .enable_watershed = false, .enable_physics = false, .enable_v_cap = true, .enable_metals = false },
+            .geom_split => .{ .enable_flow = true, .enable_closing = true, .enable_watershed = true, .enable_physics = false, .enable_v_cap = true, .enable_metals = false },
+            .uncapped => .{ .enable_flow = true, .enable_closing = true, .enable_watershed = true, .enable_physics = true, .enable_v_cap = false, .enable_metals = true },
+            .no_metals => .{ .enable_flow = true, .enable_closing = true, .enable_watershed = true, .enable_physics = true, .enable_v_cap = true, .enable_metals = false },
+        };
+    }
+
+    pub const ValidationError = error{InvalidParams};
+
+    pub fn validate(self: TopoFieldParams) ValidationError!void {
+        if (!std.math.isFinite(self.grid_spacing) or self.grid_spacing <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.probe_radius) or self.probe_radius < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.r_min) or self.r_min <= 0.0) return error.InvalidParams;
+        var prev = self.r_min;
+        for (self.closing_radii) |r| {
+            if (!std.math.isFinite(r) or r <= prev) return error.InvalidParams;
+            prev = r;
+        }
+        if (!std.math.isFinite(self.tau_pers) or self.tau_pers < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.eta_max) or self.eta_max <= 0.0 or self.eta_max > 1.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.v_min_sub) or self.v_min_sub < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.v_min_pocket) or self.v_min_pocket < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.v_cap) or self.v_cap <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.v_atom_center) or self.v_atom_center <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.l_burial) or self.l_burial <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.r_cut) or self.r_cut <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.lining_margin) or self.lining_margin <= 0.0) return error.InvalidParams;
+    }
+};
+
+/// Parameters controlling Multi-Detector Consensus Mode (`--method consensus`).
+pub const ConsensusParams = struct {
+    /// Orthogonal detector panel (default: alpha_sphere + castp + ghecom + autosite).
+    panel: [8]DetectorKind = .{ .alpha_sphere, .castp, .ghecom, .autosite, .alpha_sphere, .alpha_sphere, .alpha_sphere, .alpha_sphere },
+    n_panel: u8 = 4,
+    /// Maximum centroid distance (A) for spatial pocket overlap merging.
+    centroid_distance: f64 = 4.0,
+    /// Minimum lining-residue Jaccard index to merge overlapping pockets.
+    min_residue_jaccard: f64 = 0.25,
+    /// Minimum detector agreement count required to emit a consensus pocket.
+    min_agreement: u32 = 1,
+
+    pub fn detectors(self: *const ConsensusParams) []const DetectorKind {
+        return self.panel[0..@min(self.n_panel, 8)];
+    }
+
+    pub const ValidationError = error{InvalidParams};
+
+    pub fn validate(self: ConsensusParams) ValidationError!void {
+        if (self.n_panel == 0 or self.n_panel > 8) return error.InvalidParams;
+        if (!std.math.isFinite(self.centroid_distance) or self.centroid_distance < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.min_residue_jaccard) or self.min_residue_jaccard < 0.0 or self.min_residue_jaccard > 1.0) return error.InvalidParams;
+        if (self.min_agreement == 0) return error.InvalidParams;
+    }
+};
+
 /// Top-level pipeline parameters.
 pub const PipelineParams = struct {
     detector: DetectorKind = .alpha_sphere,
     scorer: ScorerKind = .fpocket,
     alpha_sphere: AlphaSphereParams = .{},
+    castp: CastpParams = .{},
     ligsite: LigsiteParams = .{},
     pocketpicker: PocketPickerParams = .{},
     ghecom: GhecomParams = .{},
     kvfinder: KvFinderParams = .{},
     energy_probe: EnergyProbeParams = .{},
+    topofield: TopoFieldParams = .{},
+    consensus: ConsensusParams = .{},
     /// Worker threads for per-pocket descriptors & energy grids (1 = sequential).
     n_threads: u32 = 1,
     /// Compute per-pocket VdW & electrostatic energy grids.
@@ -290,11 +461,14 @@ pub const PipelineParams = struct {
 
     pub fn validate(self: PipelineParams) ValidationError!void {
         try self.alpha_sphere.validate();
+        try self.castp.validate();
         try self.ligsite.validate();
         try self.pocketpicker.validate();
         try self.ghecom.validate();
         try self.kvfinder.validate();
         try self.energy_probe.validate();
+        try self.topofield.validate();
+        try self.consensus.validate();
         if (self.n_threads == 0) return error.InvalidParams;
     }
 };

@@ -172,10 +172,52 @@ fn writePocketArray(
                 try jw.fieldKey("center");
                 try writeVec3(jw, m.center);
                 try jw.fieldFloat("area", m.area);
+                try jw.fieldFloat("perimeter", m.perimeter);
                 try jw.fieldFloat("effective_radius", m.effective_radius);
+                try jw.fieldKey("normal");
+                try writeVec3(jw, m.normal);
                 try jw.fieldInt("n_triangles", m.n_triangles);
                 try jw.endObject();
             }
+            try jw.endArray();
+        }
+
+        if (p.tunnels.len > 0) {
+            try jw.fieldKey("tunnels");
+            try jw.beginArray();
+            for (p.tunnels) |t| {
+                try jw.beginObject();
+                try jw.fieldFloat("bottleneck_radius", t.bottleneck_radius);
+                try jw.fieldKey("bottleneck_point");
+                try writeVec3(jw, t.bottleneck_point);
+                try jw.fieldFloat("length", t.length);
+                try jw.fieldFloat("straight_length", t.straight_length);
+                try jw.fieldFloat("curvature", t.curvature);
+                try jw.fieldInt("n_spheres", t.centerline.len);
+                try jw.endObject();
+            }
+            try jw.endArray();
+        }
+
+        if (p.portals.len > 0) {
+            try jw.fieldKey("portals");
+            try jw.beginArray();
+            for (p.portals) |pt| {
+                try jw.beginObject();
+                try jw.fieldInt("neighbor_idx", pt.neighbor_idx);
+                try jw.fieldKey("position");
+                try writeVec3(jw, pt.position);
+                try jw.fieldFloat("portal_radius", pt.portal_radius);
+                try jw.endObject();
+            }
+            try jw.endArray();
+        }
+
+        if (p.consensus_detectors > 0) {
+            try jw.fieldInt("n_detectors", p.consensus_detectors);
+            try jw.fieldKey("detector_votes");
+            try jw.beginArray();
+            for (p.detector_votes) |dv| try jw.writeString(dv.name());
             try jw.endArray();
         }
 
@@ -217,6 +259,8 @@ fn writePocketArray(
                     try jw.beginObject();
                     try jw.fieldInt("count", tg.tet_indices.len);
                     try jw.fieldFloat("tet_volume", tg.tet_volume);
+                    try jw.fieldFloat("sa_volume", tg.sa_volume);
+                    try jw.fieldFloat("sa_area", tg.sa_area);
                     try jw.endObject();
                 },
             }
@@ -308,6 +352,13 @@ fn writeDescriptors(jw: *JsonWriter, d: desc_mod.PocketDescriptors) std.Io.Write
     if (d.r_inaccess_min) |v| try jw.fieldFloat("r_inaccess_min", v);
     if (d.r_inaccess_mean) |v| try jw.fieldFloat("r_inaccess_mean", v);
     if (d.pocketness) |v| try jw.fieldFloat("pocketness", v);
+    if (d.r_clear_max) |v| try jw.fieldFloat("r_clear_max", v);
+    if (d.burial_mean) |v| try jw.fieldFloat("burial_mean", v);
+    if (d.flow_sa_volume) |v| try jw.fieldFloat("flow_sa_volume", v);
+    if (d.tunnel_bottleneck) |v| try jw.fieldFloat("tunnel_bottleneck", v);
+    if (d.tunnel_length) |v| try jw.fieldFloat("tunnel_length", v);
+    if (d.tunnel_curvature) |v| try jw.fieldFloat("tunnel_curvature", v);
+    if (d.n_portals > 0) try jw.fieldInt("n_portals", d.n_portals);
     try jw.fieldKey("aa_composition");
     try jw.beginArray();
     for (d.aa_composition) |c| try jw.writeInt(c);

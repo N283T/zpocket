@@ -7,20 +7,31 @@ const candidate = @import("../model/candidate.zig");
 pub const fpocket = @import("fpocket.zig");
 pub const sitemap = @import("sitemap.zig");
 pub const autosite = @import("autosite.zig");
+pub const topofield = @import("topofield.zig");
 
-/// Score all pockets in place using the configured scorer.
+/// Score all pockets in place using the configured scorer (with default sub-parameters).
 pub fn scorePockets(
     allocator: std.mem.Allocator,
     pockets: []candidate.PocketCandidate,
     kind: params_mod.ScorerKind,
 ) !void {
-    switch (kind) {
+    try scorePocketsWithParams(allocator, pockets, .{ .scorer = kind });
+}
+
+/// Score all pockets in place using the full `PipelineParams` (propagates TopoField ablation flags).
+pub fn scorePocketsWithParams(
+    allocator: std.mem.Allocator,
+    pockets: []candidate.PocketCandidate,
+    params: params_mod.PipelineParams,
+) !void {
+    switch (params.scorer) {
         .fpocket => try fpocket.scorePockets(allocator, pockets),
         .geometric => scoreGeometric(pockets),
         .druggability => scoreDruggability(pockets),
         .energy => scoreEnergy(pockets),
         .sitemap => sitemap.scorePockets(pockets),
         .autosite => autosite.scorePockets(pockets),
+        .topofield => try topofield.scorePockets(allocator, pockets, params.topofield),
     }
 }
 
@@ -88,7 +99,8 @@ fn scoreEnergy(pockets: []candidate.PocketCandidate) void {
     }
 }
 
-/// Sort pockets by `score` descending and assign 1-based `id` ranks.
+/// Sort pockets by `score` descending, remap inter-pocket portal neighbor indices,
+/// and assign 1-based `id` ranks.
 pub fn rankPockets(pockets: []candidate.PocketCandidate) void {
     std.sort.block(candidate.PocketCandidate, pockets, {}, struct {
         fn lessThan(_: void, lhs: candidate.PocketCandidate, rhs: candidate.PocketCandidate) bool {
@@ -97,6 +109,19 @@ pub fn rankPockets(pockets: []candidate.PocketCandidate) void {
             return l > r;
         }
     }.lessThan);
+    // Remap portal neighbor indices using pre-sort 1-based IDs before overwriting `id`.
+    for (pockets) |*p| {
+        if (p.portals.len == 0) continue;
+        for (p.portals) |*pt| {
+            const old_id = pt.neighbor_idx + 1;
+            for (pockets, 0..) |other, new_idx| {
+                if (other.id == old_id) {
+                    pt.neighbor_idx = @intCast(new_idx);
+                    break;
+                }
+            }
+        }
+    }
     for (pockets, 0..) |*p, i| {
         p.id = @intCast(i + 1);
     }

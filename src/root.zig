@@ -16,11 +16,15 @@ pub const model = struct {
     pub const ScorerKind = params.ScorerKind;
     pub const VolumeMethod = params.VolumeMethod;
     pub const AlphaSphereParams = params.AlphaSphereParams;
+    pub const CastpParams = params.CastpParams;
     pub const LigsiteParams = params.LigsiteParams;
     pub const PocketPickerParams = params.PocketPickerParams;
     pub const GhecomParams = params.GhecomParams;
     pub const KvFinderParams = params.KvFinderParams;
     pub const EnergyProbeParams = params.EnergyProbeParams;
+    pub const TopoFieldAblation = params.TopoFieldAblation;
+    pub const TopoFieldParams = params.TopoFieldParams;
+    pub const ConsensusParams = params.ConsensusParams;
     pub const PipelineParams = params.PipelineParams;
     pub const PocketCandidate = candidate.PocketCandidate;
     pub const DetectionResult = candidate.DetectionResult;
@@ -34,6 +38,7 @@ pub const chem = struct {
     pub const residue_charges = @import("chem/residue_charges.zig");
     pub const topology = @import("chem/topology.zig");
     pub const energy_grid = @import("chem/energy_grid.zig");
+    pub const probe_field = @import("chem/probe_field.zig");
 };
 
 pub const geom = struct {
@@ -44,10 +49,14 @@ pub const geom = struct {
     pub const clustering = @import("geom/clustering.zig");
     pub const pocket_sasa = @import("geom/pocket_sasa.zig");
     pub const voxel_grid = @import("geom/voxel_grid.zig");
+    pub const watershed = @import("geom/watershed.zig");
 };
 
 pub const detectors = @import("detectors/detector.zig");
 pub const score = @import("score/scorer.zig");
+pub const describe = struct {
+    pub const consensus = @import("describe/consensus.zig");
+};
 
 pub const io = struct {
     pub const loader = @import("io/loader.zig");
@@ -87,6 +96,7 @@ test {
     _ = chem.residue_charges;
     _ = chem.topology;
     _ = chem.energy_grid;
+    _ = chem.probe_field;
     _ = geom.vec;
     _ = geom.simd;
     _ = geom.triangulation;
@@ -94,15 +104,20 @@ test {
     _ = geom.clustering;
     _ = geom.pocket_sasa;
     _ = geom.voxel_grid;
+    _ = geom.watershed;
     _ = detectors;
     _ = detectors.alpha_sphere;
+    _ = detectors.castp;
     _ = detectors.grid_ray;
     _ = detectors.dual_probe;
     _ = detectors.energy_probe;
+    _ = detectors.topofield;
     _ = score;
     _ = score.fpocket;
     _ = score.sitemap;
     _ = score.autosite;
+    _ = score.topofield;
+    _ = describe.consensus;
     _ = io.loader;
     _ = io.json;
     _ = io.table;

@@ -9,6 +9,7 @@ const desc_mod = @import("../model/descriptors.zig");
 const detector = @import("../detectors/detector.zig");
 const scorer = @import("../score/scorer.zig");
 const sasa = @import("../geom/pocket_sasa.zig");
+const consensus = @import("../describe/consensus.zig");
 const timing_mod = @import("../timing.zig");
 
 pub const Timing = timing_mod.Timing;
@@ -25,6 +26,26 @@ pub fn detectPockets(
 
 /// `detectPockets` with optional per-stage wall-clock timing.
 pub fn detectPocketsTimed(
+    allocator: std.mem.Allocator,
+    atoms: sv.StructureView,
+    sasa_atoms: sv.StructureView,
+    params: params_mod.PipelineParams,
+    timing: ?*Timing,
+) !candidate.DetectionResult {
+    atoms.validate();
+    sasa_atoms.validate();
+    try params.validate();
+
+    // Multi-detector consensus mode orchestrates an orthogonal panel of single-detector pipelines.
+    if (params.detector == .consensus) {
+        return consensus.detectConsensus(allocator, atoms, sasa_atoms, params, timing);
+    }
+
+    return detectSinglePocketsTimed(allocator, atoms, sasa_atoms, params, timing);
+}
+
+/// Run a single non-consensus pocket-detection pipeline on borrowed `StructureView`s.
+pub fn detectSinglePocketsTimed(
     allocator: std.mem.Allocator,
     atoms: sv.StructureView,
     sasa_atoms: sv.StructureView,
@@ -116,7 +137,7 @@ pub fn detectPocketsTimed(
     }
 
     // 5. Score on full candidate set (fpocket normalizes before dropping low-quality clusters).
-    try scorer.scorePockets(allocator, raw.candidates, params.scorer);
+    try scorer.scorePocketsWithParams(allocator, raw.candidates, params);
 
     // 6. Drop low-quality alpha-sphere pockets.
     if (params.detector == .alpha_sphere) {

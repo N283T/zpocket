@@ -4,22 +4,16 @@ const std = @import("std");
 const params_mod = @import("model/params.zig");
 
 pub fn parseDetector(s: []const u8) params_mod.DetectorKind {
-    return params_mod.DetectorKind.fromString(s) orelse fatal("unknown --method (expected alpha_sphere, castp, ligsite, pocketpicker, ghecom, kvfinder, autosite, sitemap, qsitefinder, topofield)");
+    return params_mod.DetectorKind.fromString(s) orelse fatal("unknown --method (expected alpha_sphere, castp, ligsite, pocketpicker, ghecom, kvfinder, autosite, sitemap, qsitefinder, topofield, consensus)");
 }
 
 pub fn parseScorer(s: []const u8) params_mod.ScorerKind {
-    return params_mod.ScorerKind.fromString(s) orelse fatal("unknown --scorer (expected fpocket, geometric, druggability, energy, sitemap, autosite)");
+    return params_mod.ScorerKind.fromString(s) orelse fatal("unknown --scorer (expected fpocket, geometric, druggability, energy, sitemap, autosite, topofield)");
 }
 
 /// Default scorer paired with a detector when `--scorer` is not explicitly provided on the CLI.
 pub fn defaultScorerForDetector(detector: params_mod.DetectorKind) params_mod.ScorerKind {
-    return switch (detector) {
-        .alpha_sphere => .fpocket,
-        .autosite, .energy_probe => .autosite,
-        .sitemap => .sitemap,
-        .qsitefinder => .energy,
-        .castp, .grid_ray, .ligsite, .pocketpicker, .dual_probe, .ghecom, .kvfinder, .topofield => .geometric,
-    };
+    return params_mod.defaultScorerForDetector(detector);
 }
 
 pub fn parseF64(s: []const u8, flag: []const u8) f64 {

@@ -10,6 +10,16 @@ pub const sitemap = @import("sitemap.zig");
 pub const autosite = @import("autosite.zig");
 pub const topofield = @import("topofield.zig");
 
+/// Resolve an optional explicit scorer (`null` represents `--scorer auto`) for `detector`.
+/// Explicit choices always take precedence (including `--scorer calibrated` for any detector);
+/// `null` (`auto`) selects the benchmark-verified default for `detector`.
+pub fn resolveScorer(
+    explicit: ?params_mod.ScorerKind,
+    detector: params_mod.DetectorKind,
+) params_mod.ScorerKind {
+    return explicit orelse params_mod.defaultScorerForDetector(detector);
+}
+
 /// Score all pockets in place using the configured scorer (with default sub-parameters).
 pub fn scorePockets(
     allocator: std.mem.Allocator,
@@ -127,4 +137,37 @@ pub fn rankPockets(pockets: []candidate.PocketCandidate) void {
     for (pockets, 0..) |*p, i| {
         p.id = @intCast(i + 1);
     }
+}
+
+test "resolveScorer: auto selects benchmark-verified defaults and honors explicit overrides" {
+    // Detectors that performed measurably better with their native scorer under --scorer auto.
+    try std.testing.expectEqual(params_mod.ScorerKind.geometric, resolveScorer(null, .kvfinder));
+    try std.testing.expectEqual(params_mod.ScorerKind.sitemap, resolveScorer(null, .sitemap));
+
+    // Detectors that benefit from the zero-leakage calibrated zscore/zdrug scorer under --scorer auto.
+    const calibrated_detectors = [_]params_mod.DetectorKind{
+        .alpha_sphere,
+        .castp,
+        .ligsite,
+        .pocketpicker,
+        .ghecom,
+        .autosite,
+        .qsitefinder,
+        .topofield,
+        .consensus,
+        .grid_ray,
+        .dual_probe,
+        .energy_probe,
+    };
+    for (calibrated_detectors) |det| {
+        try std.testing.expectEqual(params_mod.ScorerKind.calibrated, resolveScorer(null, det));
+    }
+
+    // Explicit scorer flags always override `--scorer auto` (including `--scorer calibrated` on any detector).
+    try std.testing.expectEqual(params_mod.ScorerKind.calibrated, resolveScorer(.calibrated, .kvfinder));
+    try std.testing.expectEqual(params_mod.ScorerKind.calibrated, resolveScorer(.calibrated, .sitemap));
+    try std.testing.expectEqual(params_mod.ScorerKind.fpocket, resolveScorer(.fpocket, .alpha_sphere));
+    try std.testing.expectEqual(params_mod.ScorerKind.topofield, resolveScorer(.topofield, .topofield));
+    try std.testing.expectEqual(params_mod.ScorerKind.autosite, resolveScorer(.autosite, .autosite));
+    try std.testing.expectEqual(params_mod.ScorerKind.energy, resolveScorer(.energy, .qsitefinder));
 }

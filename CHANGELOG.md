@@ -1,6 +1,72 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - Unreleased
+
+### Breaking
+
+- **Removed legacy fpocket directory output** (`<name>_out/`, PyMOL/VMD scripts,
+  `*_info.txt`, `*_pockets.pqr`, `pockets/pocketN_*.pdb`, `--stp`) and custom
+  JSON structure input. `zpocket` now emits clean JSON to stdout by default, or
+  auto-dispatches `-o <path>` to `.json`, `.csv`, Snappy `.parquet`, compact
+  mmCIF (`.cif`/`.mmcif`), or BinaryCIF (`.bcif`) site annotations.
+- **Default scorer changed from legacy `fpocket` to `--scorer auto`**: selects
+  zero-leakage calibrated `zscore`/`zdrug` for most detectors (`geometric` for
+  `kvfinder`, Halgren `sitemap` for `sitemap`). Pass `--scorer fpocket`
+  explicitly for exact legacy fpocket score parity on `alpha_sphere`.
+
+### Added
+
+- **10 new non-AI pocket detection engines** alongside `alpha_sphere` (11 total):
+  - `castp`: weighted alpha-complex discrete flow (`ztopo.flow`), exact
+    analytical pocket/void volume, H2 persistence, and optional Voronoi
+    dual-graph exit tunnels (`--tunnels`, CAVER/MOLE).
+  - `ligsite`, `pocketpicker`: 3D voxel ray-casting engines (7-direction PSP and
+    30-direction isotropic buriedness).
+  - `ghecom`, `kvfinder`: exact 3D-EDT morphological closing and dual-probe
+    bulk-frontier erosion engines.
+  - `autosite`, `sitemap`, `qsitefinder`: AMBER ff14SB energy-probe detectors
+    sharing an 8.5 Å `AutoGrid` physical field.
+  - `topofield`: persistence-decomposed multiscale-enclosure physical-field
+    engine (`flow ∪ closing`, persistence watershed splitting, `B_Ω²`-weighted
+    Helmholtz probe-field `V_cap` core integral, `--topofield-ablation`).
+  - `consensus`: non-chaining greedy anchor ensemble over
+    `{alpha_sphere, castp, sitemap, topofield}` with giant-pocket guard.
+- **Pluggable scorers (`--scorer`)**: zero-leakage calibrated linear-logistic
+  `calibrated` (`zscore` ligandability + NRDLD 110 `zdrug` druggability),
+  Halgren `sitemap` (`SiteScore`/`Dscore`), `autosite` (`v * buriedness^2 / r_g`),
+  `topofield`, `fpocket`, `geometric`, `druggability`, and `energy`.
+- **Modern I/O & downstream adapters via `zbiokit-commons@v0.11.2`**:
+  - Single-pass PDB/mmCIF/BinaryCIF/GRO loader with transparent `.gz`/`.zst`/`.lz4`
+    decompression and dual `label_*`/`auth_*` residue numbering.
+  - Snappy Apache Parquet & CSV tabular writers, compact mmCIF/BinaryCIF site
+    annotations (`_zpocket_site`, `_zpocket_residue`, `_zpocket_point`), and
+    MRC2014 (`.mrc`) + OpenDX (`.dx`) volumetric energy map exports (`--energy-dir`).
+  - Downstream adapters: `--export-vina`, `--export-boltz`, `--export-mvsj`.
+  - Full MD trajectory support in `zpocket md` (XTC, TRR, DCD, NetCDF + GRO/PDB/mmCIF/BCIF).
+- **Lean 4 proofs (`proofs/ZpocketProofs/TopoField.lean`)**: 14 machine-checked
+  theorems (0 `sorry`) covering morphological closing monotonicity & clearance
+  bounds, persistence watershed seed stability & single-peak non-fragmentation,
+  Helmholtz free-energy bounds, and `V_cap` boundedness & cross-protein locality.
+
+### Changed
+
+- Migrated all structure/trajectory/table/grid I/O, parallel LPT batch
+  execution, ordered emitters, and Lean 4-proven `spatial.Grid`/`AutoGrid` to
+  `zbiokit-commons@v0.11.2` and refactored `src/` into modular `apps/`, `chem/`,
+  `describe/`, `detectors/`, `geom/`, `io/`, `model/`, and `score/` packages.
+- Optimized `TopoField` and eliminated 26-CC surface percolation in `ghecom`,
+  `ligsite`, and `pocketpicker`, reducing Pred/GT5 residue ratios from 22x–37x
+  to 2.7x–4.7x and lifting Top-1 DCA by +24% to +41%.
+
+### Fixed
+
+- **Energy grid 8.5 Å `AutoGrid` cutoff (`chem/energy_grid.zig`)**: replaced the
+  legacy 1.0 Å 3×3×3 cell grid that silently truncated LJ/Coulomb neighbors
+  beyond ~1–2 Å with `zbiokit_commons.spatial.AutoGrid` at `reach = 8.5 Å`.
+
+---
+
+## [0.1.0-pre] — Earlier Unreleased Changes
 
 ### Breaking
 

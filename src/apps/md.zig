@@ -44,7 +44,7 @@ const md_usage_text =
     \\  --csv <path>            CSV descriptor table output file
     \\  --parquet <path>        Snappy Parquet descriptor table output file
     \\  --method <name>         Detector engine (default: alpha_sphere)
-    \\  --scorer <name>         Scoring model (default: auto -> calibrated/zscore)
+    \\  --scorer <name>         Scoring model (default: auto; calibrated/zscore, geometric for kvfinder, sitemap for sitemap)
     \\  --threads <N>           Worker threads (default: auto CPU count)
     \\  --stride <N>            Process every Nth frame (default: 1)
     \\  --start <N>             Start frame index (default: 0)

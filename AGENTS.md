@@ -1,106 +1,112 @@
-# zpocket — protein pocket detection in Zig (follows fpocket)
-
-Alpha spheres from a Delaunay triangulation, clustering, descriptors, scores,
-as fpocket does. Where fpocket has a bug, zpocket implements the corrected
-behaviour; it is not a bug-for-bug port.
+# zpocket — multi-detector non-AI protein pocket detection in Zig
 
 ## Checks
 
+> **Local `ztopo` note**: Until the `ztopo` commit/tag carrying `ztopo.flow` and
+> tunnel APIs is pinned in `build.zig.zon`, pass `--fork=/path/to/ztopo` to
+> `zig build` commands. Never commit a path dependency in `build.zig.zon`.
+
 ```bash
 zig fmt --check build.zig build.zig.zon src bench
-zig build test                      # prints nothing when it passes
-zig build -Doptimize=ReleaseFast
-./zig-out/bin/zpocket --json test_data/mini_bench/huge.pdb > /tmp/huge.json
+zig build test --fork=/path/to/ztopo --summary all
+zig build -Doptimize=ReleaseFast --fork=/path/to/ztopo
+./zig-out/bin/zpocket test_data/mini_bench/huge.pdb > /tmp/huge.json
 
-# when results may change: compare with the previous build's output
+# Compare alpha_sphere legacy parity when results may change
+./zig-out/bin/zpocket --scorer fpocket test_data/mini_bench/huge.pdb > /tmp/huge_fp.json
 python3 scripts/cmp_pockets.py old.json new.json
 
-# against the patched fpocket (see plans/notes/fpocket-verification-patches-README.md)
-FPOCKET_BIN=/path/to/patched/fpocket uv run --script test_data/test_parity.py
-
-# when proofs/ changed
+# When proofs/ changed
 cd proofs && lake build
 ```
 
-A change in results comes with a test and a `CHANGELOG.md` entry under
-`[Unreleased]`; say how pockets, descriptors and ranks moved on
-`test_data/mini_bench` (`scripts/cmp_pockets.py`).
+Any change that alters detection or scoring outputs requires a unit test and a
+`CHANGELOG.md` entry noting impact on `test_data/mini_bench` or holdout benchmarks.
 
-## Reference & data
+## Architecture Overview
 
-- Reference: fpocket master (16ff6d5) built with
-  `plans/notes/fpocket-verification.patch` (fixes the SASA self-burial, adds
-  JSON output). Compare against no other fpocket build.
-- `test_data/mini_bench/` (tiny to huge), `test_data/mdpocket_bench/`.
-- `proofs/`: Lean 4 proofs that the grid scans equal the brute-force scans.
+- `src/model/`: `StructureView` (SoA, dual `label_*`/`auth_*` residue numbering),
+  `PocketCandidate` (polymorphic geometry: alpha spheres, tetrahedra, voxels,
+  probe points), `PocketDescriptors` (detector-agnostic + 110-ray enclosure),
+  `PipelineParams` & `defaultScorerForDetector`.
+- `src/detectors/`: `detector.zig` dispatch across `alpha_sphere`, `castp`,
+  `grid_ray` (`ligsite`, `pocketpicker`), `dual_probe` (`ghecom`, `kvfinder`),
+  `energy_probe` (`autosite`, `sitemap`, `qsitefinder`), and `topofield`.
+- `src/describe/consensus.zig`: orthogonal non-percolating panel
+  (`alpha_sphere`, `castp`, `sitemap`, `topofield`), non-chaining greedy anchor
+  clustering (`<= 4.0 Å` or residue Jaccard `>= 0.35`, max 1 pocket/detector/cluster),
+  giant-pocket guard (`max_lining_residues = 80`).
+- `src/score/`: `scorer.zig` (`resolveScorer` + dispatch), `calibrated.zig`
+  (zero-leakage scale-free `zscore` + NRDLD `zdrug`), `fpocket.zig`,
+  `sitemap.zig`, `autosite.zig`, `topofield.zig`.
+- `src/geom/`: `triangulation.zig` (`ztopo`), `clustering.zig`, `pocket_sasa.zig`,
+  `convex_hull.zig`, `voxel_grid.zig` (3D-EDT + percolation controls),
+  `watershed.zig` (persistence watershed), `simd.zig`, `vec.zig`.
+- `src/chem/`: `energy_grid.zig` (8.5 Å `AutoGrid`), `probe_field.zig`,
+  `topology.zig`, `ff_params.zig`, `residue_charges.zig`, `amino_acid.zig`,
+  `electroneg.zig`.
+- `src/io/`: `loader.zig` (PDB/mmCIF/BCIF/GRO + `.gz`/`.zst`/`.lz4`), `json.zig`,
+  `table.zig` (CSV/Snappy Parquet), `struct_out.zig` (compact mmCIF/BCIF),
+  `volume_out.zig` (MRC2014/OpenDX), `adapters.zig` (Vina/Boltz-2/MolViewSpec).
+- `src/apps/`: `pipeline.zig`, `batch.zig` (LPT + `OrderedEmitter`), `md.zig`
+  (XTC/TRR/DCD/NetCDF).
 
 ## Invariants
 
-- **Precision.** The pipeline runs in f64. f32 remains only where a format
-  stores it (XTC/DCD frames) and in the opt-in energy grids. Do not
-  reintroduce f32 rounding to imitate fpocket.
-- **SASA burial skips the atom itself** through `sasa.selfIndex` (detection
-  atom -> its entry in the SASA atom set). The SASA atom set (ATOM +
-  non-water HETATM) differs from the detection set (ATOM) whenever HETATM
-  records exist.
-- **Determinism.** Descriptors run in parallel, but each pocket writes its
-  per-atom SASA to its own log and the logs are applied in pocket order, and
-  the Monte Carlo seed is derived from the pocket's spheres. Output must be
-  byte-identical for any `--threads`.
-- **Scores use fpocket's weights.** `scoring.fpocket_sasa_calibration` (0.5)
-  scales the SASA terms of `pocketScore` and `drugScore` back to the halved
-  areas the weights were fitted on. Reported SASA is not scaled. Remove the
-  constant only together with refitted weights.
-- **Exact volume.** One call, `ztopo.measure.unionOfBallsOf(points,
-  weights)`; it triangulates, builds the dual complex and measures with the
-  same (relatively perturbed) weights. Every error, `error.Unreliable`
-  included, must fall back to Monte Carlo with `volume_method =
-  monte_carlo`; never report a flagged value as exact. Do not go back to the
-  separate `regular.triangulate`, `alpha.buildCells`, `measure.unionOfBalls`
-  sequence: its triangulation perturbs weights the measure does not see.
-  Tests compare against closed forms within 1.5 * 2^-27 relative, and a
-  pocket of huge.pdb with nearly flat tetrahedra against quadrature.
-- **Grid scans and the proofs.** `linkNearPairs` and
-  `collectSurroundingAtomsGrid` are only correct because of the theorems in
-  `proofs/`. Keep: the same float expression in the grid scan and the
-  brute-force scan; one cell function (`spatial.cellIndex` with
-  `spatial.invCell`) for building and querying; the box check with
-  brute-force fallback; a reach at least every accept distance; pairs as
-  (min, max) in clustering; candidates in brute-force order for any
-  first-match scan. The brute-force versions stay as test oracles.
-
-### Deliberate differences from fpocket
-
-The other bugs zpocket avoids (qvoronoi flush, one-sphere NaN, min B-factor,
-Monte Carlo box, mmCIF radii, residues without chain) are fixed in fpocket
-master, though in no release up to 4.2.4.
-
-- SASA: the atom itself does not bury its own test points (fpocket's
-  `a != cura` compares pointers from two atom arrays; upstream issue #193,
-  open). Areas are about twice fpocket's; scores scale them back (see above).
-- Volume: exact union by default; `--volume mc` seeds per pocket.
-- Alpha sphere radius is the circumradius, not the distance to the first
-  vertex. Not in the patch (sub-1e-5 Å effect).
-- f64 instead of f32. Not in the patch; it accounts for the remaining
-  single-test-point SASA differences and one 1aon cluster.
+- **Precision.** Geometry, clustering, SASA, descriptors, and scoring run in
+  `f64`. `f32` is confined to trajectory frames (XTC/DCD/TRR/NC) and volumetric
+  energy grids. Never reintroduce `f32` rounding to imitate fpocket.
+- **Bit-identical determinism.** Output must be byte-identical for any `--threads`
+  across every detector, `batch`, and `md`. Per-pocket SASA logs merge in pocket
+  order; MC seeds derive from pocket spheres; voxel/probe flood-fills traverse in
+  canonical lexicographical `(ix, iy, iz)` order; consensus tie-breaks on
+  `(score, consensus_detectors, centroid)`.
+- **SASA burial skips the atom itself** via `pocket_sasa.selfIndex` mapping each
+  detection atom (`ATOM`) to its entry in the SASA set (`ATOM` + non-water
+  `HETATM`). Never conflate the two sets.
+- **Scorer separation & `--scorer auto`.**
+  - `calibrated` (`zscore`/`zdrug`) must stay strictly local (no per-protein
+    min-max normalization) and strictly separate ligandability (`zscore`) from
+    druggability (`zdrug`).
+  - `defaultScorerForDetector` (`src/model/params.zig`, exposed via
+    `scorer.resolveScorer`) maps `kvfinder -> .geometric`, `sitemap -> .sitemap`,
+    and all other detectors -> `.calibrated`. Explicit `--scorer` always overrides
+    `auto`.
+  - `consensus.zig` always scores panel members with `.calibrated` so all member
+    votes share a `[0, 1]` probability scale.
+  - `score/fpocket.zig` retains `fpocket_sasa_calibration = 0.5` to match legacy
+    fpocket weights on corrected SASA; reported SASA is never scaled.
+- **Energy grid neighbor reach.** `chem/energy_grid.zig` must use
+  `zbiokit_commons.spatial.AutoGrid` with `reach = interaction_cutoff` (8.5 Å);
+  never revert to a 1.0 Å 3×3×3 cell scan.
+- **Exact volume.** Always call `ztopo.measure.unionOfBallsOf(points, weights)` in
+  one shot so triangulation and measure share the same perturbed weights. Any
+  error (including `error.Unreliable`) must fall back to Monte Carlo with
+  `volume_method = .monte_carlo`; never report a flagged value as exact.
+- **Lean 4 proofs (`proofs/`).**
+  - `geom/clustering.zig` and `geom/pocket_sasa.zig` rely on the `spatial.Grid`
+    theorems (`proofs/ZpocketProofs/{Cell,Clustering,Queries,Float,Pruned,UnionFind}.lean`):
+    keep identical float expressions in grid and brute-force scans, reach >= every
+    accept distance, `(min, max)` pairs in clustering, and brute-force fallback on
+    box overflow. Keep brute-force oracles in tests.
+  - `TopoField` (`detectors/topofield.zig`, `geom/watershed.zig`,
+    `chem/probe_field.zig`, `score/topofield.zig`) relies on the 14 theorems in
+    `proofs/ZpocketProofs/TopoField.lean` (0 `sorry`): closing monotonicity,
+    persistence seed stability, Helmholtz bounds, and `V_cap` locality.
 
 ## Gotchas
 
-- `std.Io` is passed explicitly. Release builds are ReleaseFast:
-  out-of-range values are silent corruption, not a panic.
-- **ztopo is a URL dependency** pinned to a commit in `build.zig.zon` (no
-  tags yet; pin a tag once ztopo has releases). To pick up a new ztopo, run
-  `zig fetch --save=ztopo "git+https://github.com/N283T/ztopo.git#<commit>"`.
-  To try unpushed ztopo changes, override it locally
-  (`zig build --fork=/path/to/ztopo`); do not commit a path dependency.
-- **`--threads`** sets the per-pocket descriptor threads in single-file mode
-  (default: CPU count) and the per-structure threads in batch and md mode.
-  `--timing` prints stage times to stderr; descriptor sub-stages are summed
-  over threads, so with several threads they exceed the wall time.
+- `std.Io` is passed explicitly throughout (Zig 0.17.1). Release builds use
+  `ReleaseFast`: out-of-range indices or invalid floats silently corrupt instead
+  of panicking.
+- `ztopo` is pinned by commit in `build.zig.zon`; update via
+  `zig fetch --save=ztopo "git+https://github.com/N283T/ztopo.git#<commit>"` once
+  upstream changes are pushed.
+- `--timing` descriptor sub-stages are summed across worker threads and can
+  exceed wall time when `--threads > 1`.
 
-## Do not
+## Do Not
 
-- Edit ztopo, zbiokit-commons or fpocket from here; changes to them go to their own
-  repositories.
-- Copy an fpocket bug into zpocket; add the fix to
-  `plans/notes/fpocket-verification.patch` and its README instead.
+- Edit `ztopo`, `zbiokit-commons`, or `~/datasets` from this repo.
+- Copy fpocket bugs into `zpocket`.
+- Link to private internal planning repos in public docs (`README.md`, `CHANGELOG.md`).

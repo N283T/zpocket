@@ -29,9 +29,9 @@ const usage_text =
     \\  --method <name>         Detector engine: alpha_sphere (default), castp, ligsite,
     \\                          pocketpicker, ghecom, kvfinder, autosite, sitemap,
     \\                          qsitefinder, topofield, consensus
-    \\  --scorer <name>         Scorer: auto (default -> calibrated/zscore), calibrated (zscore),
-    \\                          fpocket (legacy exact parity), sitemap, autosite, topofield,
-    \\                          geometric, druggability, energy
+    \\  --scorer <name>         Scorer: auto (default: calibrated/zscore; geometric for kvfinder,
+    \\                          sitemap for sitemap), calibrated (zscore), fpocket (legacy parity),
+    \\                          sitemap, autosite, topofield, geometric, druggability, energy
     \\  --tunnels               Compute Voronoi dual-graph exit tunnels (CAVER/MOLE) in castp
     \\  --topofield-ablation <m> TopoField ablation: full (default), flow_only, geom_only,
     \\                          geom_split, uncapped, no_metals

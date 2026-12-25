@@ -36,7 +36,7 @@ const batch_usage_text =
     \\  --parquet <path>        Write flat Snappy Parquet summary table
     \\  --csv <path>            Write flat CSV summary table
     \\  --method <name>         Detector engine (default: alpha_sphere)
-    \\  --scorer <name>         Scoring model (default: auto -> calibrated/zscore)
+    \\  --scorer <name>         Scoring model (default: auto; calibrated/zscore, geometric for kvfinder, sitemap for sitemap)
     \\  --threads <N>           Worker threads (default: auto CPU count)
     \\  -m, --min-radius <f64>  Min alpha sphere radius (default: 3.4)
     \\  -M, --max-radius <f64>  Max alpha sphere radius (default: 6.2)

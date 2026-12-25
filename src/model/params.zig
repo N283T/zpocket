@@ -95,11 +95,24 @@ pub const ScorerKind = enum {
 };
 
 /// Default scorer paired with a detector when `--scorer` is omitted or set to `auto`.
-/// Uses the zero-leakage calibrated scale-free scorer (`.calibrated` / `zscore` + `zdrug`);
-/// pass `--scorer fpocket` explicitly for exact legacy fpocket parity.
+///
+/// Uses the zero-leakage calibrated scale-free scorer (`.calibrated` / `zscore` + `zdrug`)
+/// for detectors where it is verified strongest, and preserves native scorers where
+/// benchmarks show a measurable advantage:
+/// - `kvfinder` -> `.geometric` (`kvfinder` was excluded from pooled `zscore` training;
+///   its bulk-frontier-eroded `depth_mean`/`buriedness` scale mismatches pooled weights,
+///   so `.geometric` leads `.calibrated` by +14.0% to +25.9% Top-1 DCA across all 4 holdouts).
+/// - `sitemap` -> `.sitemap` (Halgren `SiteScore`/`Dscore` leads `.calibrated` on Top-1 DCA
+///   across all 4 holdouts by +0.4% to +2.4%, maintains tighter Pred/GT5 ratios, and avoids
+///   cross-detector `zdrug` threshold shift on NRDLD).
+///
+/// Explicit `--scorer calibrated` (or `--scorer fpocket`, etc.) always overrides `auto`.
 pub fn defaultScorerForDetector(detector: DetectorKind) ScorerKind {
-    _ = detector;
-    return .calibrated;
+    return switch (detector) {
+        .kvfinder => .geometric,
+        .sitemap => .sitemap,
+        else => .calibrated,
+    };
 }
 
 /// How pocket volume was computed.

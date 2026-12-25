@@ -7,8 +7,8 @@
         // Regular (weighted Delaunay) triangulation and exact union-of-balls
         // volume. ztopo has no tags yet, so this pins a commit on main.
         .ztopo = .{
-            .url = "git+https://github.com/N283T/ztopo.git#db8d6a012701d8797457bf9f0f6b0aa76ba9bef9",
-            .hash = "ztopo-0.0.1-EwmWgZa8DAAiLzyD94L13XWsUrzSStFrJRxtqRhHb9mE",
+            .url = "git+https://github.com/N283T/ztopo.git#96c64fcd64bede1ecf3af09aa2458d6573fbf61c",
+            .hash = "ztopo-0.0.1-EwmWgUR-DgD3bKpuhk3Spr9eUUnTWbPu6OBp_QtsyzWe",
         },
         // Shared ZBioKit infrastructure: PDB/mmCIF/BCIF/compressed I/O,
         // JSONL/CSV/Parquet/MRC/DX writers, trajectory readers (XTC/TRR/DCD/NC/GRO),

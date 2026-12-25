@@ -2,14 +2,10 @@
 
 ## Checks
 
-> **Local `ztopo` note**: Until the `ztopo` commit/tag carrying `ztopo.flow` and
-> tunnel APIs is pinned in `build.zig.zon`, pass `--fork=/path/to/ztopo` to
-> `zig build` commands. Never commit a path dependency in `build.zig.zon`.
-
 ```bash
 zig fmt --check build.zig build.zig.zon src bench
-zig build test --fork=/path/to/ztopo --summary all
-zig build -Doptimize=ReleaseFast --fork=/path/to/ztopo
+zig build test --summary all
+zig build -Doptimize=ReleaseFast
 ./zig-out/bin/zpocket test_data/mini_bench/huge.pdb > /tmp/huge.json
 
 # Compare alpha_sphere legacy parity when results may change
@@ -101,7 +97,8 @@ Any change that alters detection or scoring outputs requires a unit test and a
   of panicking.
 - `ztopo` is pinned by commit in `build.zig.zon`; update via
   `zig fetch --save=ztopo "git+https://github.com/N283T/ztopo.git#<commit>"` once
-  upstream changes are pushed.
+  upstream changes are pushed (or pass `--fork=/path/to/ztopo` temporarily when
+  testing unpushed local `ztopo` changes; never commit a path dependency).
 - `--timing` descriptor sub-stages are summed across worker threads and can
   exceed wall time when `--threads > 1`.
 

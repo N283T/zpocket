@@ -14,12 +14,14 @@ const version = "0.2.0";
 
 const usage_text =
     \\Usage: zpocket [detect] [options] <input.pdb|.cif|.mmcif|.bcif[.gz|.zst|.lz4]>
+    \\       zpocket dyn [options] <input.pdb|.cif|.mmcif|.bcif[.gz|.zst|.lz4]>
     \\       zpocket batch [options] <files... | --list <f> | --dir <d>>
     \\       zpocket md [options] -t <traj.xtc|.trr|.dcd|.nc> <topology>
     \\       zpocket md [options] --list <frames.txt>
     \\
     \\Subcommands:
     \\  detect                  Single-structure pocket detection (default)
+    \\  dyn                     NMA-driven dynamic, cryptic & allosteric pocket engine
     \\  batch                   Parallel LPT batch detection (JSONL / CSV / Parquet)
     \\  md                      MD trajectory pocket detection (XTC/TRR/DCD/NC)
     \\
@@ -67,6 +69,10 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
+    if (args.len > 1 and cli.eql(args[1], "dyn")) {
+        try zpocket.apps.dyn.runDynCli(gpa, io, args[2..]);
+        return;
+    }
     if (args.len > 1 and cli.eql(args[1], "batch")) {
         try zpocket.apps.batch.runBatch(gpa, io, args[2..]);
         return;

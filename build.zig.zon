@@ -17,6 +17,10 @@
             .url = "https://github.com/N283T/zbiokit-commons/archive/refs/tags/v0.11.2.tar.gz",
             .hash = "zbiokit_commons-0.11.2-lQwT3pY-EwDpGKtjtERmpV0WIb6weGIWHl4aPE6nmcmx",
         },
+        .znma = .{
+            .url = "git+https://github.com/N283T/znma.git#692fb42ebd883113b892c5ff492405567a2a4ab5",
+            .hash = "znma-0.1.0-PkULWMgjBACWu6WDhffzmLGQyFQweRHpTmP0fjpVIcNu",
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "bench", "LICENSE", "README.md" },
 }

@@ -6,29 +6,43 @@ const Allocator = std.mem.Allocator;
 const grid_io = @import("zbiokit_commons").io.grid;
 const energy = @import("../chem/energy_grid.zig");
 
-/// Write an `EnergyGrid` (stored in C-order `(x * ny + y) * nz + z`) to OpenDX (`.dx`).
-pub fn writeDx(allocator: Allocator, writer: *std.Io.Writer, grid: energy.EnergyGrid) !void {
-    const vals = try allocator.alloc(f64, grid.values.len);
+/// Write an arbitrary C-order `f32` regular cubic grid `(x * ny + y) * nz + z` to OpenDX (`.dx`).
+pub fn writeScalarGridDx(
+    allocator: Allocator,
+    writer: *std.Io.Writer,
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    origin: [3]f64,
+    spacing: f64,
+    values: []const f32,
+) !void {
+    const vals = try allocator.alloc(f64, values.len);
     defer allocator.free(vals);
-    for (grid.values, vals) |v, *dst| dst.* = @floatCast(v);
+    for (values, vals) |v, *dst| dst.* = @floatCast(v);
 
-    const r: f64 = @floatCast(grid.resolution);
     const dx_grid: grid_io.dx.Grid = .{
         .allocator = allocator,
-        .counts = .{ grid.nx, grid.ny, grid.nz },
-        .origin = .{ @floatCast(grid.origin[0]), @floatCast(grid.origin[1]), @floatCast(grid.origin[2]) },
-        .delta = .{ .{ r, 0, 0 }, .{ 0, r, 0 }, .{ 0, 0, r } },
+        .counts = .{ nx, ny, nz },
+        .origin = origin,
+        .delta = .{ .{ spacing, 0, 0 }, .{ 0, spacing, 0 }, .{ 0, 0, spacing } },
         .values = vals,
     };
     try grid_io.dx.write(writer, &dx_grid);
 }
 
-/// Write an `EnergyGrid` (stored in C-order `(x * ny + y) * nz + z`) to MRC2014 (`.mrc`)
+/// Write an arbitrary C-order `f32` regular cubic grid `(x * ny + y) * nz + z` to MRC2014 (`.mrc`)
 /// in standard MRC order `(z * ny + y) * nx + x`.
-pub fn writeMrc(allocator: Allocator, writer: *std.Io.Writer, grid: energy.EnergyGrid) !void {
-    const nx = grid.nx;
-    const ny = grid.ny;
-    const nz = grid.nz;
+pub fn writeScalarGridMrc(
+    allocator: Allocator,
+    writer: *std.Io.Writer,
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    origin: [3]f32,
+    spacing: f32,
+    values: []const f32,
+) !void {
     const total = @as(usize, nx) * @as(usize, ny) * @as(usize, nz);
     const mrc_voxels = try allocator.alloc(f32, total);
     defer allocator.free(mrc_voxels);
@@ -38,7 +52,7 @@ pub fn writeMrc(allocator: Allocator, writer: *std.Io.Writer, grid: energy.Energ
             for (0..nx) |ix| {
                 const src_i = (ix * ny + iy) * nz + iz;
                 const dst_i = (iz * ny + iy) * nx + ix;
-                mrc_voxels[dst_i] = grid.values[src_i];
+                mrc_voxels[dst_i] = values[src_i];
             }
         }
     }
@@ -48,9 +62,38 @@ pub fn writeMrc(allocator: Allocator, writer: *std.Io.Writer, grid: energy.Energ
         nx,
         ny,
         nz,
-        .{ grid.resolution, grid.resolution, grid.resolution },
-        grid.origin,
+        .{ spacing, spacing, spacing },
+        origin,
         mrc_voxels,
+    );
+}
+
+/// Write an `EnergyGrid` (stored in C-order `(x * ny + y) * nz + z`) to OpenDX (`.dx`).
+pub fn writeDx(allocator: Allocator, writer: *std.Io.Writer, grid: energy.EnergyGrid) !void {
+    try writeScalarGridDx(
+        allocator,
+        writer,
+        grid.nx,
+        grid.ny,
+        grid.nz,
+        .{ @floatCast(grid.origin[0]), @floatCast(grid.origin[1]), @floatCast(grid.origin[2]) },
+        @floatCast(grid.resolution),
+        grid.values,
+    );
+}
+
+/// Write an `EnergyGrid` (stored in C-order `(x * ny + y) * nz + z`) to MRC2014 (`.mrc`)
+/// in standard MRC order `(z * ny + y) * nx + x`.
+pub fn writeMrc(allocator: Allocator, writer: *std.Io.Writer, grid: energy.EnergyGrid) !void {
+    try writeScalarGridMrc(
+        allocator,
+        writer,
+        grid.nx,
+        grid.ny,
+        grid.nz,
+        grid.origin,
+        grid.resolution,
+        grid.values,
     );
 }
 

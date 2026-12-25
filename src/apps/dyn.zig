@@ -34,10 +34,15 @@ const dyn_usage_text =
     \\  Physics-based NMA-Driven Dynamic, Cryptic & Allosteric Pocket Engine.
     \\
     \\Options:
-    \\  --enm <kind>              Elastic network model: pfanm (default), anm, rtb
+    \\  --enm <kind>              Elastic network model: auto (default: pfanm <= 600 res,
+    \\                            rtb > 600 res), pfanm, anm, rtb
+    \\  --rtb-threshold <N>       Residue count threshold for --enm auto -> rtb (default: 600)
     \\  --modes <K>               Lowest non-trivial NMA modes to sample (default: 8)
     \\  --rmsd <A>                Target C-alpha excursion RMSD in A (default: 2.0)
     \\  --samples <N>             Total ensemble frames incl. apo frame 0 (default: 1 + 2*K)
+    \\  --rank <mode>             Track ranking: hybrid (default: apo + cryptic), max,
+    \\                            cryptic, allosteric (0.8*max + 0.2*norm_prs_eff)
+    \\  --allosteric-min-dist <A> Min centroid distance for distal PRS couplings (default: 8.0)
     \\  --method <name>           Pocket detector: alpha_sphere (default), topofield, castp,
     \\                            ghecom, kvfinder, ligsite, pocketpicker, sitemap, autosite
     \\  --scorer <name>           Scorer: auto (default: calibrated/zscore), calibrated, fpocket,
@@ -91,7 +96,21 @@ pub fn runDynCli(allocator: Allocator, io: std.Io, raw_args: []const []const u8)
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --enm");
             dp.ensemble.enm_kind = dyn.EnmKind.fromString(raw_args[i]) orelse
-                cli.fatal("unknown --enm (expected pfanm, anm, or rtb)");
+                cli.fatal("unknown --enm (expected auto, pfanm, anm, or rtb)");
+        } else if (cli.eql(arg, "--rtb-threshold")) {
+            i += 1;
+            if (i >= raw_args.len) cli.fatal("missing argument for --rtb-threshold");
+            dp.ensemble.rtb_threshold = cli.parseU32(raw_args[i], "--rtb-threshold");
+            if (dp.ensemble.rtb_threshold == 0) cli.fatal("--rtb-threshold must be >= 1");
+        } else if (cli.eql(arg, "--rank")) {
+            i += 1;
+            if (i >= raw_args.len) cli.fatal("missing argument for --rank");
+            dp.score.rank_mode = dyn.TrackRankMode.fromString(raw_args[i]) orelse
+                cli.fatal("unknown --rank (expected hybrid, max, cryptic, or allosteric)");
+        } else if (cli.eql(arg, "--allosteric-min-dist")) {
+            i += 1;
+            if (i >= raw_args.len) cli.fatal("missing argument for --allosteric-min-dist");
+            dp.score.allosteric_min_dist = cli.parseF64(raw_args[i], "--allosteric-min-dist");
         } else if (cli.eql(arg, "--modes")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --modes");
@@ -206,35 +225,41 @@ pub fn runDynCli(allocator: Allocator, io: std.Io, raw_args: []const []const u8)
     defer loaded.deinit();
     const ms_load = t_stage.elapsedMs();
 
-    t_stage = cli.Timer.start(io);
-    var ens = dyn.ensemble.generateEnsemble(allocator, loaded.detectionView(), dp.ensemble) catch |err| {
-        cli.stderrPrint("error: NMA ensemble generation failed: {s}\n", .{@errorName(err)});
-        std.process.exit(1);
-    };
-    errdefer ens.deinit();
-    const ms_nma = t_stage.elapsedMs();
+    var ms_nma: f64 = 0.0;
+    var ms_track: f64 = 0.0;
+    var ms_score: f64 = 0.0;
 
-    t_stage = cli.Timer.start(io);
-    var trk = dyn.tracker.trackEnsemble(allocator, loaded.detectionView(), &ens, dp.pipeline, dp.track) catch |err| {
-        cli.stderrPrint("error: ensemble pocket tracking failed: {s}\n", .{@errorName(err)});
-        std.process.exit(1);
-    };
-    errdefer trk.deinit();
-    const ms_track = t_stage.elapsedMs();
+    var result = blk: {
+        t_stage = cli.Timer.start(io);
+        var ens = dyn.ensemble.generateEnsemble(allocator, loaded.detectionView(), dp.ensemble) catch |err| {
+            cli.stderrPrint("error: NMA ensemble generation failed: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        errdefer ens.deinit();
+        ms_nma = t_stage.elapsedMs();
 
-    t_stage = cli.Timer.start(io);
-    var sc = dyn.cryptic.scoreDynamicTracks(allocator, &ens, &trk, dp.track.n_threads) catch |err| {
-        cli.stderrPrint("error: cryptic/PRS scoring failed: {s}\n", .{@errorName(err)});
-        std.process.exit(1);
-    };
-    errdefer sc.deinit();
-    const ms_score = t_stage.elapsedMs();
+        t_stage = cli.Timer.start(io);
+        var trk = dyn.tracker.trackEnsemble(allocator, loaded.detectionView(), &ens, dp.pipeline, dp.track) catch |err| {
+            cli.stderrPrint("error: ensemble pocket tracking failed: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        errdefer trk.deinit();
+        ms_track = t_stage.elapsedMs();
 
-    var result = dyn.DynResult{
-        .allocator = allocator,
-        .ensemble = ens,
-        .tracking = trk,
-        .scored = sc,
+        t_stage = cli.Timer.start(io);
+        var sc = dyn.cryptic.scoreDynamicTracks(allocator, &ens, &trk, dp.score, dp.track.n_threads) catch |err| {
+            cli.stderrPrint("error: cryptic/PRS scoring failed: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        errdefer sc.deinit();
+        ms_score = t_stage.elapsedMs();
+
+        break :blk dyn.DynResult{
+            .allocator = allocator,
+            .ensemble = ens,
+            .tracking = trk,
+            .scored = sc,
+        };
     };
     defer result.deinit();
 
@@ -375,6 +400,7 @@ pub fn writeDynJson(
     try jw.beginObject();
     try jw.fieldString("entry_id", entry_id);
     try jw.fieldString("enm", result.ensemble.enm_kind.name());
+    try jw.fieldString("rank_mode", result.scored.rank_mode.name());
     try jw.fieldString("device", result.ensemble.device_used.name());
     try jw.fieldString("detector", params.pipeline.detector.name());
     try jw.fieldString("scorer", params.pipeline.scorer.name());
@@ -498,6 +524,8 @@ fn writeTrackObject(
     try jw.fieldFloat("drug_max", t.drug_max);
     try jw.fieldFloat("drug_gain", t.drug_gain);
     try jw.fieldFloat("cryptic_score", t.cryptic_score);
+    try jw.fieldFloat("hybrid_score", t.hybrid_score);
+    try jw.fieldFloat("allosteric_score", t.allosteric_score);
     try jw.fieldInt("best_frame_idx", t.best_frame_idx);
     if (t.dominant_mode) |dm| {
         try jw.fieldInt("dominant_mode", dm);
@@ -521,7 +549,9 @@ fn writeTrackObject(
     for (t.allosteric_couplings) |ac| {
         try jw.beginObject();
         try jw.fieldInt("partner_track_id", ac.partner_track_id);
-        try jw.fieldFloat("coupling", ac.coupling);
+        try jw.fieldFloat("distance", ac.distance);
+        try jw.fieldFloat("coupling_mean", ac.coupling_mean);
+        try jw.fieldFloat("coupling_max", ac.coupling_max);
         try jw.fieldFloat("normalized_coupling", ac.normalized_coupling);
         try jw.endObject();
     }
@@ -588,6 +618,10 @@ pub fn writeDynParquet(
     defer allocator.free(drug_gains);
     const cryptic_scores = try allocator.alloc(f64, n);
     defer allocator.free(cryptic_scores);
+    const hybrid_scores = try allocator.alloc(f64, n);
+    defer allocator.free(hybrid_scores);
+    const allosteric_scores = try allocator.alloc(f64, n);
+    defer allocator.free(allosteric_scores);
     const best_frames = try allocator.alloc(i32, n);
     defer allocator.free(best_frames);
     const dom_modes = try allocator.alloc(i32, n);
@@ -627,6 +661,8 @@ pub fn writeDynParquet(
         drug_maxs[i] = t.drug_max;
         drug_gains[i] = t.drug_gain;
         cryptic_scores[i] = t.cryptic_score;
+        hybrid_scores[i] = t.hybrid_score;
+        allosteric_scores[i] = t.allosteric_score;
         best_frames[i] = @intCast(t.best_frame_idx);
         dom_modes[i] = if (t.dominant_mode) |dm| @intCast(dm) else -1;
         dom_kappas[i] = t.dominant_mode_collectivity;
@@ -657,6 +693,8 @@ pub fn writeDynParquet(
         .{ .name = "drug_max", .values = .{ .double = drug_maxs } },
         .{ .name = "drug_gain", .values = .{ .double = drug_gains } },
         .{ .name = "cryptic_score", .values = .{ .double = cryptic_scores } },
+        .{ .name = "hybrid_score", .values = .{ .double = hybrid_scores } },
+        .{ .name = "allosteric_score", .values = .{ .double = allosteric_scores } },
         .{ .name = "best_frame_idx", .values = .{ .int32 = best_frames } },
         .{ .name = "dominant_mode", .values = .{ .int32 = dom_modes } },
         .{ .name = "dominant_mode_collectivity", .values = .{ .double = dom_kappas } },

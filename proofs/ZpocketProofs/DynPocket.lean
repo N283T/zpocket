@@ -404,6 +404,95 @@ theorem crypticScore_pos_of_opening {p_open s_apo s_max v_apo v_max v_ref : ℝ}
   have hden : 0 < v_max + v_ref := by linarith
   exact mul_pos (mul_pos (mul_pos hp (by linarith)) hsg) (div_pos hvg hden)
 
+/-- Noise-gated crypticity score matching `src/dyn/cryptic.zig::computeGatedCrypticScore`:
+suppresses transient low-score surface flickers below `min_score` or `min_open`. -/
+noncomputable def gatedCrypticScore
+    (p_open s_apo s_max v_apo v_max v_ref min_score min_open : ℝ) : ℝ :=
+  if s_max < min_score ∨ p_open < min_open then 0
+  else crypticScore p_open s_apo s_max v_apo v_max v_ref
+
+theorem gatedCrypticScore_nonneg {p_open : ℝ} (hp : 0 ≤ p_open)
+    (s_apo s_max v_apo v_max : ℝ) {v_ref : ℝ} (href : 0 < v_ref)
+    (min_score min_open : ℝ) :
+    0 ≤ gatedCrypticScore p_open s_apo s_max v_apo v_max v_ref min_score min_open := by
+  unfold gatedCrypticScore
+  split_ifs
+  · exact le_rfl
+  · exact crypticScore_nonneg hp s_apo s_max v_apo v_max href
+
+theorem gatedCrypticScore_le_crypticScore {p_open : ℝ} (hp : 0 ≤ p_open)
+    (s_apo s_max v_apo v_max : ℝ) {v_ref : ℝ} (href : 0 < v_ref)
+    (min_score min_open : ℝ) :
+    gatedCrypticScore p_open s_apo s_max v_apo v_max v_ref min_score min_open ≤
+      crypticScore p_open s_apo s_max v_apo v_max v_ref := by
+  unfold gatedCrypticScore
+  split_ifs
+  · exact crypticScore_nonneg hp s_apo s_max v_apo v_max href
+  · exact le_rfl
+
+theorem gatedCrypticScore_zero_of_low_score (p_open s_apo : ℝ) {s_max min_score : ℝ}
+    (hlt : s_max < min_score) (v_apo v_max v_ref min_open : ℝ) :
+    gatedCrypticScore p_open s_apo s_max v_apo v_max v_ref min_score min_open = 0 := by
+  unfold gatedCrypticScore
+  exact if_pos (Or.inl hlt)
+
+theorem gatedCrypticScore_zero_of_low_open {p_open min_open : ℝ}
+    (hlt : p_open < min_open) (s_apo s_max v_apo v_max v_ref min_score : ℝ) :
+    gatedCrypticScore p_open s_apo s_max v_apo v_max v_ref min_score min_open = 0 := by
+  unfold gatedCrypticScore
+  exact if_pos (Or.inr hlt)
+
+theorem gatedCrypticScore_zero_of_static_vol (p_open s_apo s_max : ℝ) {v_apo v_max : ℝ}
+    (hle : v_max ≤ v_apo) (v_ref min_score min_open : ℝ) :
+    gatedCrypticScore p_open s_apo s_max v_apo v_max v_ref min_score min_open = 0 := by
+  unfold gatedCrypticScore
+  split_ifs
+  · rfl
+  · exact crypticScore_zero_of_static_vol p_open s_apo s_max hle v_ref
+
+theorem gatedCrypticScore_le_one {p_open s_apo s_max : ℝ}
+    (hp0 : 0 ≤ p_open) (hp1 : p_open ≤ 1) (hs : s_max ≤ 1)
+    (v_apo v_max : ℝ) {v_ref : ℝ} (href : 0 < v_ref) (min_score min_open : ℝ) :
+    gatedCrypticScore p_open s_apo s_max v_apo v_max v_ref min_score min_open ≤ 1 :=
+  le_trans
+    (gatedCrypticScore_le_crypticScore hp0 s_apo s_max v_apo v_max href min_score min_open)
+    (crypticScore_le_one hp0 hp1 hs v_apo v_max href)
+
+/-- Hybrid track ranking score `max(0, s_apo) + gatedCrypticScore`. -/
+noncomputable def hybridScore
+    (p_open s_apo s_max v_apo v_max v_ref min_score min_open : ℝ) : ℝ :=
+  max 0 s_apo + gatedCrypticScore p_open s_apo s_max v_apo v_max v_ref min_score min_open
+
+theorem hybridScore_nonneg {p_open : ℝ} (hp : 0 ≤ p_open)
+    (s_apo s_max v_apo v_max : ℝ) {v_ref : ℝ} (href : 0 < v_ref)
+    (min_score min_open : ℝ) :
+    0 ≤ hybridScore p_open s_apo s_max v_apo v_max v_ref min_score min_open :=
+  add_nonneg (le_max_left 0 s_apo)
+    (gatedCrypticScore_nonneg hp s_apo s_max v_apo v_max href min_score min_open)
+
+theorem hybridScore_ge_apo {p_open : ℝ} (hp : 0 ≤ p_open)
+    (s_apo s_max v_apo v_max : ℝ) {v_ref : ℝ} (href : 0 < v_ref)
+    (min_score min_open : ℝ) :
+    max 0 s_apo ≤ hybridScore p_open s_apo s_max v_apo v_max v_ref min_score min_open := by
+  unfold hybridScore
+  linarith [gatedCrypticScore_nonneg hp s_apo s_max v_apo v_max href min_score min_open]
+
+/-- Allosteric track ranking score `0.8 * max(0, s_max) + 0.2 * norm_eff`. -/
+noncomputable def allostericScore (s_max norm_eff : ℝ) : ℝ :=
+  (4 / 5 : ℝ) * max 0 s_max + (1 / 5 : ℝ) * norm_eff
+
+theorem allostericScore_nonneg (s_max : ℝ) {norm_eff : ℝ} (heff : 0 ≤ norm_eff) :
+    0 ≤ allostericScore s_max norm_eff := by
+  unfold allostericScore
+  have hs : 0 ≤ max 0 s_max := le_max_left 0 s_max
+  linarith
+
+theorem allostericScore_le_one {s_max norm_eff : ℝ} (hs : s_max ≤ 1) (heff : norm_eff ≤ 1) :
+    allostericScore s_max norm_eff ≤ 1 := by
+  unfold allostericScore
+  have hsm : max 0 s_max ≤ 1 := max_le (by norm_num) hs
+  linarith
+
 end CrypticScore
 
 end ZpocketProofs.DynPocket

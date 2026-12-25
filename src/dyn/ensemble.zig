@@ -37,6 +37,8 @@ pub const Error = error{
 
 /// Elastic Network Model selector for `zpocket dyn`.
 pub const EnmKind = enum {
+    /// Automatic selection: `pfanm` when `n_residues <= rtb_threshold`, else `rtb`.
+    auto,
     /// Parameter-free ANM (1/r^2 spring weights, no hard cutoff fragility).
     pfanm,
     /// Standard Anisotropic Network Model (default 15.0 Å cutoff).
@@ -46,6 +48,7 @@ pub const EnmKind = enum {
 
     pub fn name(self: EnmKind) []const u8 {
         return switch (self) {
+            .auto => "auto",
             .pfanm => "pfanm",
             .anm => "anm",
             .rtb => "rtb",
@@ -53,15 +56,24 @@ pub const EnmKind = enum {
     }
 
     pub fn fromString(s: []const u8) ?EnmKind {
+        if (std.ascii.eqlIgnoreCase(s, "auto")) return .auto;
         if (std.ascii.eqlIgnoreCase(s, "pfanm") or std.ascii.eqlIgnoreCase(s, "pf-anm") or std.ascii.eqlIgnoreCase(s, "pf_anm")) return .pfanm;
         if (std.ascii.eqlIgnoreCase(s, "anm")) return .anm;
         if (std.ascii.eqlIgnoreCase(s, "rtb")) return .rtb;
         return null;
     }
 
+    /// Resolve `.auto` into a concrete ENM model based on residue count and `rtb_threshold`.
+    pub fn resolve(self: EnmKind, n_residues: usize, rtb_threshold: u32) EnmKind {
+        return switch (self) {
+            .auto => if (n_residues <= @as(usize, rtb_threshold)) .pfanm else .rtb,
+            else => self,
+        };
+    }
+
     pub fn toZnmaModel(self: EnmKind) znma.enm.ModelKind {
         return switch (self) {
-            .pfanm => .pfanm,
+            .auto, .pfanm => .pfanm,
             .anm => .anm,
             .rtb => .rtb,
         };
@@ -70,7 +82,9 @@ pub const EnmKind = enum {
 
 /// Parameters controlling NMA ensemble generation.
 pub const EnsembleParams = struct {
-    enm_kind: EnmKind = .pfanm,
+    enm_kind: EnmKind = .auto,
+    /// Residue count threshold above which `--enm auto` switches from `pfanm` to `rtb` (default: 600).
+    rtb_threshold: u32 = 600,
     /// Number of lowest non-trivial modes used for ensemble excursions (default: 8).
     n_modes: u32 = 8,
     /// Minimum modes solved for MSF & PRS Green's function (default: 20).
@@ -103,6 +117,7 @@ pub const EnsembleParams = struct {
     clash_search_iters: u32 = 10,
 
     pub fn validate(self: EnsembleParams) Error!void {
+        if (self.rtb_threshold == 0) return error.InvalidParams;
         if (self.n_modes == 0) return error.InvalidParams;
         if (self.n_samples == 0) return error.InvalidParams;
         if (!std.math.isFinite(self.rmsd) or self.rmsd < 0.0) return error.InvalidParams;
@@ -375,15 +390,16 @@ pub fn generateEnsemble(
     const max_avail_modes = if (3 * n_res > 6) 3 * n_res - 6 else 0;
     if (max_avail_modes == 0) return error.NoNonTrivialModes;
 
+    const resolved_enm = params.enm_kind.resolve(n_res, params.rtb_threshold);
     const req_solve_modes: usize = @min(max_avail_modes, @max(@as(usize, params.n_modes), @as(usize, params.prs_modes)));
-    const solver_kind: znma.enm.SolverKind = switch (params.enm_kind) {
+    const solver_kind: znma.enm.SolverKind = switch (resolved_enm) {
         .rtb => .dense,
-        .pfanm => if (n_res <= 350) .dense else .lanczos,
+        .auto, .pfanm => if (n_res <= 350) .dense else .lanczos,
         .anm => if (n_res <= 220) .dense else .lanczos,
     };
 
     var nma = try znma.enm.solve(allocator, res_map.ca_coords, .{
-        .model = params.enm_kind.toZnmaModel(),
+        .model = resolved_enm.toZnmaModel(),
         .solver = solver_kind,
         .device = params.device,
         .n_modes = req_solve_modes,
@@ -626,7 +642,7 @@ pub fn generateEnsemble(
 
     return .{
         .allocator = allocator,
-        .enm_kind = params.enm_kind,
+        .enm_kind = resolved_enm,
         .device_used = nma.device_used,
         .res_map = res_map,
         .nma = nma,

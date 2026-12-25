@@ -32,6 +32,8 @@ pub const DynVolumeMaps = tracker.DynVolumeMaps;
 pub const DynamicPocketTrack = cryptic.DynamicPocketTrack;
 pub const ResidueDynProfile = cryptic.ResidueDynProfile;
 pub const AllostericCoupling = cryptic.AllostericCoupling;
+pub const TrackRankMode = cryptic.TrackRankMode;
+pub const ScoreParams = cryptic.ScoreParams;
 pub const PrsResult = cryptic.PrsResult;
 pub const ScoredDynResult = cryptic.ScoredDynResult;
 
@@ -40,11 +42,13 @@ pub const DynParams = struct {
     ensemble: EnsembleParams = .{},
     pipeline: params_mod.PipelineParams = .{},
     track: TrackParams = .{},
+    score: ScoreParams = .{},
 
     pub fn validate(self: DynParams) !void {
         try self.ensemble.validate();
         try self.pipeline.validate();
         try self.track.validate();
+        try self.score.validate();
     }
 };
 
@@ -97,7 +101,7 @@ pub fn runDyn(
     var trk = try tracker.trackEnsemble(allocator, atoms, &ens, params.pipeline, params.track);
     errdefer trk.deinit();
 
-    var sc = try cryptic.scoreDynamicTracks(allocator, &ens, &trk, params.track.n_threads);
+    var sc = try cryptic.scoreDynamicTracks(allocator, &ens, &trk, params.score, params.track.n_threads);
     errdefer sc.deinit();
 
     return .{
@@ -138,12 +142,12 @@ fn buildClamShellOracle(allocator: Allocator) !sv.OwnedAtoms {
         .{ 0.0, 0.0, 0.0 }, // CA
         .{ 1.25, 0.0, 0.0 }, // N
         .{ 0.0, 1.30, 0.0 }, // CB
-        .{ -0.60, -0.95, 0.50 }, // O
+        .{ -0.60, -0.95, 0.50 }, // CG
     };
-    const names = [_][]const u8{ "CA", "N", "CB", "O" };
-    const elems = [_]u8{ 6, 7, 6, 8 };
-    const vdws = [_]f64{ 1.70, 1.55, 1.70, 1.52 };
-    const polars = [_]bool{ false, true, false, true };
+    const names = [_][]const u8{ "CA", "N", "CB", "CG" };
+    const elems = [_]u8{ 6, 7, 6, 6 };
+    const vdws = [_]f64{ 1.70, 1.55, 1.70, 1.70 };
+    const polars = [_]bool{ false, true, false, false };
 
     const appendRes = struct {
         fn run(
@@ -165,7 +169,7 @@ fn buildClamShellOracle(allocator: Allocator) !sv.OwnedAtoms {
                     .element = elems[k],
                     .is_polar = polars[k],
                     .atom_name = names[k],
-                    .comp_id = "LEU",
+                    .comp_id = "TRP",
                     .label_asym_id = "A",
                     .label_seq_id = cur_seq,
                     .auth_asym_id = "A",
@@ -184,9 +188,17 @@ fn buildClamShellOracle(allocator: Allocator) !sv.OwnedAtoms {
             try appendRes(allocator, &b, &seq, x, y, -5.7);
         }
     }
-    // Single flexible rear hinge along x = -10.5, z = 0.0 linking lower & upper domains.
+    // Single flexible rear hinge along x = -10.5, z = 0.0 linking lower & upper domains,
+    // plus lateral cup walls along y = +-8.0 so the opened clam-shell forms a deeply
+    // enclosed, drug-like cryptic cavity (calibrated score_max >= 0.25).
     for (ys) |y| {
         try appendRes(allocator, &b, &seq, -10.5, y, 0.0);
+    }
+    for (xs) |x| {
+        try appendRes(allocator, &b, &seq, x, -8.0, -2.2);
+        try appendRes(allocator, &b, &seq, x, 8.0, -2.2);
+        try appendRes(allocator, &b, &seq, x, -8.0, 2.2);
+        try appendRes(allocator, &b, &seq, x, 8.0, 2.2);
     }
     // Upper jaw: 5x4 grid at z = +1.7 and +5.7.
     for (xs) |x| {
@@ -423,6 +435,71 @@ test "dyn models and PRS symmetry: ANM/RTB + symmetric allosteric pocket couplin
             const c10 = try @import("znma").prs.sitePairCoupling(prs, res.tracks()[1].lining_res_indices, res.tracks()[0].lining_res_indices);
             try std.testing.expectApproxEqAbs(c01.mean_response, c10.mean_response, 1e-12);
             try std.testing.expectApproxEqAbs(c01.mean_normalized, c10.mean_normalized, 1e-12);
+        }
+    }
+}
+
+test "dyn improvements: --enm auto threshold, --rank hybrid/allosteric, and distal >= 8 A top-20 couplings" {
+    const alloc = std.testing.allocator;
+    const loader = @import("../io/loader.zig");
+    var loaded = loader.loadFile(alloc, std.testing.io, "test_data/mini_bench/medium.pdb", .{}) catch return error.SkipZigTest;
+    defer loaded.deinit();
+
+    // 1. `--enm auto` resolves to `pfanm` when n_res <= rtb_threshold, and `rtb` when n_res > rtb_threshold.
+    try std.testing.expectEqual(EnmKind.pfanm, EnmKind.auto.resolve(600, 600));
+    try std.testing.expectEqual(EnmKind.rtb, EnmKind.auto.resolve(601, 600));
+    try std.testing.expectEqual(EnmKind.anm, EnmKind.anm.resolve(1000, 600));
+
+    var r_auto_pfanm = try runDyn(alloc, loaded.detectionView(), .{
+        .ensemble = .{
+            .enm_kind = .auto,
+            .rtb_threshold = 600,
+            .n_modes = 3,
+            .rmsd = 1.5,
+            .n_samples = 7,
+            .device = .cpu,
+        },
+        .score = .{ .rank_mode = .hybrid, .allosteric_min_dist = 8.0, .max_allosteric_couplings = 20 },
+        .track = .{ .n_threads = 2 },
+    });
+    defer r_auto_pfanm.deinit();
+    try std.testing.expectEqual(EnmKind.pfanm, r_auto_pfanm.ensemble.enm_kind);
+
+    var r_auto_rtb = try runDyn(alloc, loaded.detectionView(), .{
+        .ensemble = .{
+            .enm_kind = .auto,
+            .rtb_threshold = 20, // force auto -> rtb on medium.pdb
+            .n_modes = 3,
+            .rmsd = 1.5,
+            .n_samples = 7,
+            .device = .cpu,
+        },
+        .score = .{ .rank_mode = .allosteric, .allosteric_min_dist = 8.0, .max_allosteric_couplings = 20 },
+        .track = .{ .n_threads = 2 },
+    });
+    defer r_auto_rtb.deinit();
+    try std.testing.expectEqual(EnmKind.rtb, r_auto_rtb.ensemble.enm_kind);
+
+    // 2. Verify monotonic ordering for hybrid and allosteric rank modes.
+    for (1..r_auto_pfanm.tracks().len) |i| {
+        try std.testing.expect(r_auto_pfanm.tracks()[i - 1].hybrid_score >= r_auto_pfanm.tracks()[i].hybrid_score);
+    }
+    for (1..r_auto_rtb.tracks().len) |i| {
+        try std.testing.expect(r_auto_rtb.tracks()[i - 1].allosteric_score >= r_auto_rtb.tracks()[i].allosteric_score);
+    }
+
+    // 3. Verify all emitted allosteric_couplings satisfy distance >= 8.0 A, <= 20 entries, and descending coupling_mean.
+    for (r_auto_pfanm.tracks()) |t| {
+        try std.testing.expect(t.allosteric_couplings.len <= 20);
+        try std.testing.expect(t.hybrid_score >= @max(0.0, t.score_apo));
+        try std.testing.expect(t.allosteric_score >= 0.0);
+        for (t.allosteric_couplings, 0..) |ac, ci| {
+            try std.testing.expect(ac.distance >= 8.0);
+            try std.testing.expect(ac.coupling_mean >= 0.0);
+            try std.testing.expect(ac.coupling_max >= ac.coupling_mean - 1e-12);
+            if (ci > 0) {
+                try std.testing.expect(t.allosteric_couplings[ci - 1].coupling_mean >= ac.coupling_mean);
+            }
         }
     }
 }

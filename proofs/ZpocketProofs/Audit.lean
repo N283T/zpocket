@@ -130,3 +130,13 @@ open ZpocketProofs
 #audit DynPocket.crypticScore_le_one
 #audit DynPocket.crypticScore_mono_p_open
 #audit DynPocket.crypticScore_pos_of_opening
+#audit DynPocket.gatedCrypticScore_nonneg
+#audit DynPocket.gatedCrypticScore_le_crypticScore
+#audit DynPocket.gatedCrypticScore_zero_of_low_score
+#audit DynPocket.gatedCrypticScore_zero_of_low_open
+#audit DynPocket.gatedCrypticScore_zero_of_static_vol
+#audit DynPocket.gatedCrypticScore_le_one
+#audit DynPocket.hybridScore_nonneg
+#audit DynPocket.hybridScore_ge_apo
+#audit DynPocket.allostericScore_nonneg
+#audit DynPocket.allostericScore_le_one

@@ -62,6 +62,7 @@ const BatchItemResult = struct {
 
 pub fn runBatch(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const u8) !void {
     var bp = BatchParams{};
+    var scorer_explicit = false;
     var list_path: ?[]const u8 = null;
     var dir_path: ?[]const u8 = null;
     var positional: std.ArrayList([]const u8) = .empty;
@@ -99,11 +100,13 @@ pub fn runBatch(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []co
         } else if (cli.eql(arg, "--method")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --method");
-            bp.pipeline_params.detector = params_mod.DetectorKind.fromString(raw_args[i]) orelse cli.fatal("unknown --method");
+            bp.pipeline_params.detector = cli.parseDetector(raw_args[i]);
+            if (!scorer_explicit) bp.pipeline_params.scorer = cli.defaultScorerForDetector(bp.pipeline_params.detector);
         } else if (cli.eql(arg, "--scorer")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --scorer");
-            bp.pipeline_params.scorer = params_mod.ScorerKind.fromString(raw_args[i]) orelse cli.fatal("unknown --scorer");
+            bp.pipeline_params.scorer = cli.parseScorer(raw_args[i]);
+            scorer_explicit = true;
         } else if (cli.eql(arg, "--threads")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --threads");

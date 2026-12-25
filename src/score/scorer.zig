@@ -5,6 +5,8 @@ const params_mod = @import("../model/params.zig");
 const candidate = @import("../model/candidate.zig");
 
 pub const fpocket = @import("fpocket.zig");
+pub const sitemap = @import("sitemap.zig");
+pub const autosite = @import("autosite.zig");
 
 /// Score all pockets in place using the configured scorer.
 pub fn scorePockets(
@@ -17,6 +19,8 @@ pub fn scorePockets(
         .geometric => scoreGeometric(pockets),
         .druggability => scoreDruggability(pockets),
         .energy => scoreEnergy(pockets),
+        .sitemap => sitemap.scorePockets(pockets),
+        .autosite => autosite.scorePockets(pockets),
     }
 }
 
@@ -56,7 +60,8 @@ fn scoreDruggability(pockets: []candidate.PocketCandidate) void {
     }
 }
 
-/// Energy-based score favoring pockets with strong favorable VdW & electrostatic wells.
+/// Energy-based score favoring pockets with strong favorable VdW & electrostatic wells
+/// (or total probe interaction energy sum `-probe_energy_sum` for Q-SiteFinder).
 fn scoreEnergy(pockets: []candidate.PocketCandidate) void {
     for (pockets) |*p| {
         const d = p.descriptors orelse {
@@ -64,7 +69,11 @@ fn scoreEnergy(pockets: []candidate.PocketCandidate) void {
             p.drug_score = 0.0;
             continue;
         };
-        if (d.energy_vdw_min != null or d.energy_elec_min != null) {
+        if (d.probe_energy_sum) |esum| {
+            // Q-SiteFinder / probe-cluster total interaction energy ranking (more negative = higher score).
+            p.score = @max(0.0, -esum);
+            p.drug_score = sitemap.scorePocket(p.*).dscore;
+        } else if (d.energy_vdw_min != null or d.energy_elec_min != null) {
             const vdw_fav = @max(0.0, -(d.energy_vdw_min orelse 0.0));
             const elec_fav = @max(0.0, -(d.energy_elec_min orelse 0.0));
             p.score = vdw_fav + 0.5 * elec_fav + 0.001 * @min(d.volume, 1500.0);

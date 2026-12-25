@@ -274,6 +274,7 @@ fn writeDescriptors(jw: *JsonWriter, d: desc_mod.PocketDescriptors) std.Io.Write
     try jw.fieldFloat("depth_max", d.depth_max);
     try jw.fieldFloat("depth_mean", d.depth_mean);
     try jw.fieldFloat("enclosure", d.enclosure);
+    try jw.fieldFloat("buriedness", d.buriedness);
     try jw.fieldFloat("radius_gyration", d.radius_gyration);
     try jw.fieldInt("mouth_count", d.mouth_count);
     try jw.fieldFloat("mouth_area", d.mouth_area);
@@ -295,6 +296,12 @@ fn writeDescriptors(jw: *JsonWriter, d: desc_mod.PocketDescriptors) std.Io.Write
     if (d.energy_vdw_mean) |v| try jw.fieldFloat("energy_vdw_mean", v);
     if (d.energy_elec_min) |v| try jw.fieldFloat("energy_elec_min", v);
     if (d.energy_elec_mean) |v| try jw.fieldFloat("energy_elec_mean", v);
+    if (d.probe_energy_sum) |v| try jw.fieldFloat("probe_energy_sum", v);
+    if (d.n_probe_c > 0 or d.n_probe_oa > 0 or d.n_probe_hd > 0) {
+        try jw.fieldInt("n_probe_c", d.n_probe_c);
+        try jw.fieldInt("n_probe_oa", d.n_probe_oa);
+        try jw.fieldInt("n_probe_hd", d.n_probe_hd);
+    }
     if (d.h2_birth) |v| try jw.fieldFloat("h2_birth", v);
     if (d.h2_death) |v| try jw.fieldFloat("h2_death", v);
     if (d.h2_persistence) |v| try jw.fieldFloat("h2_persistence", v);

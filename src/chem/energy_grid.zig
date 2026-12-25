@@ -392,6 +392,492 @@ fn accumulateAtomEnergy(
     return false;
 }
 
+// ============================================================================
+// Multi-Probe Physical Field Evaluator (AutoSite / SiteMap / Q-SiteFinder)
+// ============================================================================
+
+/// Equilibrium 12-10 H-bond well depth (kcal/mol, AutoDock4 convention before W_hbond).
+const hb_well_depth_no: f32 = 5.0;
+const hb_well_depth_s: f32 = 2.5;
+/// Equilibrium H-bond distances in Angstroms.
+const hb_dist_explicit_h: f32 = 1.90;
+const hb_dist_heavy_donor: f32 = 2.85;
+
+/// Precomputed per-atom physical parameters for fast multi-probe field evaluation.
+pub const ReceptorAtom = struct {
+    x: f32,
+    y: f32,
+    z: f32,
+    /// AMBER LJ R_min/2 radius in Angstroms.
+    ff_radius: f32,
+    /// Bondi/structure vdW radius in Angstroms (for steric exclusion shell).
+    vdw_radius: f32,
+    /// LJ well depth (epsilon) in kcal/mol.
+    well_depth: f32,
+    /// Partial charge in electron units (AMBER ff14SB).
+    charge: f32,
+    /// Atomic number (Z).
+    element: u8,
+    /// H-bond donor/acceptor classification.
+    hbond_role: ff_params.HBondRole,
+    /// True if this atom is an explicit polar hydrogen (uses 1.90 A H-bond distance).
+    is_explicit_h: bool,
+    /// True if `hb_axis` holds a valid unit covalent direction vector.
+    has_hb_axis: bool,
+    /// Outward covalent direction vector (bonded_partner -> this_atom) for directional H-bonding.
+    hb_axis: [3]f32,
+};
+
+/// Precomputed receptor model with AMBER ff14SB parameters, directional H-bond axes,
+/// and an 8.5 A `zbiokit_commons.spatial.AutoGrid` spatial index.
+pub const ReceptorFieldModel = struct {
+    allocator: std.mem.Allocator,
+    atoms: []ReceptorAtom,
+    coords: [][3]f64,
+    grid: ?spatial.AutoGrid,
+
+    /// Build a physical field model using built-in AMBER ff14SB charges (with automatic
+    /// united-atom charge conservation when explicit hydrogens are absent) + elemental fallbacks.
+    pub fn initBuiltin(
+        allocator: std.mem.Allocator,
+        view: sv.StructureView,
+    ) !ReceptorFieldModel {
+        var topo = try topology.assignFromBuiltinTableForField(allocator, view);
+        defer topo.deinit();
+        return initWithFF(allocator, view, topo.atoms);
+    }
+
+    /// Build a physical field model from explicit `AtomFF` parameters (with elemental fallback
+    /// for any atom lacking `has_well_depth`).
+    pub fn initWithFF(
+        allocator: std.mem.Allocator,
+        view: sv.StructureView,
+        ff_atoms: []const topology.AtomFF,
+    ) !ReceptorFieldModel {
+        std.debug.assert(view.atomCount() == ff_atoms.len);
+        const n = view.atomCount();
+
+        const rec_atoms = try allocator.alloc(ReceptorAtom, n);
+        errdefer allocator.free(rec_atoms);
+        const coords = try allocator.alloc([3]f64, n);
+        errdefer allocator.free(coords);
+
+        for (0..n) |i| {
+            coords[i] = view.pos(i);
+            const ff = ff_atoms[i];
+            const elem = view.element[i];
+            const fb = ff_params.elementalFallback(elem, view.vdw_radius[i]);
+            const ff_r = if (ff.has_well_depth and ff.radius > 0.0) ff.radius else fb.radius;
+            const eps_val = if (ff.has_well_depth and ff.well_depth > 0.0) ff.well_depth else fb.well_depth;
+            const vdw_r: f32 = if (view.vdw_radius[i] > 0.1) @floatCast(view.vdw_radius[i]) else ff_r;
+
+            rec_atoms[i] = .{
+                .x = @floatCast(view.x[i]),
+                .y = @floatCast(view.y[i]),
+                .z = @floatCast(view.z[i]),
+                .ff_radius = ff_r,
+                .vdw_radius = vdw_r,
+                .well_depth = eps_val,
+                .charge = ff.charge,
+                .element = elem,
+                .hbond_role = .none,
+                .is_explicit_h = false,
+                .has_hb_axis = false,
+                .hb_axis = .{ 0, 0, 0 },
+            };
+        }
+
+        // Build covalent lookup grid (reach = 1.95 A) to detect explicit hydrogens and bond axes.
+        var cov_grid = try spatial.AutoGrid.init(allocator, coords, 1.95);
+        defer if (cov_grid) |*g| g.deinit(allocator);
+
+        for (0..n) |i| {
+            const elem = rec_atoms[i].element;
+            if (elem != 1 and elem != 7 and elem != 8 and elem != 16) continue;
+
+            var has_bonded_h = false;
+            var bonded_to_polar = false;
+            var best_heavy_d2: f64 = 1.90 * 1.90;
+            var best_heavy_vec: [3]f64 = .{ 0, 0, 0 };
+            var found_heavy = false;
+
+            const pi = coords[i];
+            const checkNeighbor = struct {
+                fn apply(
+                    j: usize,
+                    i_idx: usize,
+                    pi_c: [3]f64,
+                    all_coords: []const [3]f64,
+                    all_atoms: []const ReceptorAtom,
+                    h_bonded: *bool,
+                    pol_bonded: *bool,
+                    best_d2: *f64,
+                    best_vec: *[3]f64,
+                    has_heavy: *bool,
+                ) void {
+                    if (j == i_idx) return;
+                    const pj = all_coords[j];
+                    const dx = pi_c[0] - pj[0];
+                    const dy = pi_c[1] - pj[1];
+                    const dz = pi_c[2] - pj[2];
+                    const d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < 0.16 or d2 > 1.90 * 1.90) return;
+                    const je = all_atoms[j].element;
+                    if (je == 1) {
+                        if (d2 <= 1.28 * 1.28) h_bonded.* = true;
+                    } else {
+                        if (d2 <= 1.28 * 1.28 and (je == 7 or je == 8 or je == 16)) {
+                            pol_bonded.* = true;
+                        }
+                        if (d2 < best_d2.*) {
+                            best_d2.* = d2;
+                            best_vec.* = .{ dx, dy, dz };
+                            has_heavy.* = true;
+                        }
+                    }
+                }
+            }.apply;
+
+            if (cov_grid) |*cg| {
+                if (cg.neighbors(pi)) |it_const| {
+                    var it = it_const;
+                    while (it.next()) |j| {
+                        checkNeighbor(j, i, pi, coords, rec_atoms, &has_bonded_h, &bonded_to_polar, &best_heavy_d2, &best_heavy_vec, &found_heavy);
+                    }
+                } else {
+                    for (0..n) |j| {
+                        checkNeighbor(j, i, pi, coords, rec_atoms, &has_bonded_h, &bonded_to_polar, &best_heavy_d2, &best_heavy_vec, &found_heavy);
+                    }
+                }
+            } else {
+                for (0..n) |j| {
+                    checkNeighbor(j, i, pi, coords, rec_atoms, &has_bonded_h, &bonded_to_polar, &best_heavy_d2, &best_heavy_vec, &found_heavy);
+                }
+            }
+
+            if (found_heavy) {
+                const len = @sqrt(best_heavy_d2);
+                if (len > 1e-6) {
+                    rec_atoms[i].has_hb_axis = true;
+                    rec_atoms[i].hb_axis = .{
+                        @floatCast(best_heavy_vec[0] / len),
+                        @floatCast(best_heavy_vec[1] / len),
+                        @floatCast(best_heavy_vec[2] / len),
+                    };
+                }
+            }
+
+            const aname = view.atom_name[i];
+            const cid = view.comp_id[i];
+            if (elem == 1) {
+                if (bonded_to_polar or rec_atoms[i].charge >= 0.15) {
+                    rec_atoms[i].hbond_role = .donor;
+                    rec_atoms[i].is_explicit_h = true;
+                }
+            } else if (elem == 7) {
+                if (has_bonded_h) {
+                    // Explicit H carries donor interaction; unprotonated HIS ring N remains acceptor.
+                    if (std.mem.eql(u8, cid, "HIS") and (std.mem.eql(u8, aname, "ND1") or std.mem.eql(u8, aname, "NE2"))) {
+                        rec_atoms[i].hbond_role = .acceptor;
+                    }
+                } else {
+                    if (std.mem.eql(u8, cid, "PRO") and std.mem.eql(u8, aname, "N")) {
+                        rec_atoms[i].hbond_role = .none;
+                    } else if ((std.mem.eql(u8, cid, "HIS") or std.mem.eql(u8, cid, "HID") or std.mem.eql(u8, cid, "HIE")) and
+                        (std.mem.eql(u8, aname, "ND1") or std.mem.eql(u8, aname, "NE2")))
+                    {
+                        rec_atoms[i].hbond_role = .both;
+                    } else {
+                        rec_atoms[i].hbond_role = .donor;
+                    }
+                }
+            } else if (elem == 8) {
+                const is_hydroxyl = std.mem.eql(u8, aname, "OG") or
+                    std.mem.eql(u8, aname, "OG1") or
+                    std.mem.eql(u8, aname, "OH");
+                if (is_hydroxyl and !has_bonded_h) {
+                    rec_atoms[i].hbond_role = .both;
+                } else {
+                    rec_atoms[i].hbond_role = .acceptor;
+                }
+            } else if (elem == 16) {
+                if (std.mem.eql(u8, cid, "CYS") and std.mem.eql(u8, aname, "SG") and !has_bonded_h) {
+                    rec_atoms[i].hbond_role = .both;
+                } else {
+                    rec_atoms[i].hbond_role = .acceptor;
+                }
+            }
+        }
+
+        const grid = try spatial.AutoGrid.init(allocator, coords, interaction_cutoff);
+        return .{
+            .allocator = allocator,
+            .atoms = rec_atoms,
+            .coords = coords,
+            .grid = grid,
+        };
+    }
+
+    pub fn deinit(self: *ReceptorFieldModel) void {
+        if (self.grid) |*g| g.deinit(self.allocator);
+        self.allocator.free(self.atoms);
+        self.allocator.free(self.coords);
+        self.* = undefined;
+    }
+
+    /// Evaluate the interaction energy (kcal/mol) of a single `ProbeSpec` at point `(gx, gy, gz)`.
+    /// Returns `clash_penalty` (100.0) if the probe clashes with any receptor atom.
+    pub fn evaluateProbe(self: *const ReceptorFieldModel, probe: ff_params.ProbeSpec, gx: f32, gy: f32, gz: f32) f32 {
+        const gp = [3]f64{ @floatCast(gx), @floatCast(gy), @floatCast(gz) };
+        const cutoff_sq: f32 = @floatCast(interaction_cutoff * interaction_cutoff);
+        var total: f32 = 0.0;
+
+        if (self.grid) |*g| {
+            if (g.neighbors(gp)) |it_const| {
+                var it = it_const;
+                while (it.next()) |j| {
+                    const contrib = pairEnergy(probe, self.atoms[j], gx, gy, gz, cutoff_sq) orelse return clash_penalty;
+                    total += contrib;
+                }
+                return @min(total, clash_penalty);
+            }
+        }
+        for (self.atoms) |atom| {
+            const contrib = pairEnergy(probe, atom, gx, gy, gz, cutoff_sq) orelse return clash_penalty;
+            total += contrib;
+        }
+        return @min(total, clash_penalty);
+    }
+
+    /// Simultaneous evaluation of C, OA, and HD probes in a single `AutoGrid` traversal.
+    pub const MultiProbeEnergies = struct {
+        c: f32,
+        oa: f32,
+        hd: f32,
+        min_atom_dist: f32,
+        min_vdw_clearance: f32,
+    };
+
+    pub fn evaluateAutoSiteTriple(self: *const ReceptorFieldModel, gx: f32, gy: f32, gz: f32) MultiProbeEnergies {
+        const spec_c = ff_params.probeSpec(.C);
+        const spec_oa = ff_params.probeSpec(.OA);
+        const spec_hd = ff_params.probeSpec(.HD);
+        const gp = [3]f64{ @floatCast(gx), @floatCast(gy), @floatCast(gz) };
+        const cutoff_sq: f32 = @floatCast(interaction_cutoff * interaction_cutoff);
+
+        var e_c: f32 = 0.0;
+        var e_oa: f32 = 0.0;
+        var e_hd: f32 = 0.0;
+        var clash_c = false;
+        var clash_oa = false;
+        var clash_hd = false;
+        var min_d: f32 = std.math.inf(f32);
+        var min_clear: f32 = std.math.inf(f32);
+
+        const Accum = struct {
+            inline fn step(
+                atom: ReceptorAtom,
+                px: f32,
+                py: f32,
+                pz: f32,
+                cut_sq: f32,
+                sc: ff_params.ProbeSpec,
+                soa: ff_params.ProbeSpec,
+                shd: ff_params.ProbeSpec,
+                ec: *f32,
+                eoa: *f32,
+                ehd: *f32,
+                cc: *bool,
+                coa: *bool,
+                chd: *bool,
+                md: *f32,
+                mc: *f32,
+            ) void {
+                const dx = px - atom.x;
+                const dy = py - atom.y;
+                const dz = pz - atom.z;
+                const d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 >= cut_sq) return;
+                const d = @sqrt(d2);
+                if (d < md.*) md.* = d;
+                const clear = d - atom.vdw_radius;
+                if (clear < mc.*) mc.* = clear;
+                if (clear < 0.0) {
+                    cc.* = true;
+                    coa.* = true;
+                    chd.* = true;
+                    return;
+                }
+                if (!cc.*) {
+                    if (pairEnergyPrecomp(sc, atom, dx, dy, dz, d)) |v| ec.* += v else cc.* = true;
+                }
+                if (!coa.*) {
+                    if (pairEnergyPrecomp(soa, atom, dx, dy, dz, d)) |v| eoa.* += v else coa.* = true;
+                }
+                if (!chd.*) {
+                    if (pairEnergyPrecomp(shd, atom, dx, dy, dz, d)) |v| ehd.* += v else chd.* = true;
+                }
+            }
+        };
+
+        if (self.grid) |*g| {
+            if (g.neighbors(gp)) |it_const| {
+                var it = it_const;
+                while (it.next()) |j| {
+                    Accum.step(self.atoms[j], gx, gy, gz, cutoff_sq, spec_c, spec_oa, spec_hd, &e_c, &e_oa, &e_hd, &clash_c, &clash_oa, &clash_hd, &min_d, &min_clear);
+                }
+                return .{
+                    .c = if (clash_c) clash_penalty else @min(e_c, clash_penalty),
+                    .oa = if (clash_oa) clash_penalty else @min(e_oa, clash_penalty),
+                    .hd = if (clash_hd) clash_penalty else @min(e_hd, clash_penalty),
+                    .min_atom_dist = min_d,
+                    .min_vdw_clearance = min_clear,
+                };
+            }
+        }
+        for (self.atoms) |atom| {
+            Accum.step(atom, gx, gy, gz, cutoff_sq, spec_c, spec_oa, spec_hd, &e_c, &e_oa, &e_hd, &clash_c, &clash_oa, &clash_hd, &min_d, &min_clear);
+        }
+        return .{
+            .c = if (clash_c) clash_penalty else @min(e_c, clash_penalty),
+            .oa = if (clash_oa) clash_penalty else @min(e_oa, clash_penalty),
+            .hd = if (clash_hd) clash_penalty else @min(e_hd, clash_penalty),
+            .min_atom_dist = min_d,
+            .min_vdw_clearance = min_clear,
+        };
+    }
+};
+
+/// Pairwise probe-atom energy (kcal/mol), or `null` on steric clash.
+fn pairEnergy(probe: ff_params.ProbeSpec, atom: ReceptorAtom, gx: f32, gy: f32, gz: f32, cutoff_sq: f32) ?f32 {
+    const dx = gx - atom.x;
+    const dy = gy - atom.y;
+    const dz = gz - atom.z;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 >= cutoff_sq) return 0.0;
+    if (d2 < 0.01) return null;
+    const d = @sqrt(d2);
+    return pairEnergyPrecomp(probe, atom, dx, dy, dz, d);
+}
+
+inline fn pairEnergyPrecomp(probe: ff_params.ProbeSpec, atom: ReceptorAtom, dx: f32, dy: f32, dz: f32, d: f32) ?f32 {
+    if (d < atom.vdw_radius + probe.min_vdw_clearance) return null;
+
+    const is_hbond_pair = (probe.hbond_role == .donor and atom.hbond_role.isAcceptor()) or
+        (probe.hbond_role == .acceptor and atom.hbond_role.isDonor());
+
+    var e_steric: f32 = 0.0;
+    if (is_hbond_pair and probe.hbond_weight > 0.0) {
+        const r_hb: f32 = if (probe.kind == .HD or atom.is_explicit_h) hb_dist_explicit_h else hb_dist_heavy_donor;
+        if (d < 0.65 * r_hb) return null;
+        const e_hb0: f32 = if (atom.element == 16) hb_well_depth_s else hb_well_depth_no;
+        const ratio = r_hb / d;
+        const r2 = ratio * ratio;
+        const r4 = r2 * r2;
+        const r10 = r4 * r4 * r2;
+        const r12 = r10 * r2;
+        const raw_hb = @min(@as(f32, 50.0), e_hb0 * (5.0 * r12 - 6.0 * r10));
+        var f_dir: f32 = 1.0;
+        if (raw_hb < 0.0 and atom.has_hb_axis) {
+            const cos_t = (dx * atom.hb_axis[0] + dy * atom.hb_axis[1] + dz * atom.hb_axis[2]) / d;
+            if (atom.is_explicit_h) {
+                f_dir = if (cos_t > 0.0) cos_t * cos_t else 0.0;
+            } else {
+                // Lone-pair / heavy-atom donor cone: full weight collinear, smooth taper past 90 deg.
+                f_dir = if (cos_t > -0.2) std.math.clamp((cos_t + 0.2) / 1.2, 0.0, 1.0) else 0.0;
+            }
+        }
+        e_steric = probe.hbond_weight * raw_hb * f_dir;
+    } else {
+        const r_min = probe.radius + atom.ff_radius;
+        if (d < 0.60 * r_min) return null;
+        const eps_ij = @sqrt(probe.well_depth * atom.well_depth);
+        const ratio = r_min / d;
+        const r2 = ratio * ratio;
+        const r6 = r2 * r2 * r2;
+        const r12 = r6 * r6;
+        const raw_lj = @min(@as(f32, 50.0), eps_ij * (r12 - 2.0 * r6));
+        e_steric = probe.vdw_weight * raw_lj;
+    }
+
+    var e_elec: f32 = 0.0;
+    if (probe.elec_weight > 0.0 and probe.charge != 0.0 and atom.charge != 0.0) {
+        const diel = dielectric_A + dielectric_B / (1.0 + dielectric_k * @exp(-dielectric_lambda * dielectric_B * d));
+        const raw_elec = ff_params.coulomb_kcal_angstrom * probe.charge * atom.charge / (d * diel);
+        e_elec = probe.elec_weight * raw_elec;
+    }
+
+    return e_steric + e_elec;
+}
+
+/// Evaluate a single physical probe across an arbitrary 3D Cartesian grid in parallel
+/// (deterministic across thread counts via `parallelForRange`).
+pub fn evaluateProbeGrid(
+    allocator: std.mem.Allocator,
+    model: *const ReceptorFieldModel,
+    probe: ff_params.ProbeSpec,
+    origin: [3]f32,
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    spacing: f32,
+    n_threads: u32,
+) !EnergyGrid {
+    const total = @as(usize, nx) * @as(usize, ny) * @as(usize, nz);
+    const values = try allocator.alloc(f32, total);
+    errdefer allocator.free(values);
+
+    const Ctx = struct {
+        model: *const ReceptorFieldModel,
+        probe: ff_params.ProbeSpec,
+        origin: [3]f32,
+        ny: u32,
+        nz: u32,
+        spacing: f32,
+        values: []f32,
+
+        fn run(c: @This(), start_ix: usize, end_ix: usize) void {
+            for (start_ix..end_ix) |ix| {
+                const gx = c.origin[0] + @as(f32, @floatFromInt(ix)) * c.spacing;
+                for (0..c.ny) |iy| {
+                    const gy = c.origin[1] + @as(f32, @floatFromInt(iy)) * c.spacing;
+                    for (0..c.nz) |iz| {
+                        const gz = c.origin[2] + @as(f32, @floatFromInt(iz)) * c.spacing;
+                        const fi = ix * @as(usize, c.ny) * @as(usize, c.nz) + iy * @as(usize, c.nz) + iz;
+                        c.values[fi] = c.model.evaluateProbe(c.probe, gx, gy, gz);
+                    }
+                }
+            }
+        }
+    };
+
+    try thread.parallelForRange(
+        allocator,
+        nx,
+        .{ .n_threads = @max(1, n_threads), .chunk_size = 1 },
+        Ctx{
+            .model = model,
+            .probe = probe,
+            .origin = origin,
+            .ny = ny,
+            .nz = nz,
+            .spacing = spacing,
+            .values = values,
+        },
+        Ctx.run,
+    );
+
+    return .{
+        .values = values,
+        .origin = origin,
+        .nx = nx,
+        .ny = ny,
+        .nz = nz,
+        .resolution = spacing,
+        .allocator = allocator,
+    };
+}
+
 // ===== Tests =====
 
 test "energy_grid: AutoGrid reach captures atoms at 5.0 A (fixes legacy 1-2 A truncation bug)" {
@@ -437,4 +923,86 @@ test "energy_grid: AutoGrid reach captures atoms at 5.0 A (fixes legacy 1-2 A tr
     // Atom at origin is 5.0 A from grid center (5, 0, 0): must produce non-trivial electrostatic energy!
     const val = grids[0].elec.getValue(5.0, 0.0, 0.0).?;
     try std.testing.expect(@abs(val - grid_init_value) > 1e-4);
+}
+
+test "ReceptorFieldModel: negatively charged O vs positively charged N cavity selectivity and determinism" {
+    const alloc = std.testing.allocator;
+    const n_wall: usize = 24;
+    const golden_angle: f64 = std.math.pi * (3.0 - @sqrt(5.0));
+    const shell_r: f64 = 4.6;
+
+    const buildCavity = struct {
+        fn make(
+            a: std.mem.Allocator,
+            elem: u8,
+            aname: []const u8,
+            charge: f32,
+            ff_r: f32,
+            eps_val: f32,
+        ) !struct { owned: sv.OwnedAtoms, ff: []topology.AtomFF } {
+            var b: sv.OwnedAtomsBuilder = .{};
+            errdefer b.deinit(a);
+            const ff = try a.alloc(topology.AtomFF, n_wall);
+            errdefer a.free(ff);
+            for (0..n_wall) |k| {
+                const kf: f64 = @floatFromInt(k);
+                const nf: f64 = @floatFromInt(n_wall);
+                const z = 1.0 - (2.0 * kf + 1.0) / nf;
+                const rr = @sqrt(@max(0.0, 1.0 - z * z));
+                const th = kf * golden_angle;
+                try b.append(a, .{
+                    .x = shell_r * rr * @cos(th),
+                    .y = shell_r * rr * @sin(th),
+                    .z = shell_r * z,
+                    .vdw_radius = @floatCast(ff_r),
+                    .element = elem,
+                    .is_polar = true,
+                    .atom_name = aname,
+                    .comp_id = "SYN",
+                    .label_asym_id = "A",
+                    .label_seq_id = @intCast(k + 1),
+                    .auth_asym_id = "A",
+                    .auth_seq_id = @intCast(k + 1),
+                });
+                ff[k] = .{
+                    .charge = charge,
+                    .radius = ff_r,
+                    .well_depth = eps_val,
+                    .has_well_depth = true,
+                };
+            }
+            return .{ .owned = try b.toOwned(a), .ff = ff };
+        }
+    }.make;
+
+    // 1. Negatively charged O cavity (H-bond acceptor wall).
+    var cav_o = try buildCavity(alloc, 8, "O", -0.60, 1.6612, 0.2100);
+    defer {
+        cav_o.owned.deinit();
+        alloc.free(cav_o.ff);
+    }
+    var model_o = try ReceptorFieldModel.initWithFF(alloc, cav_o.owned.view(), cav_o.ff);
+    defer model_o.deinit();
+    const res_o = model_o.evaluateAutoSiteTriple(0.0, 0.0, 0.0);
+    try std.testing.expect(res_o.hd < -0.66);
+    try std.testing.expect(res_o.oa > 0.0);
+
+    // 2. Identical geometry lined with positively charged N (H-bond donor wall).
+    var cav_n = try buildCavity(alloc, 7, "N", 0.60, 1.8240, 0.1700);
+    defer {
+        cav_n.owned.deinit();
+        alloc.free(cav_n.ff);
+    }
+    var model_n = try ReceptorFieldModel.initWithFF(alloc, cav_n.owned.view(), cav_n.ff);
+    defer model_n.deinit();
+    const res_n = model_n.evaluateAutoSiteTriple(0.0, 0.0, 0.0);
+    try std.testing.expect(res_n.oa < -0.50);
+    try std.testing.expect(res_n.hd > 0.0);
+
+    // 3. Parallel evaluateProbeGrid determinism (1 thread vs 4 threads).
+    var g1 = try evaluateProbeGrid(alloc, &model_o, ff_params.probeSpec(.HD), .{ -2.0, -2.0, -2.0 }, 5, 5, 5, 1.0, 1);
+    defer g1.deinit();
+    var g4 = try evaluateProbeGrid(alloc, &model_o, ff_params.probeSpec(.HD), .{ -2.0, -2.0, -2.0 }, 5, 5, 5, 1.0, 4);
+    defer g4.deinit();
+    try std.testing.expectEqualSlices(f32, g1.values, g4.values);
 }

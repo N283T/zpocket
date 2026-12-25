@@ -26,10 +26,11 @@ const usage_text =
     \\Detect Options:
     \\  -o, --output <path>     Output file (.json, .csv, .parquet, .cif, .bcif; default: stdout JSON)
     \\  --json                  Force JSON output (default when -o is omitted)
-    \\  --method <name>         Detector engine: alpha_sphere (default), ligsite, pocketpicker,
-    \\                          ghecom, kvfinder, castp, energy_probe, topofield
-    \\  --scorer <name>         Scorer: fpocket (default for alpha_sphere), geometric,
-    \\                          druggability, energy
+    \\  --method <name>         Detector engine: alpha_sphere (default), castp, ligsite,
+    \\                          pocketpicker, ghecom, kvfinder, autosite, sitemap,
+    \\                          qsitefinder, topofield
+    \\  --scorer <name>         Scorer: fpocket, sitemap, autosite, geometric, druggability, energy
+    \\                          (default: matched to --method)
     \\  -e, --energy            Compute per-pocket VdW & electrostatic energy grids (built-in ff14SB)
     \\  -y, --topology <path>   AMBER prmtop topology for energy grids (implies --energy)
     \\  --energy-dir <dir>      Write per-pocket energy maps (.mrc + .dx) to directory
@@ -122,11 +123,12 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
         } else if (cli.eql(arg, "--method")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --method");
-            params.detector = params_mod.DetectorKind.fromString(args[i]) orelse cli.fatal("unknown --method");
+            params.detector = cli.parseDetector(args[i]);
+            if (!scorer_explicit) params.scorer = cli.defaultScorerForDetector(params.detector);
         } else if (cli.eql(arg, "--scorer")) {
             i += 1;
             if (i >= args.len) cli.fatal("missing argument for --scorer");
-            params.scorer = params_mod.ScorerKind.fromString(args[i]) orelse cli.fatal("unknown --scorer");
+            params.scorer = cli.parseScorer(args[i]);
             scorer_explicit = true;
         } else if (cli.eql(arg, "--export-vina")) {
             i += 1;
@@ -232,8 +234,8 @@ fn runDetect(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8) !void
     }
 
     const in_path = input_path orelse cli.fatal("missing input file");
-    if (!scorer_explicit and params.detector != .alpha_sphere) {
-        params.scorer = .geometric;
+    if (!scorer_explicit) {
+        params.scorer = cli.defaultScorerForDetector(params.detector);
     }
     params.n_threads = if (n_threads == 0) @intCast(std.Thread.getCpuCount() catch 1) else n_threads;
     params.validate() catch cli.fatal("invalid parameters");

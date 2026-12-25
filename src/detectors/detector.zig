@@ -13,6 +13,7 @@ const timing_mod = @import("../timing.zig");
 pub const alpha_sphere = @import("alpha_sphere.zig");
 pub const grid_ray = @import("grid_ray.zig");
 pub const dual_probe = @import("dual_probe.zig");
+pub const energy_probe = @import("energy_probe.zig");
 
 pub const DetectorError = error{
     DetectorNotImplemented,
@@ -72,6 +73,30 @@ pub fn run(
             .detector = .kvfinder,
             .candidates = try dual_probe.detectKvFinder(allocator, atoms, params.kvfinder, params.n_threads, timing),
         },
-        .castp, .energy_probe, .topofield => error.DetectorNotImplemented,
+        .energy_probe, .autosite => blk: {
+            const cands = try energy_probe.detect(allocator, atoms, params.energy_probe, .autosite, params.n_threads, timing);
+            break :blk .{
+                .allocator = allocator,
+                .detector = params.detector,
+                .candidates = cands,
+            };
+        },
+        .sitemap => blk: {
+            const cands = try energy_probe.detect(allocator, atoms, params.energy_probe, .sitemap, params.n_threads, timing);
+            break :blk .{
+                .allocator = allocator,
+                .detector = .sitemap,
+                .candidates = cands,
+            };
+        },
+        .qsitefinder => blk: {
+            const cands = try energy_probe.detect(allocator, atoms, params.energy_probe, .qsitefinder, params.n_threads, timing);
+            break :blk .{
+                .allocator = allocator,
+                .detector = .qsitefinder,
+                .candidates = cands,
+            };
+        },
+        .castp, .topofield => error.DetectorNotImplemented,
     };
 }

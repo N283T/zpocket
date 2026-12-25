@@ -3,14 +3,15 @@
 const std = @import("std");
 
 /// Non-AI pocket detection engine selector.
-/// Phase 1 ships `.alpha_sphere`; Phase 2 drops in `.castp`, `.grid_ray`,
-/// `.dual_probe`, `.energy_probe`, and `.topofield` behind the same interface.
 pub const DetectorKind = enum {
     alpha_sphere,
     castp,
     grid_ray,
     dual_probe,
     energy_probe,
+    autosite,
+    sitemap,
+    qsitefinder,
     topofield,
     ligsite,
     pocketpicker,
@@ -24,6 +25,9 @@ pub const DetectorKind = enum {
             .grid_ray => "grid_ray",
             .dual_probe => "dual_probe",
             .energy_probe => "energy_probe",
+            .autosite => "autosite",
+            .sitemap => "sitemap",
+            .qsitefinder => "qsitefinder",
             .topofield => "topofield",
             .ligsite => "ligsite",
             .pocketpicker => "pocketpicker",
@@ -41,7 +45,10 @@ pub const DetectorKind = enum {
         if (std.ascii.eqlIgnoreCase(s, "dual_probe") or std.ascii.eqlIgnoreCase(s, "dual-probe")) return .dual_probe;
         if (std.ascii.eqlIgnoreCase(s, "ghecom")) return .ghecom;
         if (std.ascii.eqlIgnoreCase(s, "kvfinder") or std.ascii.eqlIgnoreCase(s, "kv-finder") or std.ascii.eqlIgnoreCase(s, "kv_finder")) return .kvfinder;
-        if (std.ascii.eqlIgnoreCase(s, "energy_probe") or std.ascii.eqlIgnoreCase(s, "energy-probe") or std.ascii.eqlIgnoreCase(s, "sitemap")) return .energy_probe;
+        if (std.ascii.eqlIgnoreCase(s, "energy_probe") or std.ascii.eqlIgnoreCase(s, "energy-probe")) return .energy_probe;
+        if (std.ascii.eqlIgnoreCase(s, "autosite") or std.ascii.eqlIgnoreCase(s, "auto-site") or std.ascii.eqlIgnoreCase(s, "auto_site")) return .autosite;
+        if (std.ascii.eqlIgnoreCase(s, "sitemap") or std.ascii.eqlIgnoreCase(s, "site-map") or std.ascii.eqlIgnoreCase(s, "site_map")) return .sitemap;
+        if (std.ascii.eqlIgnoreCase(s, "qsitefinder") or std.ascii.eqlIgnoreCase(s, "q-sitefinder") or std.ascii.eqlIgnoreCase(s, "q_sitefinder")) return .qsitefinder;
         if (std.ascii.eqlIgnoreCase(s, "topofield")) return .topofield;
         return null;
     }
@@ -53,6 +60,8 @@ pub const ScorerKind = enum {
     geometric,
     druggability,
     energy,
+    sitemap,
+    autosite,
 
     pub fn name(self: ScorerKind) []const u8 {
         return switch (self) {
@@ -60,6 +69,8 @@ pub const ScorerKind = enum {
             .geometric => "geometric",
             .druggability => "druggability",
             .energy => "energy",
+            .sitemap => "sitemap",
+            .autosite => "autosite",
         };
     }
 
@@ -68,6 +79,8 @@ pub const ScorerKind = enum {
         if (std.ascii.eqlIgnoreCase(s, "geometric")) return .geometric;
         if (std.ascii.eqlIgnoreCase(s, "druggability")) return .druggability;
         if (std.ascii.eqlIgnoreCase(s, "energy")) return .energy;
+        if (std.ascii.eqlIgnoreCase(s, "sitemap") or std.ascii.eqlIgnoreCase(s, "site-map") or std.ascii.eqlIgnoreCase(s, "sitescore") or std.ascii.eqlIgnoreCase(s, "dscore")) return .sitemap;
+        if (std.ascii.eqlIgnoreCase(s, "autosite") or std.ascii.eqlIgnoreCase(s, "auto-site") or std.ascii.eqlIgnoreCase(s, "auto_site")) return .autosite;
         return null;
     }
 };
@@ -221,6 +234,43 @@ pub const KvFinderParams = struct {
     }
 };
 
+/// Parameters controlling Engine 5 (`autosite`, `sitemap`, `qsitefinder`).
+pub const EnergyProbeParams = struct {
+    /// Cartesian grid spacing in Angstroms (default: 1.0 A).
+    grid_spacing: f64 = 1.0,
+    /// Padding around receptor bounding box in Angstroms.
+    grid_padding: f64 = 4.0,
+    /// Outer shell distance from nearest receptor atom in Angstroms.
+    shell_outer_radius: f64 = 6.0,
+    /// Minimum number of probe points per emitted pocket cluster.
+    min_cluster_points: u32 = 15,
+    /// AutoSite sp3 carbon probe affinity cutoff (kcal/mol).
+    cutoff_c: f32 = -0.30,
+    /// AutoSite H-bond acceptor oxygen probe affinity cutoff (kcal/mol).
+    cutoff_oa: f32 = -0.50,
+    /// AutoSite H-bond donor hydrogen probe affinity cutoff (kcal/mol).
+    cutoff_hd: f32 = -0.66,
+    /// Q-SiteFinder methyl vdW-only probe energy cutoff (kcal/mol).
+    cutoff_ch3: f32 = -1.20,
+    /// SiteMap minimum 110-ray enclosure threshold for sheltered site points.
+    sitemap_min_enclosure: f64 = 0.4,
+    /// SiteMap maximum favorable vdW energy cutoff (kcal/mol) for site points.
+    sitemap_vdw_cutoff: f32 = -0.20,
+    /// Distance cutoff for assigning receptor lining atoms around probe points (Angstroms).
+    lining_cutoff: f64 = 4.5,
+
+    pub const ValidationError = error{InvalidParams};
+
+    pub fn validate(self: EnergyProbeParams) ValidationError!void {
+        if (!std.math.isFinite(self.grid_spacing) or self.grid_spacing <= 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.grid_padding) or self.grid_padding < 0.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.shell_outer_radius) or self.shell_outer_radius <= 0.0) return error.InvalidParams;
+        if (self.min_cluster_points == 0) return error.InvalidParams;
+        if (!std.math.isFinite(self.sitemap_min_enclosure) or self.sitemap_min_enclosure < 0.0 or self.sitemap_min_enclosure > 1.0) return error.InvalidParams;
+        if (!std.math.isFinite(self.lining_cutoff) or self.lining_cutoff <= 0.0) return error.InvalidParams;
+    }
+};
+
 /// Top-level pipeline parameters.
 pub const PipelineParams = struct {
     detector: DetectorKind = .alpha_sphere,
@@ -230,6 +280,7 @@ pub const PipelineParams = struct {
     pocketpicker: PocketPickerParams = .{},
     ghecom: GhecomParams = .{},
     kvfinder: KvFinderParams = .{},
+    energy_probe: EnergyProbeParams = .{},
     /// Worker threads for per-pocket descriptors & energy grids (1 = sequential).
     n_threads: u32 = 1,
     /// Compute per-pocket VdW & electrostatic energy grids.
@@ -243,6 +294,7 @@ pub const PipelineParams = struct {
         try self.pocketpicker.validate();
         try self.ghecom.validate();
         try self.kvfinder.validate();
+        try self.energy_probe.validate();
         if (self.n_threads == 0) return error.InvalidParams;
     }
 };
@@ -256,6 +308,8 @@ test "PipelineParams defaults and validation" {
     const bad = PipelineParams{ .alpha_sphere = .{ .min_alpha_radius = 10.0, .max_alpha_radius = 3.0 } };
     try std.testing.expectError(error.InvalidParams, bad.validate());
     try std.testing.expectError(error.InvalidParams, (PipelineParams{ .n_threads = 0 }).validate());
+    try std.testing.expectError(error.InvalidParams, (PipelineParams{ .energy_probe = .{ .grid_spacing = 0.0 } }).validate());
+    try std.testing.expectError(error.InvalidParams, (PipelineParams{ .energy_probe = .{ .sitemap_min_enclosure = 1.5 } }).validate());
 }
 
 test "DetectorKind and ScorerKind string parsing" {
@@ -267,7 +321,15 @@ test "DetectorKind and ScorerKind string parsing" {
     try std.testing.expectEqual(DetectorKind.dual_probe, DetectorKind.fromString("dual_probe").?);
     try std.testing.expectEqual(DetectorKind.ghecom, DetectorKind.fromString("ghecom").?);
     try std.testing.expectEqual(DetectorKind.kvfinder, DetectorKind.fromString("kvfinder").?);
-    try std.testing.expectEqual(DetectorKind.energy_probe, DetectorKind.fromString("sitemap").?);
+    try std.testing.expectEqual(DetectorKind.energy_probe, DetectorKind.fromString("energy_probe").?);
+    try std.testing.expectEqual(DetectorKind.autosite, DetectorKind.fromString("autosite").?);
+    try std.testing.expectEqual(DetectorKind.sitemap, DetectorKind.fromString("sitemap").?);
+    try std.testing.expectEqual(DetectorKind.qsitefinder, DetectorKind.fromString("qsitefinder").?);
     try std.testing.expectEqual(DetectorKind.topofield, DetectorKind.fromString("topofield").?);
     try std.testing.expectEqual(@as(?DetectorKind, null), DetectorKind.fromString("unknown"));
+
+    try std.testing.expectEqual(ScorerKind.fpocket, ScorerKind.fromString("fpocket").?);
+    try std.testing.expectEqual(ScorerKind.sitemap, ScorerKind.fromString("sitemap").?);
+    try std.testing.expectEqual(ScorerKind.autosite, ScorerKind.fromString("autosite").?);
+    try std.testing.expectEqual(@as(?ScorerKind, null), ScorerKind.fromString("unknown"));
 }

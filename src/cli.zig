@@ -1,6 +1,26 @@
 //! Shared CLI parsing & timer utilities for zpocket.
 
 const std = @import("std");
+const params_mod = @import("model/params.zig");
+
+pub fn parseDetector(s: []const u8) params_mod.DetectorKind {
+    return params_mod.DetectorKind.fromString(s) orelse fatal("unknown --method (expected alpha_sphere, castp, ligsite, pocketpicker, ghecom, kvfinder, autosite, sitemap, qsitefinder, topofield)");
+}
+
+pub fn parseScorer(s: []const u8) params_mod.ScorerKind {
+    return params_mod.ScorerKind.fromString(s) orelse fatal("unknown --scorer (expected fpocket, geometric, druggability, energy, sitemap, autosite)");
+}
+
+/// Default scorer paired with a detector when `--scorer` is not explicitly provided on the CLI.
+pub fn defaultScorerForDetector(detector: params_mod.DetectorKind) params_mod.ScorerKind {
+    return switch (detector) {
+        .alpha_sphere => .fpocket,
+        .autosite, .energy_probe => .autosite,
+        .sitemap => .sitemap,
+        .qsitefinder => .energy,
+        .castp, .grid_ray, .ligsite, .pocketpicker, .dual_probe, .ghecom, .kvfinder, .topofield => .geometric,
+    };
+}
 
 pub fn parseF64(s: []const u8, flag: []const u8) f64 {
     return std.fmt.parseFloat(f64, s) catch {

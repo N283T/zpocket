@@ -320,6 +320,17 @@ fn writeDescriptors(jw: *JsonWriter, d: desc_mod.PocketDescriptors) std.Io.Write
     try jw.fieldFloat("enclosure", d.enclosure);
     try jw.fieldFloat("buriedness", d.buriedness);
     try jw.fieldFloat("radius_gyration", d.radius_gyration);
+    try jw.fieldFloat("sphericity", d.sphericity);
+    try jw.fieldFloat("elongation", d.elongation);
+    try jw.fieldFloat("flatness", d.flatness);
+    try jw.fieldFloat("anisotropy", d.anisotropy);
+    try jw.fieldFloat("rugosity", d.rugosity);
+    try jw.fieldFloat("shape_index_mean", d.shape_index_mean);
+    try jw.fieldFloat("shape_index_p10", d.shape_index_p10);
+    try jw.fieldFloat("curvedness_mean", d.curvedness_mean);
+    try jw.fieldFloat("vol_norm_sasa", d.vol_norm_sasa);
+    try jw.fieldFloat("area_norm_sasa", d.area_norm_sasa);
+    try jw.fieldInt("n_protein_res", d.n_protein_res);
     try jw.fieldInt("mouth_count", d.mouth_count);
     try jw.fieldFloat("mouth_area", d.mouth_area);
     try jw.fieldFloat("surf_pol_vdw22", d.surf_pol_vdw22);

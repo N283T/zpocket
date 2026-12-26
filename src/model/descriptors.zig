@@ -17,6 +17,8 @@ const amino_acid = @import("../chem/amino_acid.zig");
 const ff_params = @import("../chem/ff_params.zig");
 const sasa = @import("../geom/pocket_sasa.zig");
 const convex_hull = @import("../geom/convex_hull.zig");
+const shape_curv = @import("../geom/shape_curvature.zig");
+const surface_mod = @import("../sasrank/surface.zig");
 const simd_mod = @import("../geom/simd.zig");
 const timing_mod = @import("../timing.zig");
 
@@ -45,6 +47,28 @@ pub const PocketDescriptors = struct {
     buriedness: f64 = 0.0,
     /// Radius of gyration of pocket geometry elements in Angstroms.
     radius_gyration: f64 = 0.0,
+    /// Wadell sphericity `pi^(1/3) * (6V)^(2/3) / A in (0, 1]`.
+    sphericity: f64 = 0.0,
+    /// Principal-axes elongation `1 - sqrt(lambda2 / lambda1) in [0, 1]`.
+    elongation: f64 = 0.0,
+    /// Principal-axes flatness `1 - sqrt(lambda3 / lambda2) in [0, 1]`.
+    flatness: f64 = 0.0,
+    /// Principal-axes fractional anisotropy `(lambda1 - lambda3) / (lambda1 + lambda2 + lambda3) in [0, 1]`.
+    anisotropy: f64 = 0.0,
+    /// Surface rugosity (`surface_area / convex_hull_surface_area`, or `1 + normal_roughness` fallback).
+    rugosity: f64 = 0.0,
+    /// Mean Koenderink Shape Index `S in [-1, 1]` on pocket-lining SAS points (`-1` = cup, `+1` = cap).
+    shape_index_mean: f64 = 0.0,
+    /// 10th percentile Koenderink Shape Index (concavity tail).
+    shape_index_p10: f64 = 0.0,
+    /// Mean Koenderink Curvedness `C >= 0` (in A^-1) on pocket-lining SAS points.
+    curvedness_mean: f64 = 0.0,
+    /// Size-normalized pocket volume `volume / protein_sasa` (A).
+    vol_norm_sasa: f64 = 0.0,
+    /// Size-normalized pocket surface area `surface_area / protein_sasa` (dimensionless).
+    area_norm_sasa: f64 = 0.0,
+    /// Total number of unique residues in the parent protein structure.
+    n_protein_res: u32 = 0,
     mouth_count: u32 = 0,
     mouth_area: f64 = 0.0,
 
@@ -111,6 +135,13 @@ pub const Context = struct {
     params: params_mod.PipelineParams,
     /// Optional 12.5 A `spatial.Grid` over `structure.atoms` accelerating 110-ray enclosure.
     ray_grid: ?*const spatial.Grid = null,
+    /// Optional total protein SASA (1.4 A probe, A^2) for size-normalized extensive metrics.
+    protein_sasa: f64 = 0.0,
+    /// Optional total residue count of the parent protein.
+    n_protein_res: u32 = 0,
+    /// Optional precomputed SAS surface + spatial grid for Koenderink Shape Index & Curvedness.
+    sas_surface: ?*const surface_mod.SasSurface = null,
+    sas_grid: ?*const spatial.AutoGrid = null,
 };
 
 // ===== Internal helpers =====
@@ -792,6 +823,7 @@ pub fn calculateBasic(
     const atoms = ctx.structure.atoms;
     var lap = timing_mod.Lap.start(timing);
     var desc: PocketDescriptors = .{};
+    desc.n_protein_res = ctx.n_protein_res;
 
     // Mouth, portal, and tunnel summaries.
     desc.mouth_count = @intCast(p.mouths.len);
@@ -1099,6 +1131,13 @@ pub fn addExpensive(
             desc.surf_vdw22 = sasa_res.sasa22.surf_total;
             desc.surface_area = sasa_res.sasa14.surf_total;
             desc.n_abpa = sasa_res.n_abpa;
+
+            const st = shape_curv.computeShapeTensor(pts);
+            desc.elongation = st.elongation;
+            desc.flatness = st.flatness;
+            desc.anisotropy = st.anisotropy;
+            const hull_area = try shape_curv.convexHullSurfaceArea(allocator, pts);
+            try finalizeShapeAndNorm(allocator, ctx, p, desc, hull_area);
         },
         .tetrahedra => |tg| {
             desc.volume = if (tg.sa_volume > 0.0) tg.sa_volume else tg.tet_volume;
@@ -1114,6 +1153,15 @@ pub fn addExpensive(
             desc.surf_vdw22 = sasa_res.sasa22.surf_total;
             desc.surface_area = if (tg.sa_area > 0.0) tg.sa_area else sasa_res.sasa14.surf_total;
             desc.n_abpa = sasa_res.n_abpa;
+
+            const lpts = try collectLiningCoords(allocator, atoms, p.lining_atoms);
+            defer allocator.free(lpts);
+            const st = shape_curv.computeShapeTensor(lpts);
+            desc.elongation = st.elongation;
+            desc.flatness = st.flatness;
+            desc.anisotropy = st.anisotropy;
+            const hull_area = try shape_curv.convexHullSurfaceArea(allocator, lpts);
+            try finalizeShapeAndNorm(allocator, ctx, p, desc, hull_area);
         },
         .voxels => |vg| {
             desc.volume = @as(f64, @floatFromInt(vg.points.len)) * vg.voxel_size * vg.voxel_size * vg.voxel_size;
@@ -1130,6 +1178,13 @@ pub fn addExpensive(
             desc.surf_vdw22 = sasa_res.sasa22.surf_total;
             desc.surface_area = sasa_res.sasa14.surf_total;
             desc.n_abpa = sasa_res.n_abpa;
+
+            const st = shape_curv.computeShapeTensor(vg.points);
+            desc.elongation = st.elongation;
+            desc.flatness = st.flatness;
+            desc.anisotropy = st.anisotropy;
+            const hull_area = try shape_curv.convexHullSurfaceArea(allocator, vg.points);
+            try finalizeShapeAndNorm(allocator, ctx, p, desc, hull_area);
         },
         .probe_points => |pg| {
             const h = if (pg.grid_spacing > 0.0) pg.grid_spacing else 1.0;
@@ -1147,8 +1202,75 @@ pub fn addExpensive(
             desc.surf_vdw22 = sasa_res.sasa22.surf_total;
             desc.surface_area = sasa_res.sasa14.surf_total;
             desc.n_abpa = sasa_res.n_abpa;
+
+            const st = shape_curv.computeShapeTensor(pg.points);
+            desc.elongation = st.elongation;
+            desc.flatness = st.flatness;
+            desc.anisotropy = st.anisotropy;
+            const hull_area = try shape_curv.convexHullSurfaceArea(allocator, pg.points);
+            try finalizeShapeAndNorm(allocator, ctx, p, desc, hull_area);
         },
     }
+}
+
+fn collectLiningCoords(allocator: std.mem.Allocator, atoms: sv.StructureView, lining_atoms: []const u32) ![][3]f64 {
+    const out = try allocator.alloc([3]f64, lining_atoms.len);
+    var k: usize = 0;
+    for (lining_atoms) |ai| {
+        if (ai < atoms.atomCount()) {
+            out[k] = atoms.pos(ai);
+            k += 1;
+        }
+    }
+    return allocator.realloc(out, k);
+}
+
+fn finalizeShapeAndNorm(
+    allocator: std.mem.Allocator,
+    ctx: Context,
+    p: candidate.PocketCandidate,
+    desc: *PocketDescriptors,
+    hull_area: f64,
+) !void {
+    desc.sphericity = shape_curv.calcSphericity(desc.volume, desc.surface_area);
+    desc.n_protein_res = ctx.n_protein_res;
+    if (ctx.protein_sasa > 1e-6) {
+        desc.vol_norm_sasa = desc.volume / ctx.protein_sasa;
+        desc.area_norm_sasa = desc.surface_area / ctx.protein_sasa;
+    }
+
+    var normal_roughness: f64 = 0.0;
+    if (ctx.sas_surface) |surf| {
+        if (surf.points.len >= 6 and p.lining_atoms.len > 0) {
+            var lining_set: std.AutoHashMapUnmanaged(u32, void) = .empty;
+            defer lining_set.deinit(allocator);
+            try lining_set.ensureTotalCapacity(allocator, @intCast(p.lining_atoms.len));
+            for (p.lining_atoms) |ai| lining_set.putAssumeCapacity(ai, {});
+
+            var sel: std.ArrayList(u32) = .empty;
+            defer sel.deinit(allocator);
+            for (surf.points, 0..) |pt, pi| {
+                if (lining_set.contains(pt.owner_atom)) {
+                    try sel.append(allocator, @intCast(pi));
+                }
+            }
+            if (sel.items.len > 0) {
+                const curv = try shape_curv.computeSasCurvatureSummary(
+                    allocator,
+                    surf.points,
+                    ctx.sas_grid,
+                    sel.items,
+                    4.5,
+                    null,
+                );
+                desc.shape_index_mean = curv.shape_index_mean;
+                desc.shape_index_p10 = curv.shape_index_p10;
+                desc.curvedness_mean = curv.curvedness_mean;
+                normal_roughness = curv.normal_roughness;
+            }
+        }
+    }
+    desc.rugosity = shape_curv.calcRugosity(desc.surface_area, hull_area, normal_roughness);
 }
 
 /// Compute expensive descriptors in parallel across `kept_indices` using

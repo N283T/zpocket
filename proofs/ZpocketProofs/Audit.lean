@@ -10,6 +10,7 @@ import ZpocketProofs.TopoField
 import ZpocketProofs.DynPocket
 import ZpocketProofs.ProbeInflate
 import ZpocketProofs.SasRank
+import ZpocketProofs.ProfileGeometry
 
 /-!
 # Axiom audit
@@ -196,3 +197,36 @@ open ZpocketProofs
 #audit SasRank.linearDecayWeight_one_of_nonpos
 #audit SasRank.linearDecayWeight_zero_of_ge
 #audit SasRank.linearDecayWeight_antitone
+
+-- 9. Multi-Physics Profile Geometry invariants (Koenderink Shape Index & Curvedness,
+--    principal-axes shape-tensor ratio bounds & scale invariance, within-protein Z-score invariance)
+#audit ProfileGeometry.shapeIndex_ge_neg_one
+#audit ProfileGeometry.shapeIndex_le_one
+#audit ProfileGeometry.shapeIndex_scale_invariant
+#audit ProfileGeometry.shapeIndex_neg_of_concave
+#audit ProfileGeometry.shapeIndex_pos_of_convex
+#audit ProfileGeometry.shapeIndex_zero_of_saddle
+#audit ProfileGeometry.shapeIndex_cup
+#audit ProfileGeometry.shapeIndex_cap
+#audit ProfileGeometry.curvedness_nonneg
+#audit ProfileGeometry.curvedness_zero_iff
+#audit ProfileGeometry.curvedness_homog
+#audit ProfileGeometry.curvedness_symm
+#audit ProfileGeometry.elongation_nonneg
+#audit ProfileGeometry.elongation_le_one
+#audit ProfileGeometry.elongation_scale_invariant
+#audit ProfileGeometry.flatness_nonneg
+#audit ProfileGeometry.flatness_le_one
+#audit ProfileGeometry.flatness_scale_invariant
+#audit ProfileGeometry.anisotropy_nonneg
+#audit ProfileGeometry.anisotropy_le_one
+#audit ProfileGeometry.anisotropy_zero_of_isotropic
+#audit ProfileGeometry.anisotropy_scale_invariant
+#audit ProfileGeometry.finMean_affine
+#audit ProfileGeometry.finVar_nonneg
+#audit ProfileGeometry.finVar_affine
+#audit ProfileGeometry.finStd_affine
+#audit ProfileGeometry.zScore_affine_invariant
+#audit ProfileGeometry.zScore_shift_invariant
+#audit ProfileGeometry.zScore_scale_invariant
+#audit ProfileGeometry.zScore_sum_zero

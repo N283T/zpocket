@@ -8,7 +8,9 @@
 //! - Per-pocket `AtomSasaLog` records writes deterministically and replays in pocket order.
 
 const std = @import("std");
-const spatial = @import("zbiokit_commons").spatial;
+const commons = @import("zbiokit_commons");
+const spatial = commons.spatial;
+const thread = commons.thread;
 const sv = @import("../model/structure_view.zig");
 const candidate = @import("../model/candidate.zig");
 const timing_mod = @import("../timing.zig");
@@ -277,6 +279,123 @@ pub fn calcLiningSasaFull(
     }
 
     return .{ .sasa14 = s14, .sasa22 = s22, .n_abpa = n_abpa };
+}
+
+/// Deterministic parallel total protein SASA (1.4 A probe, heavy atoms only) in A^2.
+/// Sums per-atom areas in canonical index order so output is bit-identical across thread counts.
+pub fn calcProteinSasa(
+    allocator: std.mem.Allocator,
+    structure: Structure,
+    n_threads: u32,
+) !f64 {
+    const n = structure.atoms.atomCount();
+    if (n == 0) return 0.0;
+
+    const areas = try allocator.alloc(f64, n);
+    defer allocator.free(areas);
+    @memset(areas, 0.0);
+
+    const Ctx = struct {
+        structure: Structure,
+        areas: []f64,
+
+        fn run(ctx: @This(), start: usize, end: usize) void {
+            const atoms = ctx.structure.atoms;
+            const sasa_atoms = ctx.structure.sasa_atoms;
+            var stack_nbrs: [256]u32 = undefined;
+
+            for (start..end) |ai| {
+                if (atoms.element[ai] == 1) continue;
+                const self = ctx.structure.self_index[ai];
+                const a = atoms.pos(ai);
+                const r_i = atoms.vdw_radius[ai] + 1.4;
+                const max_cutoff = r_i + 1.4 + 2.5;
+                const max_cut2 = max_cutoff * max_cutoff;
+
+                var nb_len: usize = 0;
+                var overflow = false;
+                if (ctx.structure.sasa_grid) |g| {
+                    if (max_cutoff <= g.reach) {
+                        if (g.neighbors(a)) |it_const| {
+                            var it = it_const;
+                            while (it.next()) |j| {
+                                if (j == self or sasa_atoms.element[j] == 1) continue;
+                                if (dist2(a, sasa_atoms.pos(j)) < max_cut2) {
+                                    if (nb_len < stack_nbrs.len) {
+                                        stack_nbrs[nb_len] = j;
+                                        nb_len += 1;
+                                    } else {
+                                        overflow = true;
+                                    }
+                                }
+                            }
+                        } else {
+                            overflow = true;
+                        }
+                    } else {
+                        overflow = true;
+                    }
+                } else {
+                    for (0..sasa_atoms.atomCount()) |j| {
+                        if (j == self or sasa_atoms.element[j] == 1) continue;
+                        if (dist2(a, sasa_atoms.pos(j)) < max_cut2) {
+                            if (nb_len < stack_nbrs.len) {
+                                stack_nbrs[nb_len] = @intCast(j);
+                                nb_len += 1;
+                            } else {
+                                overflow = true;
+                            }
+                        }
+                    }
+                }
+
+                if (!overflow) {
+                    ctx.areas[ai] = singleAtomExposedArea(a, atoms.vdw_radius[ai], 1.4, sasa_atoms, stack_nbrs[0..nb_len]);
+                } else {
+                    // Rare ultra-dense fallback: scan all atoms directly.
+                    var n_exposed: u32 = 0;
+                    for (unit_points) |u| {
+                        const t = [3]f64{ a[0] + u[0] * r_i, a[1] + u[1] * r_i, a[2] + u[2] * r_i };
+                        const buried = for (0..sasa_atoms.atomCount()) |j| {
+                            if (j == self or sasa_atoms.element[j] == 1) continue;
+                            const e = sasa_atoms.vdw_radius[j] + 1.4;
+                            if (dist2(t, sasa_atoms.pos(j)) < e * e) break true;
+                        } else false;
+                        if (!buried) n_exposed += 1;
+                    }
+                    ctx.areas[ai] = 4.0 * std.math.pi * r_i * r_i / @as(f64, n_points) * @as(f64, @floatFromInt(n_exposed));
+                }
+            }
+        }
+    };
+
+    try thread.parallelForRange(allocator, n, .{
+        .n_threads = @max(1, n_threads),
+        .min_items_per_thread = 32,
+    }, Ctx{
+        .structure = structure,
+        .areas = areas,
+    }, Ctx.run);
+
+    var total: f64 = 0.0;
+    for (areas) |a| total += a;
+    return total;
+}
+
+/// Count unique residues in `atoms` keyed by `(auth_asym_id, auth_seq_id, ins_code)`.
+pub fn countUniqueResidues(allocator: std.mem.Allocator, atoms: sv.StructureView) !u32 {
+    const Key = struct { chain: [8]u8, seq: i32, ins: u8 };
+    var seen: std.AutoHashMapUnmanaged(Key, void) = .empty;
+    defer seen.deinit(allocator);
+    for (0..atoms.atomCount()) |i| {
+        const k: Key = .{
+            .chain = candidate.ShortStr.fromSlice(atoms.auth_asym_id[i]).data,
+            .seq = atoms.auth_seq_id[i],
+            .ins = atoms.ins_code[i],
+        };
+        try seen.put(allocator, k, {});
+    }
+    return @intCast(seen.count());
 }
 
 fn singleAtomExposedArea(

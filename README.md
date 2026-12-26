@@ -233,6 +233,16 @@ geometric and scoring invariants with **0 `sorry`** and no custom axioms:
      SAS point, and cardinality upper bound for `p_i ∈ [0, 1]`.
   4. Linear-decay local chemistry weight `w(d, R) ∈ [0, 1]` bounds, boundary
      values, and distance antitonicity.
+- **`ProfileGeometry` invariants (`ProfileGeometry.lean`, 30 theorems, 0 `sorry`)**:
+  1. Koenderink Shape Index `S(k₁, k₂) ∈ [-1, 1]`, exact positive scale invariance
+     `S(c k₁, c k₂) = S(k₁, k₂)`, concavity/convexity sign (`k₁, k₂ < 0 → S < 0`),
+     and canonical spherical cup (`-1`), cap (`+1`), and saddle (`0`) landmarks.
+  2. Koenderink Curvedness `C(k₁, k₂) = √((k₁² + k₂²) / 2) ≥ 0`, zero characterization,
+     symmetry, and positive 1-homogeneity (`C(c k₁, c k₂) = c · C(k₁, k₂)`).
+  3. Principal-axes shape-tensor ratios (`elongation`, `flatness`, `anisotropy`)
+     bounded in `[0, 1]` and scale-invariant for `λ₁ ≥ λ₂ ≥ λ₃ ≥ 0`.
+  4. Within-protein Z-score exact shift & positive scale invariance (`Z(a x + b) = Z(x)`
+     for `a > 0`) and zero-sum identity (`∑ Z(x) = 0`).
 
 ## Benchmarks
 

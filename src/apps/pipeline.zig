@@ -93,15 +93,21 @@ pub fn detectSinglePocketsTimed(
     var ray_grid = try sasa.buildGridWithReach(allocator, atoms, desc_mod.enclosure_grid_reach);
     defer if (ray_grid) |*rg| rg.deinit(allocator);
 
+    const sasa_struct: sasa.Structure = .{
+        .atoms = atoms,
+        .sasa_atoms = sasa_atoms,
+        .sasa_grid = if (sasa_grid) |*g| g else null,
+        .self_index = self_idx,
+    };
+    const protein_sasa = try sasa.calcProteinSasa(allocator, sasa_struct, params.n_threads);
+    const n_protein_res = try sasa.countUniqueResidues(allocator, atoms);
+
     const desc_ctx: desc_mod.Context = .{
-        .structure = .{
-            .atoms = atoms,
-            .sasa_atoms = sasa_atoms,
-            .sasa_grid = if (sasa_grid) |*g| g else null,
-            .self_index = self_idx,
-        },
+        .structure = sasa_struct,
         .params = params,
         .ray_grid = if (ray_grid) |*rg| rg else null,
+        .protein_sasa = protein_sasa,
+        .n_protein_res = n_protein_res,
     };
     lap.mark(.atom_grid);
 

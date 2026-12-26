@@ -72,9 +72,11 @@ pub const apps = struct {
     pub const batch = @import("apps/batch.zig");
     pub const md = @import("apps/md.zig");
     pub const dyn = @import("apps/dyn.zig");
+    pub const inflate = @import("apps/inflate.zig");
 };
 
 pub const dyn = @import("dyn/root.zig");
+pub const inflate = @import("inflate/root.zig");
 
 pub const timing = @import("timing.zig");
 pub const cli = @import("cli.zig");
@@ -132,7 +134,9 @@ test {
     _ = apps.batch;
     _ = apps.md;
     _ = apps.dyn;
+    _ = apps.inflate;
     _ = dyn;
+    _ = inflate;
     _ = timing;
     _ = cli;
 }

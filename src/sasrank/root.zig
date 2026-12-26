@@ -218,7 +218,7 @@ pub fn runSasRank(
 
     // Compute unified PocketDescriptors + NRDLD zdrug druggability on ranked pockets.
     if (params.compute_descriptors and pockets.len > 0) {
-        try populateDescriptorsAndDruggability(allocator, atoms, sasa_atoms, pockets, params.n_threads);
+        try populateDescriptorsAndDruggability(allocator, atoms, sasa_atoms, pockets, &surf, params.n_threads);
     }
 
     // Per-residue profiles for CryptoBench / PocketMiner evaluation.
@@ -268,6 +268,7 @@ fn populateDescriptorsAndDruggability(
     atoms: sv.StructureView,
     sasa_atoms: sv.StructureView,
     pockets: []candidate.PocketCandidate,
+    surf: *const SasSurface,
     n_threads: u32,
 ) !void {
     var sasa_grid = try sasa.buildGridWithReach(allocator, sasa_atoms, 8.0);
@@ -279,20 +280,37 @@ fn populateDescriptorsAndDruggability(
     var ray_grid = try sasa.buildGridWithReach(allocator, atoms, desc_mod.enclosure_grid_reach);
     defer if (ray_grid) |*rg| rg.deinit(allocator);
 
+    const sasa_struct: sasa.Structure = .{
+        .atoms = atoms,
+        .sasa_atoms = sasa_atoms,
+        .sasa_grid = if (sasa_grid) |*g| g else null,
+        .self_index = self_idx,
+    };
+    const protein_sasa = try sasa.calcProteinSasa(allocator, sasa_struct, n_threads);
+    const n_protein_res = try sasa.countUniqueResidues(allocator, atoms);
+
+    var sas_grid_opt: ?commons.spatial.AutoGrid = null;
+    defer if (sas_grid_opt) |*g| g.deinit(allocator);
+    if (surf.points.len >= 6) {
+        const sc = try allocator.alloc([3]f64, surf.points.len);
+        defer allocator.free(sc);
+        for (surf.points, sc) |pt, *dst| dst.* = pt.pos();
+        sas_grid_opt = try commons.spatial.AutoGrid.init(allocator, sc, 4.6);
+    }
+
     const pipe_params: params_mod.PipelineParams = .{
         .detector = .sasrank,
         .scorer = .sasrank,
         .n_threads = n_threads,
     };
     const desc_ctx: desc_mod.Context = .{
-        .structure = .{
-            .atoms = atoms,
-            .sasa_atoms = sasa_atoms,
-            .sasa_grid = if (sasa_grid) |*g| g else null,
-            .self_index = self_idx,
-        },
+        .structure = sasa_struct,
         .params = pipe_params,
         .ray_grid = if (ray_grid) |*rg| rg else null,
+        .protein_sasa = protein_sasa,
+        .n_protein_res = n_protein_res,
+        .sas_surface = surf,
+        .sas_grid = if (sas_grid_opt) |*sg| sg else null,
     };
 
     const kept = try allocator.alloc(u32, pockets.len);

@@ -16,6 +16,23 @@
 
 ### Added
 
+- **Shape anisotropy, Koenderink curvature & multi-physics region profiling**
+  (`src/geom/shape_curvature.zig`, `src/describe/region.zig`,
+  `proofs/ZpocketProofs/ProfileGeometry.lean`):
+  - Added 3×3 symmetric Jacobi principal-axes shape ratios (`sphericity`,
+    `elongation`, `flatness`, `anisotropy`), exact Delaunay convex-hull
+    surface area & `rugosity`, Koenderink Shape Index (`shape_index_mean`,
+    `shape_index_p10`) & `curvedness_mean` via quadratic Monge-patch fits on
+    SAS points, and size-normalized extensive metrics (`vol_norm_sasa`,
+    `area_norm_sasa`, `n_protein_res`) to `PocketDescriptors`.
+  - Added `zpocket.describe.region` (`ProteinProfileContext` + `profileRegion`)
+    for ligand-anchored (4.5 / 6.0 Å), explicit-residue, or de-novo pocket
+    profiling across geometry, `ztopo.flow`/tunnels, ff14SB 4-probe energies,
+    `znma` mechanics (raw + within-protein Z-score & percentile rank),
+    `sasrank`, and `inflate`, plus boundary-free SAS point-cloud CSV/JSONL
+    exporters (`writeFgwCloudCsv`, `writeFgwCloudJsonl`) for `zot fgw`.
+  - Added 30 `#audit` Lean 4 theorems in `ProfileGeometry.lean` (173 total in
+    `ZpocketProofs`, 0 `sorry`, standard 3 axioms only).
 - **10 new non-AI pocket detection engines** alongside `alpha_sphere` (11 total):
   - `castp`: weighted alpha-complex discrete flow (`ztopo.flow`), exact
     analytical pocket/void volume, H2 persistence, and optional Voronoi

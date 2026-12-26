@@ -51,12 +51,14 @@ pub const geom = struct {
     pub const pocket_sasa = @import("geom/pocket_sasa.zig");
     pub const voxel_grid = @import("geom/voxel_grid.zig");
     pub const watershed = @import("geom/watershed.zig");
+    pub const shape_curvature = @import("geom/shape_curvature.zig");
 };
 
 pub const detectors = @import("detectors/detector.zig");
 pub const score = @import("score/scorer.zig");
 pub const describe = struct {
     pub const consensus = @import("describe/consensus.zig");
+    pub const region = @import("describe/region.zig");
 };
 
 pub const io = struct {
@@ -113,6 +115,7 @@ test {
     _ = geom.pocket_sasa;
     _ = geom.voxel_grid;
     _ = geom.watershed;
+    _ = geom.shape_curvature;
     _ = detectors;
     _ = detectors.alpha_sphere;
     _ = detectors.castp;
@@ -127,6 +130,7 @@ test {
     _ = score.autosite;
     _ = score.topofield;
     _ = describe.consensus;
+    _ = describe.region;
     _ = io.loader;
     _ = io.json;
     _ = io.table;

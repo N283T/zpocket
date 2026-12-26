@@ -112,6 +112,17 @@ Built on `zbiokit-commons@v0.11.2`:
   - `zpocket md`: Full MD trajectory pocket detection on XTC, TRR, DCD, and NetCDF
     (`.nc`/`.ncdf`) trajectories (with PDB/mmCIF/BCIF/GRO topology) or frame lists
     (`--list`), supporting `--stride`, `--start`, `--end`, JSONL, CSV, and Parquet.
+- **Shape Anisotropy, Koenderink Curvature & Multi-Physics Region Profiling (`geom/shape_curvature.zig`, `describe/region.zig`)**:
+  - Extended `PocketDescriptors` with 3×3 symmetric Jacobi principal-axes shape ratios
+    (`sphericity`, `elongation`, `flatness`, `anisotropy`), exact Delaunay convex-hull
+    surface area & `rugosity`, Koenderink Shape Index (`shape_index_mean`, `shape_index_p10`)
+    & `curvedness_mean` via weighted quadratic Monge-patch fits on SAS points, and
+    size-normalized extensive metrics (`vol_norm_sasa`, `area_norm_sasa`, `n_protein_res`).
+  - `zpocket.describe.region`: Shared per-protein `ProteinProfileContext` + `profileRegion`
+    for ligand-anchored (4.5 / 6.0 Å), explicit-residue, or de-novo pocket profiling across
+    geometry, `ztopo.flow`/tunnels, ff14SB 4-probe energies, `znma` mechanics (raw +
+    within-protein Z-score & percentile rank), `sasrank`, and `inflate`, plus boundary-free
+    SAS point-cloud CSV/JSONL export (`writeFgwCloudCsv` / `writeFgwCloudJsonl`) for `zot fgw`.
 - **Volumetric Maps (`-e` / `-y` / `--energy-dir`)**: Per-pocket LJ 12-6 VdW and
   sigmoidal-dielectric electrostatic grids (8.5 Å `AutoGrid` cutoff, built-in
   AMBER ff14SB charges or explicit `-y <prmtop>`) exported as MRC2014 (`.mrc`) and
@@ -233,6 +244,16 @@ geometric and scoring invariants with **0 `sorry`** and no custom axioms:
      SAS point, and cardinality upper bound for `p_i ∈ [0, 1]`.
   4. Linear-decay local chemistry weight `w(d, R) ∈ [0, 1]` bounds, boundary
      values, and distance antitonicity.
+- **`ProfileGeometry` invariants (`ProfileGeometry.lean`, 30 `#audit` theorems, 173 total in `ZpocketProofs`, 0 `sorry`)**:
+  1. Koenderink Shape Index `S(k₁, k₂) ∈ [-1, 1]`, exact positive scale invariance
+     `S(c k₁, c k₂) = S(k₁, k₂)`, concavity/convexity sign (`k₁, k₂ < 0 → S < 0`),
+     and canonical spherical cup (`-1`), cap (`+1`), and saddle (`0`) landmarks.
+  2. Koenderink Curvedness `C(k₁, k₂) = √((k₁² + k₂²) / 2) ≥ 0`, zero characterization,
+     symmetry, and positive 1-homogeneity (`C(c k₁, c k₂) = c · C(k₁, k₂)`).
+  3. Principal-axes shape-tensor ratios (`elongation`, `flatness`, `anisotropy`)
+     bounded in `[0, 1]` and scale-invariant for `λ₁ ≥ λ₂ ≥ λ₃ ≥ 0`.
+  4. Within-protein Z-score exact shift & positive scale invariance (`Z(a x + b) = Z(x)`
+     for `a > 0`) and zero-sum identity (`∑ Z(x) = 0`).
 
 ## Benchmarks
 

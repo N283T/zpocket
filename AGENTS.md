@@ -27,7 +27,7 @@ Any change that alters detection or scoring outputs requires a unit test and a
   `PipelineParams` & `defaultScorerForDetector`.
 - `src/detectors/`: `detector.zig` dispatch across `alpha_sphere`, `castp`,
   `grid_ray` (`ligsite`, `pocketpicker`), `dual_probe` (`ghecom`, `kvfinder`),
-  `energy_probe` (`autosite`, `sitemap`, `qsitefinder`), and `topofield`.
+  `energy_probe` (`autosite`, `sitemap`, `qsitefinder`), `topofield`, and `sasrank`.
 - `src/describe/consensus.zig`: orthogonal non-percolating panel
   (`alpha_sphere`, `castp`, `sitemap`, `topofield`), non-chaining greedy anchor
   clustering (`<= 4.0 Å` or residue Jaccard `>= 0.35`, max 1 pocket/detector/cluster),
@@ -45,7 +45,14 @@ Any change that alters detection or scoring outputs requires a unit test and a
   `table.zig` (CSV/Snappy Parquet), `struct_out.zig` (compact mmCIF/BCIF),
   `volume_out.zig` (MRC2014/OpenDX), `adapters.zig` (Vina/Boltz-2/MolViewSpec).
 - `src/apps/`: `pipeline.zig`, `batch.zig` (LPT + `OrderedEmitter`), `md.zig`
-  (XTC/TRR/DCD/NetCDF), `dyn.zig` (`zpocket dyn` CLI), `inflate.zig` (`zpocket inflate` CLI + JSON/JSONL/Parquet/MRC/DX/opened-mmCIF/Vina/Boltz exporters).
+  (XTC/TRR/DCD/NetCDF), `dyn.zig` (`zpocket dyn` CLI), `inflate.zig` (`zpocket inflate` CLI + JSON/JSONL/Parquet/MRC/DX/opened-mmCIF/Vina/Boltz exporters), `sasrank.zig` (`zpocket sasrank` CLI + JSON/JSONL/CSV/Parquet/mmCIF/BCIF/Vina/Boltz/MVSJ + `--dump-features`).
+- `src/sasrank/`: `root.zig`, `surface.zig` (deterministic parallel Fibonacci SAS
+  generator), `features.zig` (40 local chemical/energy/optional-physics features +
+  `ZSRK` v1 binary/JSONL exporter), `gbdt.zig` (flat-array GBDT + runtime JSON
+  loader with exact `floorToF32` split parity), `cluster.zig` (Lean-proven
+  `spatial.Grid` single-linkage clustering, P2Rank `sum(p_i²)` scoring,
+  `ResidueSasRankProfile`), `models.zig` (embedded zero-leakage LightGBM weights:
+  `ligand_model`, `cryptic_static_model`, `cryptic_physics_model`).
 - `src/inflate/`: `root.zig`, `seeds.zig` (subsurface `r ∈ [2.0, 4.5] Å` micro-void
   seeding + exact 42-ray analytic enclosure), `rotamer_gate.zig` (Zero-MD Top8000
   14-gatekeeper Rodrigues χ1/χ2 opener, `< 1e-12 Å` bond preservation), `engine.zig`
@@ -79,8 +86,8 @@ Any change that alters detection or scoring outputs requires a unit test and a
     druggability (`zdrug`).
   - `defaultScorerForDetector` (`src/model/params.zig`, exposed via
     `scorer.resolveScorer`) maps `kvfinder -> .geometric`, `sitemap -> .sitemap`,
-    and all other detectors -> `.calibrated`. Explicit `--scorer` always overrides
-    `auto`.
+    `sasrank -> .sasrank`, and all other detectors -> `.calibrated`. Explicit
+    `--scorer` always overrides `auto`.
   - `consensus.zig` always scores panel members with `.calibrated` so all member
     votes share a `[0, 1]` probability scale.
   - `score/fpocket.zig` retains `fpocket_sasa_calibration = 0.5` to match legacy
@@ -113,6 +120,12 @@ Any change that alters detection or scoring outputs requires a unit test and a
     Rodrigues dihedral dot/distance/axis-bond invariance, thermodynamic cavitation
     score monotonicity/antitonicity, Fast-DPA & rigidity CV bounds, and logistic
     sigmoid `(0, 1)` bounds & monotonicity.
+  - `SASRank` (`sasrank/{surface,features,gbdt,cluster}.zig`) relies on the 21
+    theorems in `proofs/ZpocketProofs/SasRank.lean` (0 `sorry`): flat-array GBDT
+    bounded traversal termination & leaf range bounds, ensemble sum bounds,
+    logistic sigmoid `(0, 1)` strict monotonicity, P2Rank squared-probability
+    cluster score non-negativity & strict monotonicity, and linear-decay weight
+    `[0, 1]` bounds & antitonicity.
 
 ## Gotchas
 

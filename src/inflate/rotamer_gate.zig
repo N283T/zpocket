@@ -660,7 +660,7 @@ pub fn rotateGatekeeperSidechain(
 
 /// Softened repulsive Lennard-Jones 12-6 steric clash energy (kcal/mol) for a sidechain
 /// conformation against rigid rest-of-protein heavy atoms.
-fn computeSidechainStericEnergy(
+pub fn computeSidechainStericEnergy(
     atoms: sv.StructureView,
     res_idx: usize,
     sc_atoms: []const u32,

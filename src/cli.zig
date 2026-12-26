@@ -4,11 +4,11 @@ const std = @import("std");
 const params_mod = @import("model/params.zig");
 
 pub fn parseDetector(s: []const u8) params_mod.DetectorKind {
-    return params_mod.DetectorKind.fromString(s) orelse fatal("unknown --method (expected alpha_sphere, castp, ligsite, pocketpicker, ghecom, kvfinder, autosite, sitemap, qsitefinder, topofield, consensus)");
+    return params_mod.DetectorKind.fromString(s) orelse fatal("unknown --method (expected alpha_sphere, castp, ligsite, pocketpicker, ghecom, kvfinder, autosite, sitemap, qsitefinder, topofield, sasrank, consensus)");
 }
 
 pub fn parseScorer(s: []const u8) params_mod.ScorerKind {
-    return params_mod.ScorerKind.fromString(s) orelse fatal("unknown --scorer (expected auto, calibrated, zscore, fpocket, geometric, druggability, energy, sitemap, autosite, topofield)");
+    return params_mod.ScorerKind.fromString(s) orelse fatal("unknown --scorer (expected auto, calibrated, zscore, fpocket, geometric, druggability, energy, sitemap, autosite, topofield, sasrank)");
 }
 
 /// True if the `--scorer` argument requests automatic default selection (`auto`).

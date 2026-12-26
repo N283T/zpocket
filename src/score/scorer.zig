@@ -44,6 +44,21 @@ pub fn scorePocketsWithParams(
         .sitemap => sitemap.scorePockets(pockets),
         .autosite => autosite.scorePockets(pockets),
         .topofield => try topofield.scorePockets(allocator, pockets, params.topofield),
+        .sasrank => scoreSasRank(pockets),
+    }
+}
+
+/// SASRank native scorer: preserves the P2Rank squared-probability cluster sum `p.score = sum(p_i^2)`
+/// while assigning NRDLD calibrated `zdrug` druggability probabilities.
+fn scoreSasRank(pockets: []candidate.PocketCandidate) void {
+    const zdrug_mdl = calibrated.zdrugModelForDetector(.sasrank);
+    for (pockets) |*p| {
+        if (p.descriptors != null) {
+            const x = calibrated.extractFeatures(p.*);
+            p.drug_score = zdrug_mdl.probability(x);
+        } else {
+            p.drug_score = 0.0;
+        }
     }
 }
 

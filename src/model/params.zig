@@ -17,6 +17,7 @@ pub const DetectorKind = enum {
     pocketpicker,
     ghecom,
     kvfinder,
+    sasrank,
     consensus,
 
     pub fn name(self: DetectorKind) []const u8 {
@@ -34,6 +35,7 @@ pub const DetectorKind = enum {
             .pocketpicker => "pocketpicker",
             .ghecom => "ghecom",
             .kvfinder => "kvfinder",
+            .sasrank => "sasrank",
             .consensus => "consensus",
         };
     }
@@ -52,6 +54,7 @@ pub const DetectorKind = enum {
         if (std.ascii.eqlIgnoreCase(s, "sitemap") or std.ascii.eqlIgnoreCase(s, "site-map") or std.ascii.eqlIgnoreCase(s, "site_map")) return .sitemap;
         if (std.ascii.eqlIgnoreCase(s, "qsitefinder") or std.ascii.eqlIgnoreCase(s, "q-sitefinder") or std.ascii.eqlIgnoreCase(s, "q_sitefinder")) return .qsitefinder;
         if (std.ascii.eqlIgnoreCase(s, "topofield") or std.ascii.eqlIgnoreCase(s, "topo-field") or std.ascii.eqlIgnoreCase(s, "topo_field")) return .topofield;
+        if (std.ascii.eqlIgnoreCase(s, "sasrank") or std.ascii.eqlIgnoreCase(s, "sas-rank") or std.ascii.eqlIgnoreCase(s, "sas_rank")) return .sasrank;
         if (std.ascii.eqlIgnoreCase(s, "consensus")) return .consensus;
         return null;
     }
@@ -67,6 +70,7 @@ pub const ScorerKind = enum {
     sitemap,
     autosite,
     topofield,
+    sasrank,
 
     pub fn name(self: ScorerKind) []const u8 {
         return switch (self) {
@@ -78,6 +82,7 @@ pub const ScorerKind = enum {
             .sitemap => "sitemap",
             .autosite => "autosite",
             .topofield => "topofield",
+            .sasrank => "sasrank",
         };
     }
 
@@ -90,6 +95,7 @@ pub const ScorerKind = enum {
         if (std.ascii.eqlIgnoreCase(s, "sitemap") or std.ascii.eqlIgnoreCase(s, "site-map") or std.ascii.eqlIgnoreCase(s, "sitescore") or std.ascii.eqlIgnoreCase(s, "dscore")) return .sitemap;
         if (std.ascii.eqlIgnoreCase(s, "autosite") or std.ascii.eqlIgnoreCase(s, "auto-site") or std.ascii.eqlIgnoreCase(s, "auto_site")) return .autosite;
         if (std.ascii.eqlIgnoreCase(s, "topofield") or std.ascii.eqlIgnoreCase(s, "topo-field") or std.ascii.eqlIgnoreCase(s, "topo_field")) return .topofield;
+        if (std.ascii.eqlIgnoreCase(s, "sasrank") or std.ascii.eqlIgnoreCase(s, "sas-rank") or std.ascii.eqlIgnoreCase(s, "sas_rank")) return .sasrank;
         return null;
     }
 };
@@ -111,6 +117,7 @@ pub fn defaultScorerForDetector(detector: DetectorKind) ScorerKind {
     return switch (detector) {
         .kvfinder => .geometric,
         .sitemap => .sitemap,
+        .sasrank => .sasrank,
         else => .calibrated,
     };
 }
@@ -457,6 +464,31 @@ pub const ConsensusParams = struct {
     }
 };
 
+/// Parameters controlling Engine 7 (`SASRank`: P2Rank-inspired SAS-point + GBDT detector).
+pub const SasRankParams = struct {
+    profile: enum { ligand, cryptic } = .ligand,
+    enable_physics: bool = false,
+    probe_radius: f64 = 1.4,
+    points_per_atom: u32 = 24,
+    point_threshold: ?f64 = null,
+    cluster_distance: f64 = 3.0,
+    min_cluster_points: u32 = 3,
+    lining_distance: f64 = 4.0,
+
+    pub const ValidationError = error{InvalidParams};
+
+    pub fn validate(self: SasRankParams) ValidationError!void {
+        if (!std.math.isFinite(self.probe_radius) or self.probe_radius < 0.0) return error.InvalidParams;
+        if (self.points_per_atom == 0 or self.points_per_atom > 4096) return error.InvalidParams;
+        if (self.point_threshold) |pt| {
+            if (!std.math.isFinite(pt) or pt < 0.0 or pt > 1.0) return error.InvalidParams;
+        }
+        if (!std.math.isFinite(self.cluster_distance) or self.cluster_distance <= 0.0) return error.InvalidParams;
+        if (self.min_cluster_points == 0) return error.InvalidParams;
+        if (!std.math.isFinite(self.lining_distance) or self.lining_distance <= 0.0) return error.InvalidParams;
+    }
+};
+
 /// Top-level pipeline parameters.
 pub const PipelineParams = struct {
     detector: DetectorKind = .alpha_sphere,
@@ -469,6 +501,7 @@ pub const PipelineParams = struct {
     kvfinder: KvFinderParams = .{},
     energy_probe: EnergyProbeParams = .{},
     topofield: TopoFieldParams = .{},
+    sasrank: SasRankParams = .{},
     consensus: ConsensusParams = .{},
     /// Worker threads for per-pocket descriptors & energy grids (1 = sequential).
     n_threads: u32 = 1,
@@ -486,6 +519,7 @@ pub const PipelineParams = struct {
         try self.kvfinder.validate();
         try self.energy_probe.validate();
         try self.topofield.validate();
+        try self.sasrank.validate();
         try self.consensus.validate();
         if (self.n_threads == 0) return error.InvalidParams;
     }

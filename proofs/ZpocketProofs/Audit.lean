@@ -9,6 +9,7 @@ import ZpocketProofs.Queries
 import ZpocketProofs.TopoField
 import ZpocketProofs.DynPocket
 import ZpocketProofs.ProbeInflate
+import ZpocketProofs.SasRank
 
 /-!
 # Axiom audit
@@ -171,3 +172,27 @@ open ZpocketProofs
 #audit ProbeInflate.logisticSigmoid_pos
 #audit ProbeInflate.logisticSigmoid_lt_one
 #audit ProbeInflate.logisticSigmoid_mono
+
+-- 8. SASRank invariants (GBDT bounded traversal & range bounds, sigmoid strict monotonicity,
+--    P2Rank squared-probability cluster score monotonicity, linear-decay weight bounds)
+#audit SasRank.evalTree_ge_min
+#audit SasRank.evalTree_le_max
+#audit SasRank.evalFlat_reaches_leaf
+#audit SasRank.evalFlat_mem_range
+#audit SasRank.evalEnsemble_ge_min
+#audit SasRank.evalEnsemble_le_max
+#audit SasRank.logisticSigmoid_pos
+#audit SasRank.logisticSigmoid_lt_one
+#audit SasRank.logisticSigmoid_zero
+#audit SasRank.logisticSigmoid_strictMono
+#audit SasRank.logisticSigmoid_mono
+#audit SasRank.clusterScore_nonneg
+#audit SasRank.clusterScore_empty
+#audit SasRank.clusterScore_mono_subset
+#audit SasRank.clusterScore_insert_gt
+#audit SasRank.clusterScore_le_card
+#audit SasRank.linearDecayWeight_nonneg
+#audit SasRank.linearDecayWeight_le_one
+#audit SasRank.linearDecayWeight_one_of_nonpos
+#audit SasRank.linearDecayWeight_zero_of_ge
+#audit SasRank.linearDecayWeight_antitone

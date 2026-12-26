@@ -168,3 +168,6 @@ open ZpocketProofs
 #audit ProbeInflate.fastDpaEntropy_zero_of_zero_stiffening
 #audit ProbeInflate.rigidityCV_nonneg
 #audit ProbeInflate.rigidityCV_zero_of_uniform
+#audit ProbeInflate.logisticSigmoid_pos
+#audit ProbeInflate.logisticSigmoid_lt_one
+#audit ProbeInflate.logisticSigmoid_mono

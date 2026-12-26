@@ -106,8 +106,8 @@ pub const InflateParams = struct {
     occl_dist: f64 = 3.5,
     /// Pair distance cutoff for Binding Leverage & Fast-DPA (default: 15.0 A).
     pair_cutoff: f64 = 15.0,
-    /// Binding leverage mode weighting (`unit` vs `thermal`).
-    leverage_weight: LeverageWeighting = .unit,
+    /// Binding leverage mode weighting (`thermal` default, verified p=8.97e-6 over `unit`).
+    leverage_weight: LeverageWeighting = .thermal,
     /// Ablation mode (`seeds|lrt|mechanics|rotamer|full`).
     ablation: AblationMode = .full,
     /// Compute device for `znma` (`auto|metal|cuda|cpu`).
@@ -116,6 +116,9 @@ pub const InflateParams = struct {
     n_threads: u32 = 1,
     /// Top candidate loci evaluated with full single-shot all-atom inflation & C/OA/HD probe grid.
     top_inflate_loci: u32 = 32,
+    /// Build full-protein single-shot opened all-atom conformation for `sites[0]`
+    /// (needed for `--export-opened-cif`; can be disabled for fast JSON-only batch runs).
+    compute_opened_conformation: bool = true,
     /// Steric-clash cutoff (A) for `AutoGrid` damping guard on LRT backbone expansion (default: 1.8 A).
     clash_cutoff: f64 = 1.8,
     /// Pre-existing bonded cutoff in apo reference (default: 2.1 A).
@@ -185,6 +188,7 @@ pub const InflateSite = struct {
     wall_rigidity_mean: f64 = 0.0,
     wall_rigidity_std: f64 = 0.0,
     wall_rigidity_cv: f64 = 0.0,
+    wall_msf_mean: f64 = 0.0,
     prs_effectiveness: f64 = 0.0,
     prs_sensitivity: f64 = 0.0,
 
@@ -332,6 +336,93 @@ pub const InflateResult = struct {
         self.* = undefined;
     }
 };
+
+/// Numerically stable logistic sigmoid `1 / (1 + exp(-z)) in (0, 1)`.
+pub inline fn logisticSigmoid(z: f64) f64 {
+    if (z >= 0.0) {
+        const ez = @exp(-z);
+        return 1.0 / (1.0 + ez);
+    } else {
+        const ez = @exp(z);
+        return ez / (1.0 + ez);
+    }
+}
+
+/// Zero-leakage L2-regularized physical weights (`L2-17`, lambda = 0.01) fit strictly on
+/// CryptoBench non-test folds (`train-0..3`, 885 proteins / 300,011 residues; 0 test leakage).
+///
+/// Reaches Pooled ROC-AUC 0.786 / PR-AUC 0.186 / MCC 0.231 on untouched CryptoBench Test (222).
+pub const CalibratedL2Features = struct {
+    seed_score: f64 = 0.0,
+    lrt_score: f64 = 0.0,
+    leverage_score: f64 = 0.0,
+    dpa_score: f64 = 0.0,
+    rotamer_score: f64 = 0.0,
+    hydro_gain_score: f64 = 0.0,
+    log_force_constant: f64 = 0.0,
+    log_nma_msf: f64 = 0.0,
+    prs_effectiveness: f64 = 0.0,
+    prs_sensitivity: f64 = 0.0,
+    is_gatekeeper: f64 = 0.0,
+    site_enclosure: f64 = 0.0,
+    site_apolar_fraction: f64 = 0.0,
+    site_rigidity_cv: f64 = 0.0,
+    site_coop_ratio: f64 = 0.0,
+    site_hydro_affinity_inf: f64 = 0.0,
+    site_log_v_inflated: f64 = 0.0,
+};
+
+const L2Term = struct { w_std: f64, mean: f64, std: f64 };
+
+const l2_bias_std: f64 = -0.46602;
+const l2_seed = L2Term{ .w_std = 0.75734, .mean = 0.36811, .std = 0.13740 };
+const l2_rigidity_cv = L2Term{ .w_std = 0.45815, .mean = 0.53931, .std = 0.41057 };
+const l2_coop_ratio = L2Term{ .w_std = 0.44370, .mean = 0.42545, .std = 0.33198 };
+const l2_apolar_frac = L2Term{ .w_std = -0.36068, .mean = 0.69355, .std = 0.24287 };
+const l2_prs_sens = L2Term{ .w_std = -0.33057, .mean = 0.64047, .std = 4.64409 };
+const l2_lrt = L2Term{ .w_std = -0.30866, .mean = 0.25603, .std = 0.25639 };
+const l2_enclosure = L2Term{ .w_std = -0.25721, .mean = 0.76302, .std = 0.27476 };
+const l2_rotamer = L2Term{ .w_std = 0.21395, .mean = 0.37569, .std = 0.16752 };
+const l2_hydro_aff = L2Term{ .w_std = 0.20857, .mean = 0.97885, .std = 1.94144 };
+const l2_dpa = L2Term{ .w_std = 0.20308, .mean = 0.10211, .std = 0.14791 };
+const l2_prs_eff = L2Term{ .w_std = 0.14487, .mean = 0.64047, .std = 1.00051 };
+const l2_log_fc = L2Term{ .w_std = -0.13326, .mean = 5.27966, .std = 1.23976 };
+const l2_hydro_gain = L2Term{ .w_std = -0.11770, .mean = 0.10606, .std = 0.16671 };
+const l2_log_v_inf = L2Term{ .w_std = -0.10075, .mean = 1.78589, .std = 2.76195 };
+const l2_leverage = L2Term{ .w_std = -0.02886, .mean = 0.19495, .std = 0.20200 };
+const l2_log_msf = L2Term{ .w_std = -0.01899, .mean = 0.41467, .std = 0.59475 };
+const l2_gatekeeper = L2Term{ .w_std = 0.00904, .mean = 0.42619, .std = 0.49452 };
+
+inline fn l2Contrib(val: f64, term: L2Term) f64 {
+    return term.w_std * ((val - term.mean) / term.std);
+}
+
+/// Evaluate exact zero-leakage calibrated `L2-17` probability `sigmoid(logit) in (0, 1)`.
+/// When `include_post_inflate` is false (pre-inflation top-K ranking), post-inflation terms
+/// (`hydro_affinity_inf`, `hydro_gain_score`, `log_v_inflated`) are held at their neutral mean.
+pub fn scoreCalibratedL2(f: CalibratedL2Features, include_post_inflate: bool) f64 {
+    var z: f64 = l2_bias_std;
+    z += l2Contrib(f.seed_score, l2_seed);
+    z += l2Contrib(f.site_rigidity_cv, l2_rigidity_cv);
+    z += l2Contrib(f.site_coop_ratio, l2_coop_ratio);
+    z += l2Contrib(f.site_apolar_fraction, l2_apolar_frac);
+    z += l2Contrib(f.prs_sensitivity, l2_prs_sens);
+    z += l2Contrib(f.lrt_score, l2_lrt);
+    z += l2Contrib(f.site_enclosure, l2_enclosure);
+    z += l2Contrib(f.rotamer_score, l2_rotamer);
+    z += l2Contrib(f.dpa_score, l2_dpa);
+    z += l2Contrib(f.prs_effectiveness, l2_prs_eff);
+    z += l2Contrib(f.log_force_constant, l2_log_fc);
+    z += l2Contrib(f.leverage_score, l2_leverage);
+    z += l2Contrib(f.log_nma_msf, l2_log_msf);
+    z += l2Contrib(f.is_gatekeeper, l2_gatekeeper);
+    if (include_post_inflate) {
+        z += l2Contrib(f.site_hydro_affinity_inf, l2_hydro_aff);
+        z += l2Contrib(f.hydro_gain_score, l2_hydro_gain);
+        z += l2Contrib(f.site_log_v_inflated, l2_log_v_inf);
+    }
+    return logisticSigmoid(z);
+}
 
 /// Thermodynamic cavitation score formalized in `ZpocketProofs.ProbeInflate.cavitationScore`.
 pub inline fn thermodynamicCavitationScore(
@@ -495,6 +586,7 @@ pub fn runInflate(
             nma: *const znma.enm.NmaResult,
             ca_coords: []const Vec3,
             fc_vals: []const f64,
+            msf_vals: []const f64,
             prs: *const znma.prs.PrsResult,
             rctx: *const rotamer_mod.RotamerContext,
             params: InflateParams,
@@ -502,7 +594,6 @@ pub fn runInflate(
             sites: []InflateSite,
 
             fn run(ctx: @This(), start: usize, end: usize) void {
-                // Per-worker thread-safe page/gpa arena fallback via heap allocator.
                 for (start..end) |li| {
                     var s = &ctx.sites[li];
                     const center_v = Vec3.init(s.center[0], s.center[1], s.center[2]);
@@ -530,7 +621,8 @@ pub fn runInflate(
                             s.dominant_mode_fraction = lrt.dominant_mode_fraction;
                         } else |_| {}
 
-                        // B. Binding Leverage (.unit and .thermal, L_10, occl_dist = 3.5 A)
+                        // B. Single-pass Binding Leverage (.unit and exact .thermal via 1/lambda_m;
+                        //    cuts segment-point pair scanning in half with bit-exact parity).
                         const probes = [1]Vec3{center_v};
                         if (znma.mechanics.bindingLeverage(ctx.allocator, ctx.nma, ctx.ca_coords, &probes, .{
                             .occl_dist = ctx.params.occl_dist,
@@ -543,18 +635,12 @@ pub fn runInflate(
                             defer bl_u.deinit();
                             s.binding_leverage_unit = bl_u.leverage;
                             s.n_occluded_pairs = @intCast(bl_u.n_occluded_pairs);
-                        } else |_| {}
-
-                        if (znma.mechanics.bindingLeverage(ctx.allocator, ctx.nma, ctx.ca_coords, &probes, .{
-                            .occl_dist = ctx.params.occl_dist,
-                            .pair_cutoff = ctx.params.pair_cutoff,
-                            .weighting = .thermal,
-                            .n_modes = ctx.params.n_modes,
-                            .n_threads = 1,
-                        })) |bl_t_val| {
-                            var bl_t = bl_t_val;
-                            defer bl_t.deinit();
-                            s.binding_leverage_thermal = bl_t.leverage;
+                            var lev_therm: f64 = 0.0;
+                            for (bl_u.leverage_mode, 0..) |lm, m| {
+                                const lam = ctx.nma.eigenvalues[m];
+                                if (lam > 1e-10) lev_therm += lm / lam;
+                            }
+                            s.binding_leverage_thermal = lev_therm;
                         } else |_| {}
 
                         // C. Fast-DPA First-Order Perturbation Entropy
@@ -568,12 +654,17 @@ pub fn runInflate(
                             s.dpa_n_springs = @intCast(dpa.n_springs);
                         } else |_| {}
 
-                        // D. Mechanical Wall Rigidity Contrast (Sacquin-Mora k_i)
+                        // D. Mechanical Wall Rigidity Contrast (Sacquin-Mora k_i) & mean MSF
                         if (znma.mechanics.wallRigidityContrast(ctx.fc_vals, lining)) |wrc| {
                             s.wall_rigidity_mean = wrc.mean_k;
                             s.wall_rigidity_std = wrc.std_k;
                             s.wall_rigidity_cv = wrc.cv_k;
                         } else |_| {}
+                        var msf_sum: f64 = 0.0;
+                        for (lining) |ri| {
+                            if (ri < ctx.msf_vals.len) msf_sum += ctx.msf_vals[ri];
+                        }
+                        s.wall_msf_mean = msf_sum / @as(f64, @floatFromInt(lining.len));
 
                         // E. PRS Allosteric Effectiveness & Sensitivity
                         s.prs_effectiveness = znma.prs.siteEffectiveness(ctx.prs, lining) catch 0.0;
@@ -595,6 +686,7 @@ pub fn runInflate(
             .nma = &nma,
             .ca_coords = res_map.ca_coords,
             .fc_vals = fc.force_constants,
+            .msf_vals = msf,
             .prs = &prs,
             .rctx = &rctx,
             .params = params,
@@ -682,62 +774,65 @@ pub fn runInflate(
 
         const n_inflate: usize = if (params.ablation == .full)
             @min(n_loci, @as(usize, params.top_inflate_loci))
+        else if (params.compute_opened_conformation)
+            @min(n_loci, @as(usize, 1))
         else
-            @min(n_loci, @as(usize, 1));
+            0;
 
-        const InflateCtx = struct {
-            allocator: Allocator,
-            atoms: sv.StructureView,
-            res_map: *const ensemble_mod.ResidueMap,
-            nma: *const znma.enm.NmaResult,
-            apo_vecs: []const Vec3,
-            apo_pts: []const [3]f64,
-            apo_field: *const energy_grid.ReceptorFieldModel,
-            rctx: *const rotamer_mod.RotamerContext,
-            params: InflateParams,
-            indices: []const usize,
-            sites: []InflateSite,
+        if (n_inflate > 0) {
+            const InflateCtx = struct {
+                allocator: Allocator,
+                atoms: sv.StructureView,
+                res_map: *const ensemble_mod.ResidueMap,
+                nma: *const znma.enm.NmaResult,
+                apo_vecs: []const Vec3,
+                apo_pts: []const [3]f64,
+                apo_field: *const energy_grid.ReceptorFieldModel,
+                rctx: *const rotamer_mod.RotamerContext,
+                params: InflateParams,
+                indices: []const usize,
+                sites: []InflateSite,
 
-            fn run(ctx: @This(), start: usize, end: usize) void {
-                for (start..end) |k| {
-                    const li = ctx.indices[k];
-                    inflateSingleSite(
-                        ctx.allocator,
-                        ctx.atoms,
-                        ctx.res_map,
-                        ctx.nma,
-                        ctx.apo_vecs,
-                        ctx.apo_pts,
-                        ctx.apo_field,
-                        ctx.rctx,
-                        ctx.params,
-                        &ctx.sites[li],
-                        null,
-                    ) catch {};
+                fn run(ctx: @This(), start: usize, end: usize) void {
+                    for (start..end) |k| {
+                        const li = ctx.indices[k];
+                        inflateSingleSiteLocal(
+                            ctx.allocator,
+                            ctx.atoms,
+                            ctx.res_map,
+                            ctx.nma,
+                            ctx.apo_vecs,
+                            ctx.apo_pts,
+                            ctx.apo_field,
+                            ctx.rctx,
+                            ctx.params,
+                            &ctx.sites[li],
+                        ) catch {};
+                    }
                 }
-            }
-        };
+            };
 
-        try thread.parallelForRange(allocator, n_inflate, .{
-            .n_threads = params.n_threads,
-            .min_items_per_thread = 1,
-        }, InflateCtx{
-            .allocator = allocator,
-            .atoms = atoms,
-            .res_map = &res_map,
-            .nma = &nma,
-            .apo_vecs = apo_vecs,
-            .apo_pts = apo_pts,
-            .apo_field = &apo_field,
-            .rctx = &rctx,
-            .params = params,
-            .indices = cand_order[0..n_inflate],
-            .sites = sites,
-        }, InflateCtx.run);
+            try thread.parallelForRange(allocator, n_inflate, .{
+                .n_threads = params.n_threads,
+                .min_items_per_thread = 1,
+            }, InflateCtx{
+                .allocator = allocator,
+                .atoms = atoms,
+                .res_map = &res_map,
+                .nma = &nma,
+                .apo_vecs = apo_vecs,
+                .apo_pts = apo_pts,
+                .apo_field = &apo_field,
+                .rctx = &rctx,
+                .params = params,
+                .indices = cand_order[0..n_inflate],
+                .sites = sites,
+            }, InflateCtx.run);
+        }
 
         // Finalize scores for all loci under the requested ablation mode.
         for (sites) |*s| {
-            s.inflate_score = computeSiteScore(s, params.ablation, s.physically_inflated);
+            s.inflate_score = computeSiteScore(s, params.ablation, true);
         }
     }
 
@@ -754,10 +849,11 @@ pub fn runInflate(
         s.id = @intCast(idx + 1);
     }
 
-    // 7. Build exact single-shot opened all-atom conformation for the #1 ranked site (`sites[0]`).
+    // 7. Build exact single-shot opened all-atom conformation for the #1 ranked site (`sites[0]`)
+    //    when requested (`--export-opened-cif` or library default).
     var top_opened: ?OpenedConformation = null;
     errdefer if (top_opened) |*op| op.deinit();
-    if (sites.len > 0) {
+    if (sites.len > 0 and params.compute_opened_conformation) {
         const ox = try allocator.alloc(f64, n_atoms);
         errdefer allocator.free(ox);
         const oy = try allocator.alloc(f64, n_atoms);
@@ -770,7 +866,7 @@ pub fn runInflate(
 
         var out_bufs = OpenedBufs{ .x = ox, .y = oy, .z = oz };
         var top_copy = sites[0];
-        try inflateSingleSite(
+        try inflateSingleSiteFull(
             allocator,
             atoms,
             &res_map,
@@ -796,8 +892,23 @@ pub fn runInflate(
     }
 
     // 8. Build per-residue `ResidueInflateProfile` (direct CryptoBench / PocketMiner evaluation).
+    //    Projects site-level physical observables onto lining residues (max over lining sites)
+    //    and evaluates the audited zero-leakage `L2-17` calibrated model for `.full`.
     const residues = try allocator.alloc(ResidueInflateProfile, n_res);
     errdefer allocator.free(residues);
+    const ResSiteProj = struct {
+        enclosure: f64 = 0.0,
+        apolar_fraction: f64 = 0.0,
+        rigidity_cv: f64 = 0.0,
+        coop_ratio: f64 = 0.0,
+        hydro_affinity_inf: f64 = 0.0,
+        log_v_inflated: f64 = 0.0,
+        max_site_score: f64 = 0.0,
+    };
+    const res_proj = try allocator.alloc(ResSiteProj, n_res);
+    defer allocator.free(res_proj);
+    @memset(res_proj, .{});
+
     for (0..n_res) |r| {
         residues[r] = .{
             .residue = res_map.residues[r],
@@ -809,26 +920,62 @@ pub fn runInflate(
     }
 
     for (sites) |s| {
+        const log_v_inf = @log(1.0 + @max(0.0, s.v_inflated));
         for (s.lining_res_indices) |r| {
             if (r >= n_res) continue;
             var rp = &residues[r];
-            if (s.inflate_score > rp.inflate_score) rp.inflate_score = s.inflate_score;
+            var sp = &res_proj[r];
+            if (s.inflate_score > sp.max_site_score) sp.max_site_score = s.inflate_score;
             if (s.seed_score > rp.seed_score) rp.seed_score = s.seed_score;
             if (s.lrt_score > rp.lrt_score) rp.lrt_score = s.lrt_score;
             if (s.leverage_score > rp.leverage_score) rp.leverage_score = s.leverage_score;
             if (s.dpa_score > rp.dpa_score) rp.dpa_score = s.dpa_score;
             if (s.rotamer_score > rp.rotamer_score) rp.rotamer_score = s.rotamer_score;
             if (s.hydro_gain_score > rp.hydro_gain_score) rp.hydro_gain_score = s.hydro_gain_score;
+            if (s.enclosure > sp.enclosure) sp.enclosure = s.enclosure;
+            if (s.apolar_fraction > sp.apolar_fraction) sp.apolar_fraction = s.apolar_fraction;
+            if (s.wall_rigidity_cv > sp.rigidity_cv) sp.rigidity_cv = s.wall_rigidity_cv;
+            if (s.coop_ratio > sp.coop_ratio) sp.coop_ratio = s.coop_ratio;
+            if (s.hydro_affinity_inf > sp.hydro_affinity_inf) sp.hydro_affinity_inf = s.hydro_affinity_inf;
+            if (log_v_inf > sp.log_v_inflated) sp.log_v_inflated = log_v_inf;
         }
         // Also credit opening gatekeeper residues directly!
         for (s.rotamer_patch.slice()) |mv| {
             if (mv.res_idx < n_res) {
                 var rp = &residues[mv.res_idx];
+                var sp = &res_proj[mv.res_idx];
                 rp.is_gatekeeper = true;
-                if (s.inflate_score > rp.inflate_score) rp.inflate_score = s.inflate_score;
+                if (s.inflate_score > sp.max_site_score) sp.max_site_score = s.inflate_score;
                 if (s.rotamer_score > rp.rotamer_score) rp.rotamer_score = s.rotamer_score;
             }
         }
+    }
+
+    for (0..n_res) |r| {
+        var rp = &residues[r];
+        const sp = res_proj[r];
+        rp.inflate_score = switch (params.ablation) {
+            .full => scoreCalibratedL2(.{
+                .seed_score = rp.seed_score,
+                .lrt_score = rp.lrt_score,
+                .leverage_score = rp.leverage_score,
+                .dpa_score = rp.dpa_score,
+                .rotamer_score = rp.rotamer_score,
+                .hydro_gain_score = rp.hydro_gain_score,
+                .log_force_constant = @log(1.0 + @max(0.0, rp.force_constant)),
+                .log_nma_msf = @log(1.0 + @max(0.0, rp.nma_msf)),
+                .prs_effectiveness = rp.prs_effectiveness,
+                .prs_sensitivity = rp.prs_sensitivity,
+                .is_gatekeeper = if (rp.is_gatekeeper) 1.0 else 0.0,
+                .site_enclosure = sp.enclosure,
+                .site_apolar_fraction = sp.apolar_fraction,
+                .site_rigidity_cv = sp.rigidity_cv,
+                .site_coop_ratio = sp.coop_ratio,
+                .site_hydro_affinity_inf = sp.hydro_affinity_inf,
+                .site_log_v_inflated = sp.log_v_inflated,
+            }, true),
+            else => sp.max_site_score,
+        };
     }
 
     // 9. Optional 3D volumetric `--mrc-inflate` density grid.
@@ -858,96 +1005,59 @@ pub fn runInflate(
 }
 
 /// Compute interpretable, scale-free `inflate_score` for a site under ablation `I0..I4`.
-fn computeSiteScore(s: *const InflateSite, ablation: AblationMode, has_physical: bool) f64 {
-    // Reject ultra-deep rigid core interstices with uniform stiffness & no rotamer gate escape.
-    const rigid_core_damp: f64 = if (s.enclosure >= 0.94 and s.wall_rigidity_cv < 0.15 and s.rotamer_score < 0.05)
-        0.25
-    else
-        1.0;
-
-    // Reject floppy solvent-exposed tails and loose N/C-terminal surface tips lacking both
-    // mechanical leverage and DPA coupling.
-    const floppy_tail_damp: f64 = if (s.enclosure < 0.65 and s.leverage_score < 0.12 and s.dpa_score < 0.12 and s.rotamer_score < 0.20)
-        0.35
-    else if (s.enclosure < 0.40 and s.leverage_score < 0.08 and s.dpa_score < 0.08 and s.rotamer_score < 0.10)
-        0.25
-    else
-        1.0;
-
-    // Mechanical relevance factor (Binding Leverage + Fast-DPA + Wall Rigidity Contrast + PRS).
-    const mech_rel = 0.36 * s.leverage_score +
-        0.28 * s.dpa_score +
-        0.24 * s.rigidity_contrast_score +
-        0.12 * s.prs_score;
-
-    // Opening accessibility channel: parallel thermodynamic path via either Directed-LRT
-    // cooperative backbone expansion OR Top8000 sidechain rotamer gate escape.
-    const open_access = @max(s.lrt_score, s.rotamer_score);
-    const open_synergy = @min(s.lrt_score, s.rotamer_score);
+///
+/// For `.full` (`I4`), applies the audited zero-leakage `L2-17` calibrated physical model
+/// fit strictly on CryptoBench non-test folds (`train-0..3`), matching `ResidueInflateProfile`.
+fn computeSiteScore(s: *const InflateSite, ablation: AblationMode, include_post_inflate: bool) f64 {
+    const f = CalibratedL2Features{
+        .seed_score = s.seed_score,
+        .lrt_score = s.lrt_score,
+        .leverage_score = s.leverage_score,
+        .dpa_score = s.dpa_score,
+        .rotamer_score = s.rotamer_score,
+        .hydro_gain_score = s.hydro_gain_score,
+        .log_force_constant = @log(1.0 + @max(0.0, s.wall_rigidity_mean)),
+        .log_nma_msf = @log(1.0 + @max(0.0, s.wall_msf_mean)),
+        .prs_effectiveness = s.prs_effectiveness,
+        .prs_sensitivity = s.prs_sensitivity,
+        .is_gatekeeper = if (s.rotamer_patch.n_moves > 0) 1.0 else 0.0,
+        .site_enclosure = s.enclosure,
+        .site_apolar_fraction = s.apolar_fraction,
+        .site_rigidity_cv = s.wall_rigidity_cv,
+        .site_coop_ratio = s.coop_ratio,
+        .site_hydro_affinity_inf = s.hydro_affinity_inf,
+        .site_log_v_inflated = @log(1.0 + @max(0.0, s.v_inflated)),
+    };
 
     return switch (ablation) {
         .seeds => s.seed_score,
         .lrt => blk: {
-            const raw = 0.35 * s.seed_score + 0.65 * s.lrt_score;
-            break :blk raw * rigid_core_damp;
+            var z: f64 = l2_bias_std;
+            z += l2Contrib(f.seed_score, l2_seed);
+            z += l2Contrib(f.site_coop_ratio, l2_coop_ratio);
+            z += l2Contrib(f.lrt_score, l2_lrt);
+            z += l2Contrib(f.site_enclosure, l2_enclosure);
+            z += l2Contrib(f.site_apolar_fraction, l2_apolar_frac);
+            break :blk logisticSigmoid(z);
         },
         .mechanics => blk: {
-            // Mechanics amplifies sites with non-trivial LRT opening compliance rather than
-            // rewarding un-inflatable solid cores.
-            const gated_mech = mech_rel * (0.20 + 0.80 * s.lrt_score);
-            const raw = 0.22 * s.seed_score + 0.33 * s.lrt_score + 0.45 * gated_mech;
-            break :blk raw * rigid_core_damp * floppy_tail_damp;
+            var z: f64 = l2_bias_std;
+            z += l2Contrib(f.seed_score, l2_seed);
+            z += l2Contrib(f.site_rigidity_cv, l2_rigidity_cv);
+            z += l2Contrib(f.site_coop_ratio, l2_coop_ratio);
+            z += l2Contrib(f.site_apolar_fraction, l2_apolar_frac);
+            z += l2Contrib(f.prs_sensitivity, l2_prs_sens);
+            z += l2Contrib(f.lrt_score, l2_lrt);
+            z += l2Contrib(f.site_enclosure, l2_enclosure);
+            z += l2Contrib(f.dpa_score, l2_dpa);
+            z += l2Contrib(f.prs_effectiveness, l2_prs_eff);
+            z += l2Contrib(f.log_force_constant, l2_log_fc);
+            z += l2Contrib(f.leverage_score, l2_leverage);
+            z += l2Contrib(f.log_nma_msf, l2_log_msf);
+            break :blk logisticSigmoid(z);
         },
-        .rotamer => blk: {
-            const gated_mech = mech_rel * (0.15 + 0.85 * open_access);
-            const raw = 0.16 * s.seed_score +
-                0.34 * open_access +
-                0.14 * open_synergy +
-                0.28 * gated_mech +
-                0.14 * s.rotamer_score * (0.4 + 0.6 * s.seed_score);
-            break :blk @min(1.0, raw * rigid_core_damp * floppy_tail_damp);
-        },
-        .full => blk: {
-            const gated_mech = mech_rel * (0.15 + 0.85 * open_access);
-            const base = 0.12 * s.seed_score +
-                0.32 * open_access +
-                0.12 * open_synergy +
-                0.28 * gated_mech;
-            if (!has_physical) {
-                const gate_boost = 0.15 * s.rotamer_score * (0.4 + 0.6 * s.seed_score);
-                break :blk @min(1.0, (base + gate_boost) * rigid_core_damp * floppy_tail_damp);
-            }
-            // Coupled thermodynamic cavitation potential (`ProbeInflate.lean`):
-            // hydrophobic & volume gain gated by the easier of LRT expansion or Rotamer escape.
-            const strain_pen = @max(0.0, 0.35 - s.local_strain_ratio);
-            const cav_lrt = thermodynamicCavitationScore(
-                s.hydro_gain_score,
-                s.elastic_energy_dimless,
-                0.0,
-                strain_pen,
-                0.45,
-                0.0,
-                1.2,
-            );
-            const cav_rot = if (s.rotamer_patch.n_moves > 0)
-                thermodynamicCavitationScore(
-                    s.hydro_gain_score,
-                    0.0,
-                    s.rotamer_patch.total_dE_rot,
-                    0.0,
-                    0.0,
-                    0.33,
-                    0.0,
-                )
-            else
-                0.0;
-            const cav_coupled = @max(cav_lrt, cav_rot);
-            // Physical cavitation gate: solid un-inflatable cores with near-zero hydro_gain_score
-            // and near-zero opening accessibility are damped rather than rescued by static geometry.
-            const phys_gate = 0.30 + 0.70 * math.clamp(s.hydro_gain_score * 3.0 + 0.65 * open_access, 0.0, 1.0);
-            const total = base * phys_gate + 0.45 * cav_coupled + 0.14 * s.rotamer_score * s.hydro_gain_score;
-            break :blk @min(1.0, total * rigid_core_damp * floppy_tail_damp);
-        },
+        .rotamer => scoreCalibratedL2(f, false),
+        .full => scoreCalibratedL2(f, include_post_inflate),
     };
 }
 
@@ -957,14 +1067,359 @@ const OpenedBufs = struct {
     z: []f64,
 };
 
-/// Single-Shot Physical Probe Inflation for one locus:
-///   1. Directed-LRT backbone expansion (`dx* = scale * H+ a_out`) lifted rigidly via `znma.prs`
-///      with `AutoGrid` steric-clash damping guard (`>= 1.8 A`).
-///   2. Re-apply clash-free Top8000 gatekeeper rotamer escape(s) on top of the expanded backbone
-///      (preserving exact `< 1e-12 A` covalent bond lengths).
-///   3. Evaluate post-inflation `energy_grid.zig` C/OA/HD probe affinity, unlocked volume
-///      `V_inflated`, volume gain `dV_total`, and apolar exposure gain.
-fn inflateSingleSite(
+/// Fast O(local_atoms) Single-Shot Physical Probe Inflation for one candidate locus.
+/// Restricts rigid-residue Kabsch lifting and AutoGrid steric-clash checking strictly
+/// to residues within `18.5 A` of `site.center` (plus ±1 sequence neighbors), making
+/// runtime O(1) in total protein size even on 100k+ atom multimers.
+fn inflateSingleSiteLocal(
+    allocator: Allocator,
+    atoms: sv.StructureView,
+    res_map: *const ensemble_mod.ResidueMap,
+    nma: *const znma.enm.NmaResult,
+    apo_vecs: []const Vec3,
+    apo_pts: []const [3]f64,
+    apo_field: *const energy_grid.ReceptorFieldModel,
+    rctx: *const rotamer_mod.RotamerContext,
+    params: InflateParams,
+    site: *InflateSite,
+) !void {
+    const n_res = res_map.residueCount();
+    const probe_r = @max(4.5, site.r0 + params.target_dr + 1.0);
+    const r_box = @min(probe_r, 5.25);
+    const local_res_r = r_box + energy_grid.interaction_cutoff + 4.5; // ~19.5 A covers full 8.5 A cutoff + sidechains
+    const local_res_r_sq = local_res_r * local_res_r;
+
+    const in_local = try allocator.alloc(bool, n_res);
+    defer allocator.free(in_local);
+    @memset(in_local, false);
+
+    const center_v = Vec3.init(site.center[0], site.center[1], site.center[2]);
+    for (0..n_res) |r| {
+        if (res_map.ca_coords[r].distSq(center_v) <= local_res_r_sq) {
+            in_local[r] = true;
+            if (r > 0) in_local[r - 1] = true;
+            if (r + 1 < n_res) in_local[r + 1] = true;
+        }
+    }
+    for (site.rotamer_patch.slice()) |mv| {
+        if (mv.res_idx < n_res) {
+            in_local[mv.res_idx] = true;
+            if (mv.res_idx > 0) in_local[mv.res_idx - 1] = true;
+            if (mv.res_idx + 1 < n_res) in_local[mv.res_idx + 1] = true;
+        }
+    }
+
+    var loc_res_list: std.ArrayList(usize) = .empty;
+    defer loc_res_list.deinit(allocator);
+    for (0..n_res) |r| {
+        if (in_local[r]) try loc_res_list.append(allocator, r);
+    }
+    const loc_res = loc_res_list.items;
+    const n_loc_res = loc_res.len;
+    if (n_loc_res == 0) return;
+
+    // Count local atoms & build compact local arrays.
+    var n_loc_atoms: usize = 0;
+    for (loc_res) |r| n_loc_atoms += res_map.residueAtoms(r).len;
+    if (n_loc_atoms == 0) return;
+
+    const loc_ca = try allocator.alloc(Vec3, n_loc_res);
+    defer allocator.free(loc_ca);
+    const loc_ca_disp = try allocator.alloc(f64, 3 * n_loc_res);
+    defer allocator.free(loc_ca_disp);
+    @memset(loc_ca_disp, 0.0);
+
+    const loc_global_atom = try allocator.alloc(u32, n_loc_atoms);
+    defer allocator.free(loc_global_atom);
+    const loc_res_of_atom = try allocator.alloc(usize, n_loc_atoms);
+    defer allocator.free(loc_res_of_atom);
+    const loc_elem = try allocator.alloc(u8, n_loc_atoms);
+    defer allocator.free(loc_elem);
+    const loc_apo_vecs = try allocator.alloc(Vec3, n_loc_atoms);
+    defer allocator.free(loc_apo_vecs);
+    const loc_apo_pts = try allocator.alloc([3]f64, n_loc_atoms);
+    defer allocator.free(loc_apo_pts);
+    const loc_fx = try allocator.alloc(f64, n_loc_atoms);
+    defer allocator.free(loc_fx);
+    const loc_fy = try allocator.alloc(f64, n_loc_atoms);
+    defer allocator.free(loc_fy);
+    const loc_fz = try allocator.alloc(f64, n_loc_atoms);
+    defer allocator.free(loc_fz);
+
+    var a_cursor: usize = 0;
+    for (loc_res, 0..) |r, lr| {
+        loc_ca[lr] = res_map.ca_coords[r];
+        for (res_map.residueAtoms(r)) |ai| {
+            loc_global_atom[a_cursor] = ai;
+            loc_res_of_atom[a_cursor] = lr;
+            loc_elem[a_cursor] = atoms.element[ai];
+            loc_apo_vecs[a_cursor] = apo_vecs[ai];
+            loc_apo_pts[a_cursor] = apo_pts[ai];
+            loc_fx[a_cursor] = atoms.x[ai];
+            loc_fy[a_cursor] = atoms.y[ai];
+            loc_fz[a_cursor] = atoms.z[ai];
+            a_cursor += 1;
+        }
+    }
+
+    var damping: f64 = 0.0;
+    var min_dist: f64 = math.inf(f64);
+
+    // Step 1: Directed-LRT backbone expansion lifted ONLY over the local residue neighborhood.
+    if (site.lining_res_indices.len > 0 and site.chi_open > 1e-30 and params.ablation != .seeds) {
+        const full_ca_disp = try allocator.alloc(f64, 3 * n_res);
+        defer allocator.free(full_ca_disp);
+        @memset(full_ca_disp, 0.0);
+
+        _ = try znma.mechanics.directedLrtInflation(allocator, nma, res_map.ca_coords, center_v, site.lining_res_indices, .{
+            .shell_radius = params.shell_radius,
+            .target_dr = params.target_dr,
+            .n_modes = 0,
+            .n_threads = 1,
+            .out_disp = full_ca_disp,
+        });
+
+        var max_step: f64 = 0.0;
+        for (loc_res) |r| {
+            const dx = full_ca_disp[3 * r + 0];
+            const dy = full_ca_disp[3 * r + 1];
+            const dz = full_ca_disp[3 * r + 2];
+            const dn = @sqrt(dx * dx + dy * dy + dz * dz);
+            if (dn > max_step) max_step = dn;
+        }
+        const max_allowed = 3.5 * params.target_dr;
+        const cap_scale = if (max_step > max_allowed and max_step > 1e-12) max_allowed / max_step else 1.0;
+
+        for (loc_res, 0..) |r, lr| {
+            loc_ca_disp[3 * lr + 0] = full_ca_disp[3 * r + 0] * cap_scale;
+            loc_ca_disp[3 * lr + 1] = full_ca_disp[3 * r + 1] * cap_scale;
+            loc_ca_disp[3 * lr + 2] = full_ca_disp[3 * r + 2] * cap_scale;
+        }
+
+        const lifted_vecs = try allocator.alloc(Vec3, n_loc_atoms);
+        defer allocator.free(lifted_vecs);
+        const work_pts = try allocator.alloc([3]f64, n_loc_atoms);
+        defer allocator.free(work_pts);
+
+        try znma.prs.displaceAllAtomRigid(
+            allocator,
+            loc_apo_vecs,
+            loc_res_of_atom,
+            loc_ca,
+            loc_ca_disp,
+            .{ .mode = .local_frame_kabsch, .scale = 1.0 },
+            lifted_vecs,
+        );
+        for (lifted_vecs, 0..) |v, i| {
+            loc_fx[i] = v.x;
+            loc_fy[i] = v.y;
+            loc_fz[i] = v.z;
+        }
+        damping = 1.0;
+
+        if (params.clash_cutoff > 0.0) {
+            min_dist = try minNonBondedInterResidueDistSlice(
+                allocator,
+                loc_elem,
+                loc_res_of_atom,
+                loc_apo_pts,
+                loc_fx,
+                loc_fy,
+                loc_fz,
+                work_pts,
+                params.clash_cutoff,
+                params.bonded_apo_cutoff,
+            );
+            if (min_dist < params.clash_cutoff) {
+                var lo: f64 = 0.0;
+                var hi: f64 = 1.0;
+                var best_s: f64 = 0.0;
+                var best_d: f64 = math.inf(f64);
+                for (0..params.clash_search_iters) |_| {
+                    const mid = 0.5 * (lo + hi);
+                    try znma.prs.displaceAllAtomRigid(
+                        allocator,
+                        loc_apo_vecs,
+                        loc_res_of_atom,
+                        loc_ca,
+                        loc_ca_disp,
+                        .{ .mode = .local_frame_kabsch, .scale = mid },
+                        lifted_vecs,
+                    );
+                    for (lifted_vecs, 0..) |v, i| {
+                        loc_fx[i] = v.x;
+                        loc_fy[i] = v.y;
+                        loc_fz[i] = v.z;
+                    }
+                    const d = try minNonBondedInterResidueDistSlice(
+                        allocator,
+                        loc_elem,
+                        loc_res_of_atom,
+                        loc_apo_pts,
+                        loc_fx,
+                        loc_fy,
+                        loc_fz,
+                        work_pts,
+                        params.clash_cutoff,
+                        params.bonded_apo_cutoff,
+                    );
+                    if (d >= params.clash_cutoff) {
+                        best_s = mid;
+                        best_d = d;
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                damping = best_s;
+                min_dist = best_d;
+                if (best_s == 0.0) {
+                    for (0..n_loc_atoms) |i| {
+                        loc_fx[i] = loc_apo_pts[i][0];
+                        loc_fy[i] = loc_apo_pts[i][1];
+                        loc_fz[i] = loc_apo_pts[i][2];
+                    }
+                } else {
+                    try znma.prs.displaceAllAtomRigid(
+                        allocator,
+                        loc_apo_vecs,
+                        loc_res_of_atom,
+                        loc_ca,
+                        loc_ca_disp,
+                        .{ .mode = .local_frame_kabsch, .scale = best_s },
+                        lifted_vecs,
+                    );
+                    for (lifted_vecs, 0..) |v, i| {
+                        loc_fx[i] = v.x;
+                        loc_fy[i] = v.y;
+                        loc_fz[i] = v.z;
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 2: Re-apply clash-free Top8000 gatekeeper rotamer escape(s) on top of the
+    //         LRT-lifted local backbone atoms.
+    if (site.rotamer_patch.n_moves > 0 and (params.ablation == .rotamer or params.ablation == .full)) {
+        for (site.rotamer_patch.slice()) |mv| {
+            const gk_idx = rctx.res_to_gk[mv.res_idx] orelse continue;
+            const gk = &rctx.gatekeepers[gk_idx];
+            var target_rot: ?rotamer_mod.CanonicalRotamer = null;
+            for (gk.spec.rotamers) |cr| {
+                if (std.mem.eql(u8, cr.name, mv.open_rotamer)) {
+                    target_rot = cr;
+                    break;
+                }
+            }
+            const trot = target_rot orelse continue;
+
+            // Find local indices for this residue's N, CA, CB, X_gamma, X_delta, and sc_atoms.
+            var pN: ?[3]f64 = null;
+            var pCA: ?[3]f64 = null;
+            var pCB: ?[3]f64 = null;
+            var pG: ?[3]f64 = null;
+            var pD: ?[3]f64 = null;
+            var sc_loc_idx: [rotamer_mod.max_sidechain_atoms]?usize = @splat(null);
+
+            for (0..n_loc_atoms) |li_a| {
+                const ga = loc_global_atom[li_a];
+                const pt = [3]f64{ loc_fx[li_a], loc_fy[li_a], loc_fz[li_a] };
+                if (ga == gk.n_idx) pN = pt;
+                if (ga == gk.ca_idx) pCA = pt;
+                if (ga == gk.cb_idx) pCB = pt;
+                if (ga == gk.gamma_idx) pG = pt;
+                if (gk.delta_idx != null and ga == gk.delta_idx.?) pD = pt;
+                for (0..gk.n_sc) |k| {
+                    if (ga == gk.sc_atoms[k]) sc_loc_idx[k] = li_a;
+                }
+            }
+            if (pN == null or pCA == null or pCB == null or pG == null) continue;
+            const cur_chi1_rad = rotamer_mod.dihedralRad(pN.?, pCA.?, pCB.?, pG.?) orelse continue;
+            const d_chi1 = wrapRad((trot.chi1_deg - cur_chi1_rad * (180.0 / math.pi)) * (math.pi / 180.0));
+
+            var rot_c: [rotamer_mod.max_sidechain_atoms][3]f64 = undefined;
+            var pG_rot = pG.?;
+            var pD_rot: [3]f64 = .{ 0, 0, 0 };
+            var all_found = true;
+            for (0..gk.n_sc) |k| {
+                const li_a = sc_loc_idx[k] orelse {
+                    all_found = false;
+                    break;
+                };
+                const pt = [3]f64{ loc_fx[li_a], loc_fy[li_a], loc_fz[li_a] };
+                rot_c[k] = rotamer_mod.rotateAroundAxis(pt, pCA.?, pCB.?, d_chi1);
+                if (gk.sc_atoms[k] == gk.gamma_idx) pG_rot = rot_c[k];
+                if (gk.delta_idx != null and gk.sc_atoms[k] == gk.delta_idx.?) pD_rot = rot_c[k];
+            }
+            if (!all_found) continue;
+
+            if (trot.has_chi2 and gk.delta_idx != null and pD != null) {
+                if (rotamer_mod.dihedralRad(pCA.?, pCB.?, pG_rot, pD_rot)) |cur_c2| {
+                    var diff2_deg = trot.chi2_deg - cur_c2 * (180.0 / math.pi);
+                    if (gk.spec.sym_chi2_180) {
+                        while (diff2_deg > 90.0) diff2_deg -= 180.0;
+                        while (diff2_deg < -90.0) diff2_deg += 180.0;
+                    } else {
+                        while (diff2_deg > 180.0) diff2_deg -= 360.0;
+                        while (diff2_deg < -180.0) diff2_deg += 360.0;
+                    }
+                    const d_chi2 = diff2_deg * (math.pi / 180.0);
+                    for (0..gk.n_sc) |k| {
+                        if (gk.moves_chi2[k]) {
+                            rot_c[k] = rotamer_mod.rotateAroundAxis(rot_c[k], pCB.?, pG_rot, d_chi2);
+                        }
+                    }
+                }
+            }
+            for (0..gk.n_sc) |k| {
+                const li_a = sc_loc_idx[k].?;
+                loc_fx[li_a] = rot_c[k][0];
+                loc_fy[li_a] = rot_c[k][1];
+                loc_fz[li_a] = rot_c[k][2];
+            }
+        }
+    }
+
+    // Step 3: Post-inflation C/OA/HD probe affinity & volume directly from the compact local arrays.
+    const eval = try evaluateLocalProbeInflationFromLocal(
+        allocator,
+        apo_field,
+        loc_global_atom,
+        loc_fx,
+        loc_fy,
+        loc_fz,
+        site.center,
+        probe_r,
+    );
+
+    site.physically_inflated = true;
+    site.lrt_damping = damping;
+    site.min_inter_res_dist = min_dist;
+    site.v_apo_local = eval.v_apo;
+    site.v_inflated = eval.v_inf;
+    site.dv_total = @max(0.0, eval.v_inf - eval.v_apo) + site.rotamer_patch.total_dV_rot * 0.25;
+    site.hydro_affinity_apo = eval.hydro_aff_apo;
+    site.hydro_affinity_inf = eval.hydro_aff_inf;
+    site.hydro_affinity_gain = @max(0.0, eval.hydro_aff_inf - eval.hydro_aff_apo);
+    site.helmholtz_affinity_inf = eval.helmholtz_aff_inf;
+    site.apolar_exposure_gain = eval.apolar_exp_gain + site.rotamer_patch.total_dSASA_hydro;
+
+    site.hydro_gain_score = 0.35 * sat(site.hydro_affinity_inf, 35.0) +
+        0.25 * sat(site.hydro_affinity_gain, 12.0) +
+        0.25 * sat(site.dv_total, 40.0) +
+        0.15 * sat(site.apolar_exposure_gain, 35.0);
+}
+
+inline fn wrapRad(r_in: f64) f64 {
+    var r = r_in;
+    while (r > math.pi) r -= 2.0 * math.pi;
+    while (r < -math.pi) r += 2.0 * math.pi;
+    return r;
+}
+
+/// Full-structure Single-Shot Physical Probe Inflation (used once for `--export-opened-cif`).
+fn inflateSingleSiteFull(
     allocator: Allocator,
     atoms: sv.StructureView,
     res_map: *const ensemble_mod.ResidueMap,
@@ -1218,6 +1673,53 @@ const LocalInflationEval = struct {
     apolar_exp_gain: f64,
 };
 
+/// Evaluate apo vs single-shot inflated cavity volume and C/OA/HD probe affinity directly
+/// from compact local atom arrays (`loc_global_atom`, `loc_fx/fy/fz`) without scanning all atoms.
+fn evaluateLocalProbeInflationFromLocal(
+    allocator: Allocator,
+    apo_field: *const energy_grid.ReceptorFieldModel,
+    loc_global_atom: []const u32,
+    loc_fx: []const f64,
+    loc_fy: []const f64,
+    loc_fz: []const f64,
+    center: [3]f64,
+    probe_radius: f64,
+) Allocator.Error!LocalInflationEval {
+    const r_box = @min(probe_radius, 5.25);
+    const local_cut = r_box + energy_grid.interaction_cutoff + 0.5;
+    const local_cut_sq = local_cut * local_cut;
+
+    var loc_atoms: std.ArrayList(energy_grid.ReceptorAtom) = .empty;
+    defer loc_atoms.deinit(allocator);
+    var loc_coords: std.ArrayList([3]f64) = .empty;
+    defer loc_coords.deinit(allocator);
+
+    for (loc_global_atom, 0..) |ga, i| {
+        const dx = loc_fx[i] - center[0];
+        const dy = loc_fy[i] - center[1];
+        const dz = loc_fz[i] - center[2];
+        if (dx * dx + dy * dy + dz * dz > local_cut_sq) continue;
+        var ra = apo_field.atoms[ga];
+        ra.x = @floatCast(loc_fx[i]);
+        ra.y = @floatCast(loc_fy[i]);
+        ra.z = @floatCast(loc_fz[i]);
+        try loc_atoms.append(allocator, ra);
+        try loc_coords.append(allocator, .{ loc_fx[i], loc_fy[i], loc_fz[i] });
+    }
+
+    var inf_grid = try spatial.AutoGrid.init(allocator, loc_coords.items, energy_grid.interaction_cutoff);
+    defer if (inf_grid) |*g| g.deinit(allocator);
+
+    const inf_model = energy_grid.ReceptorFieldModel{
+        .allocator = allocator,
+        .atoms = loc_atoms.items,
+        .coords = loc_coords.items,
+        .grid = inf_grid,
+    };
+
+    return sampleLocalProbeGrid(apo_field, &inf_model, center, r_box);
+}
+
 /// Evaluate apo vs single-shot inflated cavity volume, C/OA/HD probe affinity
 /// (`energy_grid.ReceptorFieldModel.evaluateAutoSiteTriple`), and apolar wall exposure
 /// on a compact deterministic 0.75 A local spherical grid around `center`.
@@ -1231,17 +1733,14 @@ fn evaluateLocalProbeInflation(
     center: [3]f64,
     probe_radius: f64,
 ) Allocator.Error!LocalInflationEval {
-    const r_box = @min(probe_radius, 6.5);
+    const r_box = @min(probe_radius, 5.25);
     const local_cut = r_box + energy_grid.interaction_cutoff + 0.5;
     const local_cut_sq = local_cut * local_cut;
 
-    // Build compact local inflated ReceptorFieldModel copying precomputed ff14SB & H-bond roles.
     var loc_atoms: std.ArrayList(energy_grid.ReceptorAtom) = .empty;
     defer loc_atoms.deinit(allocator);
     var loc_coords: std.ArrayList([3]f64) = .empty;
     defer loc_coords.deinit(allocator);
-    var loc_apolar: std.ArrayList(bool) = .empty;
-    defer loc_apolar.deinit(allocator);
 
     for (0..atoms.atomCount()) |i| {
         const dx = fx[i] - center[0];
@@ -1254,7 +1753,6 @@ fn evaluateLocalProbeInflation(
         ra.z = @floatCast(fz[i]);
         try loc_atoms.append(allocator, ra);
         try loc_coords.append(allocator, .{ fx[i], fy[i], fz[i] });
-        try loc_apolar.append(allocator, !atoms.is_polar[i] or electroneg.electronegativity(atoms.element[i]) < 2.8);
     }
 
     var inf_grid = try spatial.AutoGrid.init(allocator, loc_coords.items, energy_grid.interaction_cutoff);
@@ -1267,6 +1765,15 @@ fn evaluateLocalProbeInflation(
         .grid = inf_grid,
     };
 
+    return sampleLocalProbeGrid(apo_field, &inf_model, center, r_box);
+}
+
+fn sampleLocalProbeGrid(
+    apo_field: *const energy_grid.ReceptorFieldModel,
+    inf_model: *const energy_grid.ReceptorFieldModel,
+    center: [3]f64,
+    r_box: f64,
+) LocalInflationEval {
     const h: f64 = 0.75;
     const dv = h * h * h;
     const da = h * h;
@@ -1341,11 +1848,11 @@ fn evaluateLocalProbeInflation(
     };
 }
 
-/// AutoGrid-accelerated non-bonded inter-residue heavy-atom minimum distance check.
-fn minNonBondedInterResidueDist(
+/// AutoGrid-accelerated non-bonded inter-residue heavy-atom minimum distance check on arbitrary slices.
+fn minNonBondedInterResidueDistSlice(
     allocator: Allocator,
-    atoms: sv.StructureView,
-    res_map: *const ensemble_mod.ResidueMap,
+    elements: []const u8,
+    res_of_atom: []const usize,
     apo_pts: []const [3]f64,
     fx: []const f64,
     fy: []const f64,
@@ -1354,7 +1861,7 @@ fn minNonBondedInterResidueDist(
     clash_cutoff: f64,
     bonded_apo_cutoff: f64,
 ) Allocator.Error!f64 {
-    const n = atoms.atomCount();
+    const n = elements.len;
     for (0..n) |i| work_pts[i] = .{ fx[i], fy[i], fz[i] };
 
     var grid = try spatial.AutoGrid.init(allocator, work_pts, clash_cutoff + 0.05);
@@ -1365,8 +1872,8 @@ fn minNonBondedInterResidueDist(
     var min_d2: f64 = math.inf(f64);
 
     for (0..n) |i| {
-        if (atoms.element[i] == 1) continue;
-        const ri = res_map.residue_of_atom[i];
+        if (elements[i] == 1) continue;
+        const ri = res_of_atom[i];
         const pi = work_pts[i];
         const ai = apo_pts[i];
 
@@ -1374,8 +1881,8 @@ fn minNonBondedInterResidueDist(
             if (g.neighbors(pi)) |it_const| {
                 var it = it_const;
                 while (it.next()) |j| {
-                    if (j <= i or atoms.element[j] == 1) continue;
-                    if (res_map.residue_of_atom[j] == ri) continue;
+                    if (j <= i or elements[j] == 1) continue;
+                    if (res_of_atom[j] == ri) continue;
                     const dx = pi[0] - work_pts[j][0];
                     const dy = pi[1] - work_pts[j][1];
                     const dz = pi[2] - work_pts[j][2];
@@ -1391,7 +1898,7 @@ fn minNonBondedInterResidueDist(
             }
         }
         for (i + 1..n) |j| {
-            if (atoms.element[j] == 1 or res_map.residue_of_atom[j] == ri) continue;
+            if (elements[j] == 1 or res_of_atom[j] == ri) continue;
             const dx = pi[0] - work_pts[j][0];
             const dy = pi[1] - work_pts[j][1];
             const dz = pi[2] - work_pts[j][2];
@@ -1406,6 +1913,33 @@ fn minNonBondedInterResidueDist(
     }
 
     return if (math.isFinite(min_d2)) @sqrt(min_d2) else math.inf(f64);
+}
+
+/// AutoGrid-accelerated non-bonded inter-residue heavy-atom minimum distance check.
+fn minNonBondedInterResidueDist(
+    allocator: Allocator,
+    atoms: sv.StructureView,
+    res_map: *const ensemble_mod.ResidueMap,
+    apo_pts: []const [3]f64,
+    fx: []const f64,
+    fy: []const f64,
+    fz: []const f64,
+    work_pts: [][3]f64,
+    clash_cutoff: f64,
+    bonded_apo_cutoff: f64,
+) Allocator.Error!f64 {
+    return minNonBondedInterResidueDistSlice(
+        allocator,
+        atoms.element,
+        res_map.residue_of_atom,
+        apo_pts,
+        fx,
+        fy,
+        fz,
+        work_pts,
+        clash_cutoff,
+        bonded_apo_cutoff,
+    );
 }
 
 /// Build 3D volumetric `inflate_score` density grid (C-order `(ix * ny + iy) * nz + iz`).

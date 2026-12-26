@@ -835,11 +835,11 @@ fn measureGateOpening(
 
     const dr_rot = @max(dr_center, max_vac_clear);
 
-    // 2. Exact non-overlapping vacated cavity volume `dV_rot` (A^3) on a compact 0.75 A local box
+    // 2. Exact non-overlapping vacated cavity volume `dV_rot` (A^3) on a compact 1.0 A local box
     //    covering the apo positions of sidechain atoms that moved away by >= 1.2 A.
     var dV_rot: f64 = 0.0;
     if (n_moved_far > 0 and dr_rot > 0.05) {
-        const h: f64 = 0.75;
+        const h: f64 = 1.0;
         const dv = h * h * h;
         // Clamp box to <= 6 A around locus_center so volume only counts the pocket region.
         inline for (0..3) |d| {
@@ -847,9 +847,9 @@ fn measureGateOpening(
             aabb_max[d] = @min(aabb_max[d], locus_center[d] + 6.0);
         }
         if (aabb_max[0] > aabb_min[0] and aabb_max[1] > aabb_min[1] and aabb_max[2] > aabb_min[2]) {
-            const nx: usize = @min(18, @as(usize, @intFromFloat(@ceil((aabb_max[0] - aabb_min[0]) / h))));
-            const ny: usize = @min(18, @as(usize, @intFromFloat(@ceil((aabb_max[1] - aabb_min[1]) / h))));
-            const nz: usize = @min(18, @as(usize, @intFromFloat(@ceil((aabb_max[2] - aabb_min[2]) / h))));
+            const nx: usize = @min(14, @as(usize, @intFromFloat(@ceil((aabb_max[0] - aabb_min[0]) / h))));
+            const ny: usize = @min(14, @as(usize, @intFromFloat(@ceil((aabb_max[1] - aabb_min[1]) / h))));
+            const nz: usize = @min(14, @as(usize, @intFromFloat(@ceil((aabb_max[2] - aabb_min[2]) / h))));
             var n_vac_vox: usize = 0;
             for (0..nx) |ix| {
                 const gx = aabb_min[0] + (@as(f64, @floatFromInt(ix)) + 0.5) * h;
@@ -1006,8 +1006,43 @@ pub fn evaluateLocusRotamerGates(
     var cand_moves: [16]GatekeeperMove = undefined;
     var n_cand: usize = 0;
 
-    for (ctx.gatekeepers) |*gk| {
-        if (distSq3(gk.sc_centroid, locus_center) > coarse_r_sq) continue;
+    // Fast O(1) AutoGrid lookup of unique nearby gatekeeper indices (falls back to linear scan
+    // only when grid is unavailable or search_radius exceeds the 5.5 A grid reach).
+    var near_gks: [48]u32 = undefined;
+    var n_near_gks: usize = 0;
+    var used_grid_lookup = false;
+
+    if (grid_ptr != null and params.search_radius <= 5.5) {
+        if (grid_ptr.?.neighbors(locus_center)) |it_const| {
+            used_grid_lookup = true;
+            var it = it_const;
+            while (it.next()) |j| {
+                if (distSq3(ctx.heavy_coords[j], locus_center) > r_sq) continue;
+                const r = ctx.heavy_res[j];
+                const gk_idx = ctx.res_to_gk[r] orelse continue;
+                var dup = false;
+                for (near_gks[0..n_near_gks]) |existing| {
+                    if (existing == gk_idx) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup and n_near_gks < near_gks.len) {
+                    near_gks[n_near_gks] = gk_idx;
+                    n_near_gks += 1;
+                }
+            }
+            // Sort deterministically by gatekeeper index so evaluation order never depends on grid hash.
+            std.mem.sort(u32, near_gks[0..n_near_gks], {}, std.sort.asc(u32));
+        }
+    }
+
+    const n_iter: usize = if (used_grid_lookup) n_near_gks else ctx.gatekeepers.len;
+    for (0..n_iter) |iter_i| {
+        const gk = if (used_grid_lookup) &ctx.gatekeepers[near_gks[iter_i]] else &ctx.gatekeepers[iter_i];
+        if (!used_grid_lookup) {
+            if (distSq3(gk.sc_centroid, locus_center) > coarse_r_sq) continue;
+        }
 
         // Exact check: does any mobile sidechain heavy atom lie within `search_radius` of `locus_center`?
         var near = false;

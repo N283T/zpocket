@@ -426,6 +426,27 @@ theorem rigidityCV_zero_of_uniform {n : ℕ} [NeZero n] (c : ℝ) :
   rw [hmean]
   simp only [sub_self, sq, mul_zero, Finset.sum_const_zero, zero_div, Real.sqrt_zero, zero_div]
 
+/-- Calibrated logistic probability `σ(z) = 1 / (1 + exp(-z))` matching `engine.zig::logisticSigmoid`. -/
+noncomputable def logisticSigmoid (z : ℝ) : ℝ :=
+  1 / (1 + Real.exp (-z))
+
+theorem logisticSigmoid_pos (z : ℝ) : 0 < logisticSigmoid z := by
+  unfold logisticSigmoid
+  exact div_pos one_pos (by linarith [Real.exp_pos (-z)])
+
+theorem logisticSigmoid_lt_one (z : ℝ) : logisticSigmoid z < 1 := by
+  unfold logisticSigmoid
+  rw [div_lt_one (by linarith [Real.exp_pos (-z)])]
+  linarith [Real.exp_pos (-z)]
+
+theorem logisticSigmoid_mono {z₁ z₂ : ℝ} (hz : z₁ ≤ z₂) :
+    logisticSigmoid z₁ ≤ logisticSigmoid z₂ := by
+  unfold logisticSigmoid
+  have hpos₁ : 0 < 1 + Real.exp (-z₁) := by linarith [Real.exp_pos (-z₁)]
+  have hpos₂ : 0 < 1 + Real.exp (-z₂) := by linarith [Real.exp_pos (-z₂)]
+  have hexp : Real.exp (-z₂) ≤ Real.exp (-z₁) := Real.exp_le_exp.mpr (by linarith)
+  exact one_div_le_one_div_of_le hpos₂ (by linarith)
+
 end MechanicsObservables
 
 end ZpocketProofs.ProbeInflate

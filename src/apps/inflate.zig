@@ -40,7 +40,8 @@ const inflate_usage_text =
     \\  --modes <K>               Lowest non-trivial modes for Leverage/DPA (default: 10)
     \\  --target-dr <A>           Target Directed-LRT radial opening in A (default: 1.5)
     \\  --ablation <mode>         Ablation mode: full (default), seeds, lrt, mechanics, rotamer
-    \\  --leverage-weight <w>     Binding leverage mode weighting: unit (default) or thermal
+    \\  --leverage-weight <w>     Binding leverage mode weighting: thermal (default) or unit
+    \\  --max-inflate-loci <N>    Top pre-ranked loci for single-shot physical inflation (default: 32)
     \\  --device <dev>            NMA compute device: auto (default), metal, cuda, cpu
     \\  --threads <N>             Worker threads for parallel locus inflation (default: auto)
     \\  --grid-spacing <A>        Voxel spacing for --mrc-inflate (default: 1.0)
@@ -110,7 +111,11 @@ pub fn runInflateCli(allocator: Allocator, io: std.Io, raw_args: []const []const
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --leverage-weight");
             ip.leverage_weight = inflate.LeverageWeighting.parse(raw_args[i]) orelse
-                cli.fatal("unknown --leverage-weight (expected unit or thermal)");
+                cli.fatal("unknown --leverage-weight (expected thermal or unit)");
+        } else if (cli.eql(arg, "--max-inflate-loci")) {
+            i += 1;
+            if (i >= raw_args.len) cli.fatal("missing argument for --max-inflate-loci");
+            ip.top_inflate_loci = cli.parseU32(raw_args[i], "--max-inflate-loci");
         } else if (cli.eql(arg, "--device")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --device");
@@ -173,6 +178,7 @@ pub fn runInflateCli(allocator: Allocator, io: std.Io, raw_args: []const []const
     const in_path = input_path orelse cli.fatal("missing input file for inflate subcommand");
     ip.n_threads = if (n_threads == 0) @intCast(std.Thread.getCpuCount() catch 1) else n_threads;
     ip.compute_volume_map = (mrc_inflate_path != null);
+    ip.compute_opened_conformation = (opened_cif_path != null);
     ip.validate() catch cli.fatal("invalid inflate parameters");
 
     const t_total = cli.Timer.start(io);

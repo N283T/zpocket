@@ -45,7 +45,13 @@ Any change that alters detection or scoring outputs requires a unit test and a
   `table.zig` (CSV/Snappy Parquet), `struct_out.zig` (compact mmCIF/BCIF),
   `volume_out.zig` (MRC2014/OpenDX), `adapters.zig` (Vina/Boltz-2/MolViewSpec).
 - `src/apps/`: `pipeline.zig`, `batch.zig` (LPT + `OrderedEmitter`), `md.zig`
-  (XTC/TRR/DCD/NetCDF), `dyn.zig` (`zpocket dyn` CLI + JSON/JSONL/Parquet/MRC/DX/opened-mmCIF/Vina/Boltz exporters).
+  (XTC/TRR/DCD/NetCDF), `dyn.zig` (`zpocket dyn` CLI), `inflate.zig` (`zpocket inflate` CLI + JSON/JSONL/Parquet/MRC/DX/opened-mmCIF/Vina/Boltz exporters).
+- `src/inflate/`: `root.zig`, `seeds.zig` (subsurface `r ∈ [2.0, 4.5] Å` micro-void
+  seeding + exact 42-ray analytic enclosure), `rotamer_gate.zig` (Zero-MD Top8000
+  14-gatekeeper Rodrigues χ1/χ2 opener, `< 1e-12 Å` bond preservation), `engine.zig`
+  (`znma.mechanics` Directed-LRT / Binding Leverage / Fast-DPA / Sacquin-Mora rigidity
+  contrast + localized top-K single-shot physical probe inflation + zero-leakage
+  calibrated `L2-17` scoring + `--ablation seeds|lrt|mechanics|rotamer|full`).
 - `src/dyn/`: `root.zig`, `ensemble.zig` (`znma.enm` `--enm auto|pfanm|anm|rtb`,
   `znma.prs.displaceAllAtomRigid` Kabsch lifting, `AutoGrid` steric-clash damping
   guard, Boltzmann/Halton ensembles), `tracker.zig` (deterministic parallel
@@ -101,6 +107,12 @@ Any change that alters detection or scoring outputs requires a unit test and a
     orthogonal bond-length invariance, Boltzmann weight normalization, LRT
     Green's function symmetry & PSD, and gated cryptic/hybrid/allosteric score
     bounds.
+  - `ProbeInflate` (`inflate/{seeds,rotamer_gate,engine}.zig`) relies on the 27
+    theorems in `proofs/ZpocketProofs/ProbeInflate.lean` (0 `sorry`): Directed-LRT
+    variational minimum-energy bound & attainment, `coop_ratio` positivity,
+    Rodrigues dihedral dot/distance/axis-bond invariance, thermodynamic cavitation
+    score monotonicity/antitonicity, Fast-DPA & rigidity CV bounds, and logistic
+    sigmoid `(0, 1)` bounds & monotonicity.
 
 ## Gotchas
 

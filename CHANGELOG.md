@@ -43,6 +43,29 @@
     MRC2014 (`.mrc`) + OpenDX (`.dx`) volumetric energy map exports (`--energy-dir`).
   - Downstream adapters: `--export-vina`, `--export-boltz`, `--export-mvsj`.
   - Full MD trajectory support in `zpocket md` (XTC, TRR, DCD, NetCDF + GRO/PDB/mmCIF/BCIF).
+- **`zpocket inflate` (`ProbeInflate`) — Single-shot Directed-LRT + Mechanics + Zero-MD Top8000 Rotamer Cryptic Pocket Engine**:
+  - Subsurface tiny micro-void & shallow indentation seeding (`src/inflate/seeds.zig`,
+    `r ∈ [2.0, 4.5] Å`, exact 42-ray analytic enclosure, Voronoi packing-defect
+    density, deterministic `2.5 Å` greedy spatial clustering).
+  - Zero-MD Top8000 / Penultimate discrete side-chain rotamer gate opener
+    (`src/inflate/rotamer_gate.zig`) covering all 14 gatekeeper residues
+    (`ARG, HIS, LYS, MET, PHE, TRP, TYR, ASP, ASN, GLU, GLN, LEU, ILE, VAL`)
+    with exact Rodrigues dihedral rotations (`< 1e-12 Å` bond preservation),
+    `AutoGrid` softened LJ 12-6 clash energy, Boltzmann cost `dE_rot`, unlocked
+    clearance `dr_rot`, volume `dV_rot`, and apolar exposure `dSASA_hydro`.
+  - Single-eigensolve `znma.mechanics` integration (`src/inflate/engine.zig`):
+    Directed LRT (`chi_open`, `min_elastic_energy`, `coop_ratio`, `local_strain_ratio`),
+    single-pass thermal/unit Binding Leverage (`--leverage-weight thermal` default),
+    Fast-DPA perturbation entropy, Sacquin-Mora mechanical rigidity contrast (`CV(k_i)`),
+    and `znma.prs` effectiveness/sensitivity, coupled with localized top-K
+    (`--max-inflate-loci 32`) single-shot physical probe inflation and post-inflation
+    `energy_grid` C/OA/HD probe affinity.
+  - Zero-leakage calibrated physical weights (`L2-17`, fit strictly on CryptoBench
+    non-test `train-0..3`) reaching Pooled ROC-AUC `0.786` / PR-AUC `0.186` /
+    MCC `0.231` on untouched CryptoBench Test (`n = 222`), with `--ablation seeds|lrt|mechanics|rotamer|full`,
+    JSON/JSONL/Parquet, `--mrc-inflate`, `--export-opened-cif`, and Vina/Boltz-2 exports.
+  - 27 machine-checked Lean 4 theorems (`proofs/ZpocketProofs/ProbeInflate.lean`,
+    0 `sorry`, standard 3 axioms only).
 - **`zpocket dyn` (`DynPocket`) — NMA-driven dynamic, cryptic & allosteric pocket engine**:
   - Built on `znma` (`pfANM`/`ANM`/`RTB` + `znma.prs` Linear Response Theory allostery
     and rigid-residue Kabsch all-atom mode lifting with `< 1e-12 Å` intra-residue

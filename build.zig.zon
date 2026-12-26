@@ -18,8 +18,8 @@
             .hash = "zbiokit_commons-0.11.2-lQwT3pY-EwDpGKtjtERmpV0WIb6weGIWHl4aPE6nmcmx",
         },
         .znma = .{
-            .url = "git+https://github.com/N283T/znma.git#44a8fec083a572753b8e6b0694af0613ac4445df",
-            .hash = "znma-0.1.0-PkULWMJNBQDK3Us2_nlPBqTQLYP70gct4BXzhzSuAQgq",
+            .url = "git+https://github.com/N283T/znma.git#ae93f5326a471e00f85f2d54b0a694a542438f9c",
+            .hash = "znma-0.1.0-PkULWKLdBgBXTgdVCKUj_ZYWYA50kQ6wCdHPsrWUwNEc",
         },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "bench", "LICENSE", "README.md" },

@@ -60,7 +60,24 @@ Built on `zbiokit-commons@v0.11.2`:
   by extension to `.json`, `.csv`, Snappy-compressed Apache `.parquet`, or compact
   mmCIF (`.cif`/`.mmcif`) / BinaryCIF (`.bcif`) site annotations (`_zpocket_site`,
   `_zpocket_residue`, `_zpocket_point` — without duplicating full receptor coordinates).
-- **Batch, MD & NMA Dynamic Modes**:
+- **Batch, MD, NMA Dynamic & ProbeInflate Modes**:
+  - `zpocket inflate` (`ProbeInflate`): Single-shot **Directed-LRT + Elastic
+    Mechanics + Zero-MD Top8000 Side-Chain Rotamer Gate Cryptic Pocket Engine**.
+    Extracts subsurface tiny micro-void & shallow indentation seeds (`r ∈ [2.0, 4.5] Å`,
+    below fpocket's `3.4 Å` floor) with exact 42-ray analytic enclosure, runs a
+    single `znma` eigendecomposition (`--enm auto`: `pfanm ≤ 600` / `rtb > 600`)
+    wired to `znma.mechanics` (Directed LRT opening compliance & cooperative
+    breathing ratio, thermal/unit Binding Leverage `L_10`, Fast-DPA perturbation
+    entropy, Sacquin-Mora mechanical rigidity contrast `CV(k_i)`) and `znma.prs`,
+    evaluates canonical Top8000 side-chain rotamer gates for all 14 gatekeeper
+    residues (`< 1e-12 Å` exact Rodrigues covalent bond preservation), applies
+    localized single-shot physical probe inflation (rigid-residue lifted LRT +
+    `AutoGrid` clash guard `≥ 1.8 Å` + clash-free rotamer patch + `energy_grid`
+    C/OA/HD probe affinity) on the top `--max-inflate-loci` (default `32`) sites,
+    and ranks both sites and per-residue `ResidueInflateProfile` using zero-leakage
+    calibrated physical weights (`L2-17`, fit strictly on CryptoBench `train-0..3`).
+    Supports `--ablation seeds|lrt|mechanics|rotamer|full`, `--leverage-weight thermal|unit`,
+    JSON/JSONL/Snappy Parquet, `--mrc-inflate`, `--export-opened-cif`, and Vina/Boltz-2.
   - `zpocket dyn`: Physics-based **NMA-driven dynamic, cryptic & allosteric pocket
     engine** built on [znma](https://github.com/N283T/znma). Automatically selects
     parameter-free ANM (`pfanm`, `≤ 600` residues) or RTB (`> 600` residues) via
@@ -123,6 +140,12 @@ zpocket protein.pdb -y system.prmtop --energy-dir maps/
 zpocket batch --dir structures/ --method alpha_sphere --threads 8 --parquet pockets.parquet > pockets.jsonl
 zpocket batch --list files.txt --csv pockets.csv -o pockets.jsonl
 
+# Single-shot Directed-LRT + Mechanics + Top8000 Rotamer ProbeInflate engine
+zpocket inflate apo_protein.cif.gz --threads 8 \
+  --mrc-inflate inflate_density.mrc --export-opened-cif opened_inflate.cif \
+  --export-vina box.txt --export-boltz pocket.yaml --parquet sites.parquet -o inflate_report.json
+zpocket inflate apo_protein.cif.gz --ablation rotamer --leverage-weight thermal --jsonl > sites.jsonl
+
 # NMA-driven dynamic, cryptic & allosteric pocket engine (`--enm auto`, `--rank hybrid`)
 zpocket dyn apo_protein.cif.gz --threads 8 \
   --mrc-freq openness.mrc --mrc-cryptic cryptic_gain.mrc \
@@ -135,7 +158,7 @@ zpocket md -t traj.xtc topology.gro --stride 10 --threads 8 --parquet md_pockets
 zpocket md --list frames.txt --method topofield --csv md_pockets.csv
 ```
 
-Run `zpocket --help`, `zpocket dyn --help`, `zpocket batch --help`, or `zpocket md --help` for the full option list.
+Run `zpocket --help`, `zpocket inflate --help`, `zpocket dyn --help`, `zpocket batch --help`, or `zpocket md --help` for the full option list.
 
 ## Formal Verification (Lean 4)
 
@@ -166,6 +189,16 @@ geometric and scoring invariants with **0 `sorry`** and no custom axioms:
   4. Noise-gated `cryptic_score`, `hybrid_score`, and `allosteric_score`
      non-negativity, zero-on-static/flicker suppression, monotonicity, and
      uniform `[0, 1]` bounds for calibrated scorers.
+
+- **`ProbeInflate` invariants (`ProbeInflate.lean`, 27 theorems, 0 `sorry`)**:
+  1. Variational minimum-energy Directed-LRT inflation bound (`Δr² / (2 χ_open) ≤ E(q)`
+     via weighted Cauchy-Schwarz) with exact attainment at `q*`, plus `coop_ratio` positivity.
+  2. Exact Rodrigues dihedral rotation dot-product, covalent bond-length, bond-angle,
+     and axis-atom invariance (`CA -> CB` χ1, `CB -> Xγ` χ2).
+  3. Thermodynamic cavitation score non-negativity, hydrophobic-gain monotonicity,
+     and antitonicity in elastic energy, rotamer transition cost, and core strain.
+  4. Fast-DPA perturbation entropy non-negativity, wall rigidity `CV(k_i)` zero-on-uniform
+     core property, and calibrated logistic sigmoid `(0, 1)` bounds & monotonicity.
 
 ## Benchmarks
 
@@ -247,6 +280,35 @@ residues / `RTB` > 600 residues):
 - **Strict `apo_holo_test` (`n = 121`)**: `score_max` lifts Any-Site DCA Top-1
   `44.6% → 51.2%` (`+6.6 pp`, `p = 0.15`) and `DCA Any` `93.4% → 97.5%`.
 
+### Single-Shot Cryptic Pocket Inflation Highlights (`zpocket inflate`)
+
+Evaluated with strict zero test leakage (0/0/0 PDB/entry/UniProt overlap between
+CryptoBench non-test `train-0..3` `n = 885` and untouched official `cryptobench_test`
+`n = 222`; all paired p-values via `scipy.stats.wilcoxon`):
+
+- **Ablation findings (`val50`, non-test)**: `--leverage-weight thermal` outperforms
+  `unit` (`ΔProt ROC-AUC = +0.008`, `p = 8.97×10⁻⁶`). Raw uncalibrated `lrt_score`
+  over-rewarded floppy surface crevices (`w_std = -0.309`), whereas **subsurface
+  seeding (`seed_score`, `+0.757`), wall rigidity contrast (`wall_rigidity_cv`,
+  `+0.458`, single-channel ROC-AUC `0.715`), cooperative breathing (`coop_ratio`,
+  `+0.444`), Top8000 rotamer gate opening (`rotamer_score`, `+0.214`, `I3`
+  `ΔProt AUC = +0.071`, `p = 3.63×10⁻⁵`), post-inflation hydrophobic affinity
+  (`hydro_affinity_inf`, `+0.209`, `I4` `p = 2.57×10⁻⁴`), Fast-DPA (`+0.203`),
+  and PRS effectiveness (`+0.145`)** all contribute positive physical signal.
+- **CryptoBench Official Test (`n = 222`, untouched holdout)**: The compiled
+  zero-leakage calibrated physical model (`L2-17`, fit strictly on `train-0..3`)
+  achieves **Pooled ROC-AUC `0.786` / PR-AUC `0.186` / CV-fixed MCC `0.231`** —
+  surpassing deep-learning PocketMiner (`0.760 / 0.190 / MCC 0.220` on ROC-AUC &
+  MCC), static `alpha_sphere:auto` (`0.747 / 0.176`, `p = 0.0292`),
+  `consensus:auto` (`0.781 / 0.174`), and 17-frame `zpocket dyn` on pooled
+  ROC-AUC & PR-AUC (`0.786 / 0.186` vs `0.778 / 0.185`; `dyn` retains an edge on
+  mean per-protein PR-AUC).
+- **Localized single-shot efficiency**: Restricting single-shot all-atom Kabsch
+  lifting & `AutoGrid` clash checks to the `~19.5 Å` local neighborhood of the top
+  `--max-inflate-loci` (default `32`) pre-ranked sites runs in `~0.55 s` on TEM-1
+  (`1JWP`, 263 res, 8 threads) and scales in `O(1)` post-NMA time even on large
+  multimers.
+
 ### Known Limitations
 
 - **Cryptic sidechain-gated & disordered pockets**: Rigid-residue NMA captures
@@ -272,8 +334,9 @@ residues / `RTB` > 600 residues):
 ```
 src/
 ├── main.zig, cli.zig, root.zig, timing.zig
-├── apps/        pipeline.zig, batch.zig, md.zig, dyn.zig
+├── apps/        pipeline.zig, batch.zig, md.zig, dyn.zig, inflate.zig
 ├── dyn/         root.zig, ensemble.zig, tracker.zig, cryptic.zig
+├── inflate/     root.zig, seeds.zig, rotamer_gate.zig, engine.zig
 ├── model/       structure_view.zig, candidate.zig, descriptors.zig, params.zig
 ├── detectors/   detector.zig, alpha_sphere.zig, castp.zig, grid_ray.zig,
 │                dual_probe.zig, energy_probe.zig, topofield.zig
@@ -287,7 +350,7 @@ src/
 └── io/          loader.zig, json.zig, table.zig, struct_out.zig,
                  volume_out.zig, adapters.zig
 bench/main.zig   zpocket-bench harness
-proofs/          Lean 4 proofs (spatial.Grid equivalence + TopoField.lean + DynPocket.lean)
+proofs/          Lean 4 proofs (spatial.Grid + TopoField.lean + DynPocket.lean + ProbeInflate.lean)
 scripts/         cmp_pockets.py, vs_fpocket.py, pdb_to_json.py
 ```
 

@@ -8,6 +8,7 @@ import ZpocketProofs.FloatConcrete
 import ZpocketProofs.Queries
 import ZpocketProofs.TopoField
 import ZpocketProofs.DynPocket
+import ZpocketProofs.ProbeInflate
 
 /-!
 # Axiom audit
@@ -140,3 +141,33 @@ open ZpocketProofs
 #audit DynPocket.hybridScore_ge_apo
 #audit DynPocket.allostericScore_nonneg
 #audit DynPocket.allostericScore_le_one
+
+-- 7. ProbeInflate invariants (Directed-LRT variational bound, Rodrigues dihedral invariance,
+--    thermodynamic cavitation score monotonicity/antitonicity, Fast-DPA & rigidity contrast)
+#audit ProbeInflate.chiOpen_nonneg
+#audit ProbeInflate.chiOpen_pos_of_nonzero
+#audit ProbeInflate.minElasticEnergy_nonneg
+#audit ProbeInflate.minElasticEnergy_le_variational
+#audit ProbeInflate.minElasticEnergy_attained
+#audit ProbeInflate.coopRatio_nonneg
+#audit ProbeInflate.coopRatio_pos
+#audit ProbeInflate.rodrigues_dot_eq
+#audit ProbeInflate.rodrigues_sqNorm_eq
+#audit ProbeInflate.dihedralRotate_distSq_eq
+#audit ProbeInflate.dihedralRotate_axis_fixed
+#audit ProbeInflate.dihedralRotate_distSq_to_axis_eq
+#audit ProbeInflate.cavitationScore_nonneg
+#audit ProbeInflate.cavitationScore_zero_of_no_gain
+#audit ProbeInflate.cavitationScore_le_gain
+#audit ProbeInflate.cavitationScore_mono_hydro
+#audit ProbeInflate.cavitationScore_antitone_elastic
+#audit ProbeInflate.cavitationScore_antitone_rotamer
+#audit ProbeInflate.cavitationScore_antitone_strain
+#audit ProbeInflate.cavitationScore_pos_of_favorable
+#audit ProbeInflate.fastDpaEntropy_nonneg
+#audit ProbeInflate.fastDpaEntropy_zero_of_zero_stiffening
+#audit ProbeInflate.rigidityCV_nonneg
+#audit ProbeInflate.rigidityCV_zero_of_uniform
+#audit ProbeInflate.logisticSigmoid_pos
+#audit ProbeInflate.logisticSigmoid_lt_one
+#audit ProbeInflate.logisticSigmoid_mono

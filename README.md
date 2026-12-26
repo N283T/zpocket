@@ -8,7 +8,7 @@ formal verification.
 
 ## Features
 
-### 11 Non-AI Pocket Detection Methods (`--method`)
+### 12 Pocket Detection Methods (`--method`: 11 Non-AI + `sasrank` Pure-Zig GBDT)
 
 | Method | Family | Key Mechanism |
 |---|---|---|
@@ -22,6 +22,7 @@ formal verification.
 | `sitemap` | Energy Probe | Sheltered site points passing vdW energy and 110-ray Fibonacci enclosure (`e >= 0.4`) with hydrophobic/hydrophilic typing |
 | `qsitefinder` | Energy Probe | United-atom methyl (`CH3`) vdW interaction probe grid clustering |
 | `topofield` | Topological + Physical Field | Discrete flow ∪ multiscale closing + persistence watershed splitting + `B_Ω²`-weighted Helmholtz probe-field & ligand-size `V_cap` core integral (`--topofield-ablation`) |
+| `sasrank` | SAS-Point GBDT | P2Rank-inspired segmentation-free Fibonacci SAS points + 40 local chemical/energy/physics descriptors + zero-dependency pure-Zig flat-array LightGBM GBDT (`sum(p_i²)` clustering) |
 | `consensus` | Multi-Detector Ensemble | Non-chaining greedy anchor clustering over `{alpha_sphere, castp, sitemap, topofield}` with giant-pocket guard |
 
 ### Pluggable Scorers (`--scorer`)
@@ -29,7 +30,8 @@ formal verification.
 - **`auto` *(default)***: Selects the benchmark-verified default per detector —
   `calibrated` (`zscore` + `zdrug`) for `alpha_sphere`, `topofield`, `consensus`,
   `castp`, `ligsite`, `pocketpicker`, `ghecom`, `autosite`, and `qsitefinder`;
-  `geometric` for `kvfinder`; and `sitemap` (`SiteScore`/`Dscore`) for `sitemap`.
+  `geometric` for `kvfinder`; `sitemap` (`SiteScore`/`Dscore`) for `sitemap`;
+  and native `sasrank` (`sum(p_i²)` + NRDLD `zdrug`) for `sasrank`.
   Any explicit `--scorer` overrides `auto`.
 - **`calibrated`** *(alias: `zscore`)*: Zero-leakage L2-regularized linear-logistic
   ligandability (`zscore`, 17 scale-free detector-agnostic descriptors fit strictly
@@ -60,7 +62,21 @@ Built on `zbiokit-commons@v0.11.2`:
   by extension to `.json`, `.csv`, Snappy-compressed Apache `.parquet`, or compact
   mmCIF (`.cif`/`.mmcif`) / BinaryCIF (`.bcif`) site annotations (`_zpocket_site`,
   `_zpocket_residue`, `_zpocket_point` — without duplicating full receptor coordinates).
-- **Batch, MD, NMA Dynamic & ProbeInflate Modes**:
+- **SASRank, Batch, MD, NMA Dynamic & ProbeInflate Modes**:
+  - `zpocket sasrank` (`SASRank`): Clean-room, zero-dependency pure-Zig
+    **P2Rank-inspired segmentation-free SAS-point + flat-array GBDT (+ optional
+    verified physics)** pocket & cryptic-site engine. Samples deterministic
+    Fibonacci-sphere SAS points (`r_vdw + 1.4 Å`, 24 pts/atom), computes 34
+    static multiscale protrusion, 42-ray analytic enclosure, linear-decay local
+    chemistry, residue, and ff14SB Helmholtz probe-energy descriptors (plus 6
+    optional `--physics` ENM/PRS/MSF/Top8000 rotamer channels, zeroed in static
+    mode), scores points with embedded zero-leakage LightGBM weights
+    (`--profile ligand|cryptic|cryptic-static|cryptic-physics`) or runtime JSON
+    models (`--model <path.json>`), clusters positive points at `3.0 Å` on
+    Lean-proven `spatial.Grid` with P2Rank `sum(p_i²)` scoring + NRDLD `zdrug`,
+    and emits per-residue `ResidueSasRankProfile` (`max_prob`, `top3_mean_prob`,
+    `sum_p2`, `n_sas_points`), JSON/JSONL/CSV/Parquet/mmCIF/BCIF, Vina/Boltz-2/MVSJ,
+    and compact `ZSRK` v1 binary / JSONL feature dumps (`--dump-features`, `--dump-only`).
   - `zpocket inflate` (`ProbeInflate`): Single-shot **Directed-LRT + Elastic
     Mechanics + Zero-MD Top8000 Side-Chain Rotamer Gate Cryptic Pocket Engine**.
     Extracts subsurface tiny micro-void & shallow indentation seeds (`r ∈ [2.0, 4.5] Å`,
@@ -125,9 +141,17 @@ zig build test --summary all
 ```bash
 # Single structure (JSON to stdout, default alpha_sphere + calibrated scorer)
 zpocket protein.cif.gz
+zpocket protein.bcif --method sasrank -o pockets.json
 zpocket protein.bcif --method topofield -o pockets.parquet
 zpocket protein.pdb --method castp --tunnels -o sites.cif
 zpocket protein.cif --method consensus --export-vina box.txt --export-boltz pocket.yaml --export-mvsj view.mvsj
+
+# SASRank pure-Zig GBDT pocket & cryptic-site engine
+zpocket sasrank protein.cif.gz --profile ligand --threads 8 -o sasrank.json
+zpocket sasrank apo_protein.cif.gz --profile cryptic-static --threads 8 --parquet pockets.parquet -o cryptic.json
+zpocket sasrank apo_protein.cif.gz --profile cryptic-physics --threads 8 --export-vina box.txt --export-boltz pocket.yaml
+zpocket sasrank protein.cif.gz --model custom_lgb.json --point-threshold 0.40 --cif sites.cif --bcif sites.bcif
+zpocket sasrank protein.cif.gz --dump-only --dump-features features.bin --threads 8
 
 # Exact legacy fpocket scoring parity
 zpocket protein.pdb --method alpha_sphere --scorer fpocket
@@ -158,7 +182,7 @@ zpocket md -t traj.xtc topology.gro --stride 10 --threads 8 --parquet md_pockets
 zpocket md --list frames.txt --method topofield --csv md_pockets.csv
 ```
 
-Run `zpocket --help`, `zpocket inflate --help`, `zpocket dyn --help`, `zpocket batch --help`, or `zpocket md --help` for the full option list.
+Run `zpocket --help`, `zpocket sasrank --help`, `zpocket inflate --help`, `zpocket dyn --help`, `zpocket batch --help`, or `zpocket md --help` for the full option list.
 
 ## Formal Verification (Lean 4)
 
@@ -199,6 +223,16 @@ geometric and scoring invariants with **0 `sorry`** and no custom axioms:
      and antitonicity in elastic energy, rotamer transition cost, and core strain.
   4. Fast-DPA perturbation entropy non-negativity, wall rigidity `CV(k_i)` zero-on-uniform
      core property, and calibrated logistic sigmoid `(0, 1)` bounds & monotonicity.
+- **`SASRank` invariants (`SasRank.lean`, 21 theorems, 0 `sorry`)**:
+  1. Flat-array GBDT bounded traversal termination (under preorder topological
+     indexing) and deterministic range bounds (`min_leaf ≤ evalTree ≤ max_leaf`,
+     plus ensemble sum bounds).
+  2. Logistic sigmoid `(0, 1)` bounds, `σ(0) = 1/2`, and strict monotonicity.
+  3. P2Rank squared-probability cluster score `S(C) = ∑ p_i²` non-negativity,
+     subset monotonicity, strict monotonicity upon adding any positive-probability
+     SAS point, and cardinality upper bound for `p_i ∈ [0, 1]`.
+  4. Linear-decay local chemistry weight `w(d, R) ∈ [0, 1]` bounds, boundary
+     values, and distance antitonicity.
 
 ## Benchmarks
 
@@ -309,7 +343,59 @@ CryptoBench non-test `train-0..3` `n = 885` and untouched official `cryptobench_
   (`1JWP`, 263 res, 8 threads) and scales in `O(1)` post-NMA time even on large
   multimers.
 
+### SASRank Pure-Zig GBDT Benchmark Highlights (`zpocket sasrank`)
+
+All 3 embedded LightGBM ensembles (`ligand`: 180×47, `cryptic-static`: 150×47,
+`cryptic-physics`: 150×47) were trained with strict **0/0/0 PDB / UniProt /
+connected-component overlap** against every holdout (exact LightGBM vs compiled
+Zig `gbdt.zig` parity `< 3.3×10⁻⁸`) and evaluated one-shot across 8 holdouts
+(2,383 structures, 0 failures):
+
+| Holdout Benchmark | N | `sasrank-ligand` Top-1 / Top-3 | `alpha_sphere:auto` Top-1 / Top-3 | Paired Top-1 Δ (McNemar p) | Median ms |
+|---|---:|---:|---:|---|---:|
+| PoseBusters 428 | 428 | **72.0% / 79.4%** | 65.4% / 81.1% | **+6.5 pp** (`p = 0.0158`) | 67.9 |
+| Astex Diverse 85 | 85 | **78.8% / 89.4%** | 63.5% / 82.3% | **+15.3 pp** (`p = 0.0192`) | 81.8 |
+| Track B `holo_test` | 227 | **68.3% / 78.8%** | 66.1% / 82.4% | +2.2 pp (`p = 0.6201`) | 97.4 |
+| Track B `apo_holo_test` | 121 | **55.4% / 70.2%** | 45.5% / 69.4% | +9.9 pp (`p = 0.0884`) | 99.6 |
+| AFDB v6 Stress (Any-Site) | 446 | **58.1% / 67.3%** | 49.8% / 70.2% | **+8.3 pp** (`p = 0.0014`; Primary `55.8%` vs `48.6%`, `p = 0.0059`) | 79.0 |
+| Cryo-EM 3–4 Å (Any-Site) | 260 | **44.6% / 62.7%** | 40.0% / 59.2% | +4.6 pp (`p = 0.2007`; Inter-chain Primary `14.3% → 20.7%`) | 204.1 |
+| Shallow-Groove / PPI-like | 150 | 12.0% / 18.7% | **20.7% / 30.7%** | **−8.7 pp** (`p = 0.0106`, ultra-shallow `2.2%`) | 138.2 |
+
+- **CryptoBench Official Test (`n = 222`, untouched holdout)**:
+  - **True Zero-Shot (`--profile ligand`, 0 CryptoBench training labels)**:
+    Pooled ROC-AUC **`0.7619`** / PR-AUC **`0.2191`** / F1 `0.2784` / MCC **`0.2504`** /
+    Pocket DCA Top-1 `35.3%` — surpassing published PocketMiner (`0.760 / 0.190 / MCC 0.220`)
+    on all 3 metrics and beating published P2Rank on PR-AUC (`0.2191` vs `0.2100`).
+  - **Cryptic-Trained Static (`--profile cryptic-static`, B1, 34 static SAS, `112 ms`)**:
+    Pooled ROC-AUC **`0.7739`** / PR-AUC **`0.2493`** / Mean Per-Protein ROC **`0.7852`** /
+    F1 `0.3426` / MCC **`0.3033`** / Pocket DCA Top-1 **`43.9%`** (Top-3 `51.6%`) —
+    beating `zpocket inflate` v2 on per-protein ROC (`+0.0318`, Wilcoxon `p = 0.0013`)
+    and Pocket Top-1 (`+10.4 pp`, McNemar `p = 0.0076`) at 12× higher speed.
+  - **Cryptic-Trained Physics (`--profile cryptic-physics`, B2, 34 SAS + 6 physics, `814 ms`)**:
+    Pooled ROC-AUC **`0.7948`** / PR-AUC **`0.2840`** / Mean Per-Protein ROC `0.7829` /
+    F1 `0.3613` / MCC **`0.3232`** / Pocket DCA Top-1 `41.6%`.
+  - **Causal Physics Audit (B2 vs B1)**: Adding the 6 `znma`/rotamer physics
+    channels yields significant pooled gains (`+0.0207` ROC, `+0.0346` PR,
+    2,000-boot cluster `p < 0.0005`), **but** within-protein per-protein ROC
+    (`−0.0023`, Wilcoxon `p = 0.9468`) and Pocket Top-1 (`−2.26 pp`, `p = 0.4421`)
+    are statistically flat. Dissection shows pure-SAS B1 assigns higher scores to
+    larger proteins (`Corr(n_res, mean_score) = +0.578` vs ground-truth
+    `Corr(n_res, cryptic_frac) = −0.462`), whereas physics features flip this
+    length bias (`−0.302`), providing **cross-protein probability calibration**
+    rather than improved within-protein localization. Use fast `--profile cryptic-static`
+    by default for within-protein ranking, or opt into `--profile cryptic-physics`
+    when comparing raw probabilities across proteins of heterogeneous lengths.
+
 ### Known Limitations
+
+- **`sasrank` on flat PPI-like grooves & buried `SAS = 0` residues**:
+  `sasrank-ligand` relies heavily on multiscale burial (`protrusion_14`,
+  `protrusion_12`, `enclosure_42`), so it under-predicts flat exposed PPI grooves
+  (`shallow_groove` `12.0%` vs static `alpha_sphere` `20.7%`, `p = 0.0106`;
+  ultra-shallow `2.2%`). Similarly, completely buried residues with zero exposed
+  SAS points (~8.9% of CryptoBench ground-truth apo residues) receive score `0.0`
+  in `sasrank`; use `zpocket inflate` or `zpocket dyn` for occluded cavities
+  requiring conformational opening.
 
 - **Cryptic sidechain-gated & disordered pockets**: Rigid-residue NMA captures
   collective backbone hinge/loop openings (`~0.6–2.6 s` on single-domain
@@ -334,7 +420,8 @@ CryptoBench non-test `train-0..3` `n = 885` and untouched official `cryptobench_
 ```
 src/
 ├── main.zig, cli.zig, root.zig, timing.zig
-├── apps/        pipeline.zig, batch.zig, md.zig, dyn.zig, inflate.zig
+├── apps/        pipeline.zig, batch.zig, md.zig, dyn.zig, inflate.zig, sasrank.zig
+├── sasrank/     root.zig, surface.zig, features.zig, gbdt.zig, cluster.zig, models.zig
 ├── dyn/         root.zig, ensemble.zig, tracker.zig, cryptic.zig
 ├── inflate/     root.zig, seeds.zig, rotamer_gate.zig, engine.zig
 ├── model/       structure_view.zig, candidate.zig, descriptors.zig, params.zig
@@ -350,7 +437,7 @@ src/
 └── io/          loader.zig, json.zig, table.zig, struct_out.zig,
                  volume_out.zig, adapters.zig
 bench/main.zig   zpocket-bench harness
-proofs/          Lean 4 proofs (spatial.Grid + TopoField.lean + DynPocket.lean + ProbeInflate.lean)
+proofs/          Lean 4 proofs (spatial.Grid + TopoField.lean + DynPocket.lean + ProbeInflate.lean + SasRank.lean)
 scripts/         cmp_pockets.py, vs_fpocket.py, pdb_to_json.py
 ```
 

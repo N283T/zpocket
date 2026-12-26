@@ -37,7 +37,8 @@ const sasrank_usage_text =
     \\  GBDT (+ Optional Verified Physics) Pocket & Cryptic-Site Engine.
     \\
     \\Options:
-    \\  --profile <name>          Built-in model profile: ligand (default), cryptic
+    \\  --profile <name>          Built-in model profile: ligand (default), cryptic,
+    \\                            cryptic-static, cryptic-physics
     \\  --physics                 Enable 6 verified ENM/PRS/rotamer physics channels
     \\  --model <path.json>       Load runtime GBDT model JSON (zpocket_gbdt_v1 or LightGBM dump)
     \\  --dump-features <path>    Export exact 40-feature SAS-point table (.bin ZSRK v1 or .jsonl)
@@ -99,8 +100,18 @@ pub fn runSasRankCli(allocator: Allocator, io: std.Io, raw_args: []const []const
         } else if (cli.eql(arg, "--profile")) {
             i += 1;
             if (i >= raw_args.len) cli.fatal("missing argument for --profile");
-            rp.profile = sasrank.Profile.fromString(raw_args[i]) orelse
-                cli.fatal("unknown --profile (expected ligand or cryptic)");
+            const p_arg = raw_args[i];
+            if (std.ascii.eqlIgnoreCase(p_arg, "cryptic-static") or std.ascii.eqlIgnoreCase(p_arg, "cryptic_static")) {
+                rp.profile = .cryptic;
+                if (!physics_explicit) rp.enable_physics = false;
+            } else if (std.ascii.eqlIgnoreCase(p_arg, "cryptic-physics") or std.ascii.eqlIgnoreCase(p_arg, "cryptic_physics")) {
+                rp.profile = .cryptic;
+                rp.enable_physics = true;
+                physics_explicit = true;
+            } else {
+                rp.profile = sasrank.Profile.fromString(p_arg) orelse
+                    cli.fatal("unknown --profile (expected ligand, cryptic, cryptic-static, or cryptic-physics)");
+            }
         } else if (cli.eql(arg, "--physics")) {
             rp.enable_physics = true;
             physics_explicit = true;

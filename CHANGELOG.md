@@ -43,6 +43,38 @@
     MRC2014 (`.mrc`) + OpenDX (`.dx`) volumetric energy map exports (`--energy-dir`).
   - Downstream adapters: `--export-vina`, `--export-boltz`, `--export-mvsj`.
   - Full MD trajectory support in `zpocket md` (XTC, TRR, DCD, NetCDF + GRO/PDB/mmCIF/BCIF).
+- **`zpocket sasrank` (`SASRank`) — P2Rank-inspired pure-Zig SAS-point + flat-array GBDT (+ optional verified physics) engine**:
+  - Deterministic parallel Fibonacci-sphere SAS point generator (`src/sasrank/surface.zig`,
+    `r_vdw + 1.4 Å`, default 24 pts/atom, bit-identical `--threads 1` vs `8`).
+  - Exact 40-feature local SAS-point descriptor extractor (`src/sasrank/features.zig`:
+    8 multiscale protrusion + 42-ray bitmask analytic enclosure, 16 linear-decay
+    `≤ 6.0 Å` atomic chemistry, 10 residue & ff14SB Helmholtz probe energy, plus
+    6 optional `--physics` ENM/PRS/MSF/Top8000 rotamer channels strictly zeroed
+    in static mode) with zero-skew `ZSRK` v1 SoA binary & `.jsonl` feature dumps
+    (`--dump-features`, `--dump-only`).
+  - Zero-dependency pure-Zig flat-array GBDT inference engine (`src/sasrank/gbdt.zig`)
+    supporting compile-time embedded `const Model` and runtime `--model <path.json>`
+    (both `zpocket_gbdt_v1` flat JSON and native LightGBM `dump_model()` JSON,
+    with exact `floorToF32` split parity `< 3.3×10⁻⁸` vs LightGBM).
+  - P2Rank-style single-linkage `3.0 Å` clustering on Lean-proven `spatial.Grid`,
+    `sum(p_i²)` pocket ranking + NRDLD `zdrug`, standard `.probe_points`
+    `PocketCandidate` integration (`zpocket detect --method sasrank` + dedicated
+    `zpocket sasrank` CLI with JSON/JSONL/CSV/Parquet/mmCIF/BCIF/Vina/Boltz/MVSJ),
+    and per-residue `ResidueSasRankProfile` (`max_prob`, `top3_mean_prob`, `sum_p2`,
+    `n_sas_points`).
+  - Embedded zero-leakage LightGBM weights (`src/sasrank/models.zig`: `ligand`
+    180×47, `cryptic-static` 150×47, `cryptic-physics` 150×47; strict 0/0/0
+    PDB/UniProt/component overlap across all 8 holdouts): PoseBusters `72.0%` T1
+    (`+6.5 pp`, `p = 0.0158`, `67.9 ms`), Astex `78.8%` T1 (`+15.3 pp`, `p = 0.0192`),
+    `apo_holo_test` `55.4%` T1, AFDB `58.1%` Any-Site (`+8.3 pp`, `p = 0.0014`),
+    true zero-shot CryptoBench `0.7619` ROC / `0.2191` PR / `0.2504` MCC, and
+    CryptoBench B1 `0.7739` ROC / `0.2493` PR / `0.3033` MCC / `43.9%` T1 (`112 ms`);
+    candidly discloses `shallow_groove` weakness (`12.0%` vs `20.7%`, `p = 0.0106`)
+    and causal B2-vs-B1 audit showing `--physics` improves cross-protein length
+    calibration (`0.7948` ROC / `0.2840` PR) rather than within-protein ranking
+    (`p = 0.9468`).
+  - 21 machine-checked Lean 4 theorems (`proofs/ZpocketProofs/SasRank.lean`,
+    0 `sorry`, standard 3 axioms only).
 - **`zpocket inflate` (`ProbeInflate`) — Single-shot Directed-LRT + Mechanics + Zero-MD Top8000 Rotamer Cryptic Pocket Engine**:
   - Subsurface tiny micro-void & shallow indentation seeding (`src/inflate/seeds.zig`,
     `r ∈ [2.0, 4.5] Å`, exact 42-ray analytic enclosure, Voronoi packing-defect

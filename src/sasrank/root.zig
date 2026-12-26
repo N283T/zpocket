@@ -363,58 +363,57 @@ test {
     _ = models;
 }
 
-test "sasrank: end-to-end deterministic run on small.pdb (static & physics, threads 1 vs 8)" {
+test "sasrank: all 3 embedded profiles deterministic end-to-end (threads 1 vs 8)" {
     const alloc = std.testing.allocator;
     const loader = @import("../io/loader.zig");
     var loaded = loader.loadFile(alloc, std.testing.io, "test_data/mini_bench/small.pdb", .{}) catch return error.SkipZigTest;
     defer loaded.deinit();
 
-    // Static mode: threads 1 vs 8 bit-identical.
-    var r1 = try runSasRank(alloc, loaded.detectionView(), loaded.sasaView(), .{
-        .profile = .ligand,
-        .enable_physics = false,
-        .n_threads = 1,
-    });
-    defer r1.deinit();
-    var r8 = try runSasRank(alloc, loaded.detectionView(), loaded.sasaView(), .{
-        .profile = .ligand,
-        .enable_physics = false,
-        .n_threads = 8,
-    });
-    defer r8.deinit();
+    const cases = [_]struct {
+        profile: Profile,
+        enable_physics: bool,
+        expected_model: []const u8,
+    }{
+        .{ .profile = .ligand, .enable_physics = false, .expected_model = "sasrank_ligand" },
+        .{ .profile = .cryptic, .enable_physics = false, .expected_model = "sasrank_cryptic_static" },
+        .{ .profile = .cryptic, .enable_physics = true, .expected_model = "sasrank_cryptic_physics" },
+    };
 
-    try std.testing.expect(r1.n_sas_points > 100);
-    try std.testing.expectEqual(r1.n_sas_points, r8.n_sas_points);
-    try std.testing.expectEqualSlices(f64, r1.point_probs, r8.point_probs);
-    try std.testing.expectEqual(r1.pockets.len, r8.pockets.len);
-    for (r1.pockets, r8.pockets) |a, b| {
-        try std.testing.expectEqual(a.score, b.score);
-        try std.testing.expectEqual(a.drug_score, b.drug_score);
-        try std.testing.expect(a.drug_score >= 0.0 and a.drug_score <= 1.0);
+    for (cases) |tc| {
+        var r1 = try runSasRank(alloc, loaded.detectionView(), loaded.sasaView(), .{
+            .profile = tc.profile,
+            .enable_physics = tc.enable_physics,
+            .device = .cpu,
+            .n_threads = 1,
+        });
+        defer r1.deinit();
+        var r8 = try runSasRank(alloc, loaded.detectionView(), loaded.sasaView(), .{
+            .profile = tc.profile,
+            .enable_physics = tc.enable_physics,
+            .device = .cpu,
+            .n_threads = 8,
+        });
+        defer r8.deinit();
+
+        try std.testing.expectEqualStrings(tc.expected_model, r1.model_name);
+        try std.testing.expectEqual(tc.enable_physics, r1.physics_enabled);
+        try std.testing.expect(r1.n_sas_points > 100);
+        try std.testing.expectEqual(r1.n_sas_points, r8.n_sas_points);
+        try std.testing.expectEqualSlices(f64, r1.point_probs, r8.point_probs);
+        for (r1.point_probs) |p| {
+            try std.testing.expect(math.isFinite(p) and p > 0.0 and p < 1.0);
+        }
+        try std.testing.expectEqual(r1.pockets.len, r8.pockets.len);
+        for (r1.pockets, r8.pockets) |a, b| {
+            try std.testing.expectEqual(a.score, b.score);
+            try std.testing.expectEqual(a.drug_score, b.drug_score);
+            try std.testing.expect(a.drug_score >= 0.0 and a.drug_score <= 1.0);
+        }
+        try std.testing.expectEqual(r1.residues.len, r8.residues.len);
+        for (r1.residues, r8.residues) |a, b| {
+            try std.testing.expectEqual(a.max_prob, b.max_prob);
+            try std.testing.expectEqual(a.top3_mean_prob, b.top3_mean_prob);
+            try std.testing.expectEqual(a.sum_p2, b.sum_p2);
+        }
     }
-    try std.testing.expectEqual(r1.residues.len, r8.residues.len);
-    for (r1.residues, r8.residues) |a, b| {
-        try std.testing.expectEqual(a.max_prob, b.max_prob);
-        try std.testing.expectEqual(a.top3_mean_prob, b.top3_mean_prob);
-        try std.testing.expectEqual(a.sum_p2, b.sum_p2);
-    }
-
-    // Physics mode: threads 1 vs 8 bit-identical.
-    var rp1 = try runSasRank(alloc, loaded.detectionView(), loaded.sasaView(), .{
-        .profile = .cryptic,
-        .enable_physics = true,
-        .device = .cpu,
-        .n_threads = 1,
-    });
-    defer rp1.deinit();
-    var rp8 = try runSasRank(alloc, loaded.detectionView(), loaded.sasaView(), .{
-        .profile = .cryptic,
-        .enable_physics = true,
-        .device = .cpu,
-        .n_threads = 8,
-    });
-    defer rp8.deinit();
-
-    try std.testing.expect(rp1.physics_enabled);
-    try std.testing.expectEqualSlices(f64, rp1.point_probs, rp8.point_probs);
 }

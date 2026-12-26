@@ -22,7 +22,7 @@
 //!            prs_sensitivity, log_nma_msf, rotamer_gate_gain
 //!
 //! Also provides zero-skew compact binary (`ZSRK` v1 SoA) and JSONL exporters
-//! (`--dump-features`) so `sasrank-trainer` trains on exact Zig-computed features.
+//! (`--dump-features`) so external LightGBM training scripts train on exact Zig-computed features.
 
 const std = @import("std");
 const math = std.math;

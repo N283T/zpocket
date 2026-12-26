@@ -14,6 +14,7 @@ const version = "0.2.0";
 
 const usage_text =
     \\Usage: zpocket [detect] [options] <input.pdb|.cif|.mmcif|.bcif[.gz|.zst|.lz4]>
+    \\       zpocket sasrank [options] <input.pdb|.cif|.mmcif|.bcif[.gz|.zst|.lz4]>
     \\       zpocket dyn [options] <input.pdb|.cif|.mmcif|.bcif[.gz|.zst|.lz4]>
     \\       zpocket inflate [options] <input.pdb|.cif|.mmcif|.bcif[.gz|.zst|.lz4]>
     \\       zpocket batch [options] <files... | --list <f> | --dir <d>>
@@ -22,6 +23,7 @@ const usage_text =
     \\
     \\Subcommands:
     \\  detect                  Single-structure pocket detection (default)
+    \\  sasrank                 P2Rank-inspired pure-Zig SAS-point + GBDT (+ physics) engine
     \\  dyn                     NMA-driven dynamic, cryptic & allosteric pocket engine
     \\  inflate                 Single-shot Directed-LRT + Rotamer ProbeInflate cryptic engine
     \\  batch                   Parallel LPT batch detection (JSONL / CSV / Parquet)
@@ -32,10 +34,11 @@ const usage_text =
     \\  --json                  Force JSON output (default when -o is omitted)
     \\  --method <name>         Detector engine: alpha_sphere (default), castp, ligsite,
     \\                          pocketpicker, ghecom, kvfinder, autosite, sitemap,
-    \\                          qsitefinder, topofield, consensus
+    \\                          qsitefinder, topofield, sasrank, consensus
     \\  --scorer <name>         Scorer: auto (default: calibrated/zscore; geometric for kvfinder,
-    \\                          sitemap for sitemap), calibrated (zscore), fpocket (legacy parity),
-    \\                          sitemap, autosite, topofield, geometric, druggability, energy
+    \\                          sitemap for sitemap, sasrank for sasrank), calibrated (zscore),
+    \\                          fpocket (legacy parity), sitemap, autosite, topofield, sasrank,
+    \\                          geometric, druggability, energy
     \\  --tunnels               Compute Voronoi dual-graph exit tunnels (CAVER/MOLE) in castp
     \\  --topofield-ablation <m> TopoField ablation: full (default), flow_only, geom_only,
     \\                          geom_split, uncapped, no_metals
@@ -71,6 +74,10 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
+    if (args.len > 1 and cli.eql(args[1], "sasrank")) {
+        try zpocket.apps.sasrank.runSasRankCli(gpa, io, args[2..]);
+        return;
+    }
     if (args.len > 1 and cli.eql(args[1], "dyn")) {
         try zpocket.apps.dyn.runDynCli(gpa, io, args[2..]);
         return;

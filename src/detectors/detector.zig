@@ -16,6 +16,7 @@ pub const grid_ray = @import("grid_ray.zig");
 pub const dual_probe = @import("dual_probe.zig");
 pub const energy_probe = @import("energy_probe.zig");
 pub const topofield = @import("topofield.zig");
+pub const sasrank_mod = @import("../sasrank/root.zig");
 
 pub const DetectorError = error{
     DetectorNotImplemented,
@@ -115,6 +116,14 @@ pub fn run(
                 params.n_threads,
                 timing,
             ),
+        },
+        .sasrank => .{
+            .allocator = allocator,
+            .detector = .sasrank,
+            .candidates = sasrank_mod.detectCandidates(allocator, atoms, params.sasrank, params.n_threads) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.InputOutOfRange,
+            },
         },
         .consensus => error.DetectorNotImplemented,
     };

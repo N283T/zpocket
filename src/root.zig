@@ -24,6 +24,7 @@ pub const model = struct {
     pub const EnergyProbeParams = params.EnergyProbeParams;
     pub const TopoFieldAblation = params.TopoFieldAblation;
     pub const TopoFieldParams = params.TopoFieldParams;
+    pub const SasRankParams = params.SasRankParams;
     pub const ConsensusParams = params.ConsensusParams;
     pub const PipelineParams = params.PipelineParams;
     pub const PocketCandidate = candidate.PocketCandidate;
@@ -73,10 +74,12 @@ pub const apps = struct {
     pub const md = @import("apps/md.zig");
     pub const dyn = @import("apps/dyn.zig");
     pub const inflate = @import("apps/inflate.zig");
+    pub const sasrank = @import("apps/sasrank.zig");
 };
 
 pub const dyn = @import("dyn/root.zig");
 pub const inflate = @import("inflate/root.zig");
+pub const sasrank = @import("sasrank/root.zig");
 
 pub const timing = @import("timing.zig");
 pub const cli = @import("cli.zig");
@@ -135,8 +138,10 @@ test {
     _ = apps.md;
     _ = apps.dyn;
     _ = apps.inflate;
+    _ = apps.sasrank;
     _ = dyn;
     _ = inflate;
+    _ = sasrank;
     _ = timing;
     _ = cli;
 }

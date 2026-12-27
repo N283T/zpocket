@@ -352,12 +352,13 @@ CryptoBench non-test `train-0..3` `n = 885` and untouched official `cryptobench_
   and PRS effectiveness (`+0.145`)** all contribute positive physical signal.
 - **CryptoBench Official Test (`n = 222`, untouched holdout)**: The compiled
   zero-leakage calibrated physical model (`L2-17`, fit strictly on `train-0..3`)
-  achieves **Pooled ROC-AUC `0.786` / PR-AUC `0.186` / CV-fixed MCC `0.231`** —
-  surpassing deep-learning PocketMiner (`0.760 / 0.190 / MCC 0.220` on ROC-AUC &
-  MCC), static `alpha_sphere:auto` (`0.747 / 0.176`, `p = 0.0292`),
-  `consensus:auto` (`0.781 / 0.174`), and 17-frame `zpocket dyn` on pooled
-  ROC-AUC & PR-AUC (`0.786 / 0.186` vs `0.778 / 0.185`; `dyn` retains an edge on
-  mean per-protein PR-AUC).
+  achieves **Pooled ROC-AUC `0.786` / PR-AUC `0.186` / CV-fixed MCC `0.231`**,
+  improving over same-set static `alpha_sphere:auto` (`0.747 / 0.176`,
+  `p = 0.0292`), `consensus:auto` (`0.781 / 0.174`), and 17-frame `zpocket dyn`
+  on pooled ROC-AUC & PR-AUC (`0.786 / 0.186` vs `0.778 / 0.185`; `dyn` retains
+  an edge on mean per-protein PR-AUC). (External literature numbers such as
+  CryptoBench Table 5 PocketMiner are evaluated on a smaller 162-structure
+  single-chain subset and are intentionally not compared directly here.)
 - **Localized single-shot efficiency**: Restricting single-shot all-atom Kabsch
   lifting & `AutoGrid` clash checks to the `~19.5 Å` local neighborhood of the top
   `--max-inflate-loci` (default `32`) pre-ranked sites runs in `~0.55 s` on TEM-1
@@ -385,8 +386,9 @@ Zig `gbdt.zig` parity `< 3.3×10⁻⁸`) and evaluated one-shot across 8 holdout
 - **CryptoBench Official Test (`n = 222`, untouched holdout)**:
   - **True Zero-Shot (`--profile ligand`, 0 CryptoBench training labels)**:
     Pooled ROC-AUC **`0.7619`** / PR-AUC **`0.2191`** / F1 `0.2784` / MCC **`0.2504`** /
-    Pocket DCA Top-1 `35.3%` — surpassing published PocketMiner (`0.760 / 0.190 / MCC 0.220`)
-    on all 3 metrics and beating published P2Rank on PR-AUC (`0.2191` vs `0.2100`).
+    Pocket DCA Top-1 `35.3%` across all 222 test structures (compared strictly
+    against same-set internal baselines; external literature numbers from
+    different subsets/protocols are not compared directly).
   - **Cryptic-Trained Static (`--profile cryptic-static`, B1, 34 static SAS, `112 ms`)**:
     Pooled ROC-AUC **`0.7739`** / PR-AUC **`0.2493`** / Mean Per-Protein ROC **`0.7852`** /
     F1 `0.3426` / MCC **`0.3033`** / Pocket DCA Top-1 **`43.9%`** (Top-3 `51.6%`) —
